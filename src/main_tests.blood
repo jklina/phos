@@ -1,0 +1,9 @@
+namespace safelight
+
+test "the window draws headless" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert BG == 0x1a1a1a
+}

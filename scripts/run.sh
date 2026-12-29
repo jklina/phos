@@ -1,0 +1,32 @@
+#!/bin/sh
+# Builds, packages, signs and opens build/Safelight.app.
+#   scripts/run.sh               build and open
+#   scripts/run.sh --build-only  stop after signing
+#   scripts/run.sh -- ARGS...    pass ARGS to the app
+# SAFELIGHT_SIGN_ID picks the certificate; by default the first valid one is used.
+# Always sign with the same one, or macOS asks for Photos access again.
+set -eu
+cd "$(dirname "$0")/.."
+PATH="$HOME/.blood/bin:$PATH"
+app=build/Safelight.app
+open_app=1
+if [ "${1:-}" = "--build-only" ]; then open_app=0; shift; fi
+if [ "${1:-}" = "--" ]; then shift; fi
+
+mkdir -p build
+blood build safelight.main -o build/safelight-bin
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp build/safelight-bin "$app/Contents/MacOS/Safelight"
+cp native/Info.plist "$app/Contents/Info.plist"
+
+id=${SAFELIGHT_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/^ *1\)/ {print $2}')}
+[ -n "$id" ] || { echo "run.sh: no code signing certificate found" >&2; exit 1; }
+codesign --force --sign "$id" "$app"
+codesign --verify --strict "$app"
+echo "built and signed $app"
+
+if [ "$open_app" = 1 ]; then
+    if [ $# -gt 0 ]; then open -n "$app" --args "$@"; else open "$app"; fi
+fi

@@ -1,0 +1,29 @@
+/// Safelight's entry point. Milestone 0: an empty dark window.
+namespace safelight
+
+/// Opening window size, from `docs/design.md`.
+pub const WINDOW_W: f32 = 1360.0
+pub const WINDOW_H: f32 = 840.0
+
+/// `bg` in `docs/design.md`, as 0xRRGGBB.
+pub const BG: u32 = 0x1a1a1a
+
+@derive(Copy, Eq)
+pub enum Msg { Quit }
+
+@derive(Copy)
+pub struct State {}
+
+pub fn draw(_s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 1.0)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut _v => }
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+}
+
+pub fn on(mut _s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg { .Quit => cmds.quit() }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.app.run("Safelight", WINDOW_W, WINDOW_H, State {}, draw, on) }
+}
