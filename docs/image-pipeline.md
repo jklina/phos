@@ -1,0 +1,77 @@
+# Image pipeline
+
+The working version is the shader in `mockups/js/engine.js`. If this page and that shader differ, the shader is right. Port it, then check with `fixtures/color-expected.json`.
+
+## The edit
+
+An edit is a small record. The photo itself is never changed.
+
+```json
+{
+  "p": { "exposure": 0.15, "temp": 32 },
+  "curve": [[0, 0], [1, 1]],
+  "crop": { "x": 0, "y": 0, "w": 1, "h": 1 },
+  "angle": 0, "rot": 0, "flip": false,
+  "preset": "Golden Hour", "strength": 100,
+  "look": { "id": "…", "name": "teal", "amount": 100 }
+}
+```
+
+`crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `look` can be null. Store a version number with each saved edit so formulas can change later without altering old photos.
+
+| Setting | Range | Default |
+|---|---|---|
+| `exposure` | −4 to 4, step 0.05 | 0 |
+| `contrast` `highlights` `shadows` `whites` `blacks` | −100 to 100 | 0 |
+| `temp` `tint` `vibrance` `saturation` | −100 to 100 | 0 |
+| `clarity` `dehaze` `vignette` | −100 to 100 | 0 |
+| `sharpen` `noise` `grain` | 0 to 100 | 0 |
+| `shAmt` `hiAmt` | 0 to 100 | 0 |
+| `shHue`, `hiHue` | 0 to 360 | 220, 45 |
+| `m0h` `m0s` `m0l` … `m7l` | −100 to 100 | 0 |
+
+Mixer colors 0–7: Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta.
+
+## Order
+
+Below, settings are divided by 100, except `exposure` and the hues. `c` is the color, 0–1, **sRGB-encoded** unless stated. `mix(a,b,t) = a + (b−a)·t`. `ss(a,b,x)` is smoothstep. `lum = .2126 R + .7152 G + .0722 B`. Work in 16-bit float.
+
+1. **Geometry.** Find the source position for each output pixel: crop → undo straighten → flip → quarter turns. Straightening by `a` zooms by `|cos a| + |sin a| · max(w/h, h/w)`.
+2. **Noise reduction.** 5 × 5 neighbors, 1.3 px apart, weight `exp(−60·|n−c|²)`. `c = mix(c, average, noise)`
+3. **Sharpening.** `c += (source − average of 4 direct neighbors) · sharpen · 2`
+4. **Wide blur**, used by steps 5 and 9: a 3 × 3 (1‑2‑1) blur read from the mipmap level `max(0, log2(long edge) − 5.5)`, so it scales with the photo.
+5. **Clarity.** `l = lum(c)`; `c += (l − lum(wide)) · clarity · 0.8 · (1 − 0.7·|2l−1|)`, then clip below 0.
+6. **Dehaze.** `k = 0.22·dehaze`; `c = max(0, (c−k)/(1−k))`; `c = mix(lum(c), c, 1 + 0.25·dehaze)`
+7. **Exposure and white balance**, in linear light, using plain gamma 2.2: `L = c^2.2 · 2^exposure`, then
+   R × `(1 + .38·temp)(1 + .1·tint)`, G × `(1 + .03·temp − .2·tint)`, B × `(1 − .42·temp)(1 + .1·tint)`. Back with `^(1/2.2)`.
+8. **Local brightness.** `wl = (lum(wide^2.2) · 2^exposure)^(1/2.2)`
+9. **Shadows, highlights.** `c *= 2^(1.15·shadows·(1 − ss(0, .62, wl)))`, then `c *= 2^(.85·highlights·ss(.35, 1, wl))`
+10. **Whites, blacks.** `c += .28·whites·c²`, then `c += .18·blacks·(1 − clip(c))³`
+11. **Soft highlight edge**, only when exposure is above 0 and only where `c ≥ .8`: `c = mix(c, 1 − .2·e^(−5(c−.8)), min(exposure, 1))`. Clip to 0–1.
+12. **Contrast.** Positive: `mix(c, c²(3−2c), contrast)`. Negative: `mix(c, .5 + .55(c−.5), −contrast)`
+13. **Curve**, the same for R, G and B: monotone cubic through the points, flat beyond the ends. Slopes are harmonic means of neighboring segments, 0 where the direction changes. See `curveFn`.
+14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S.
+15. **Vibrance, saturation.** With `g = lum(c)` and `s` the HSV saturation, both taken once here: `c = mix(g, c, 1 + .9·vibrance·(1−s))`, then `c = mix(g, c, 1 + saturation)`
+16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. `color` is the fully saturated hue.
+17. **Look.** Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
+18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
+19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.
+
+## Differences to handle in the app
+
+- **Size.** Steps 2, 3 and 19 work in pixels, and the mockup's photos are only 1300 px long. On a 4000 px photo they would look about three times finer, and preview and export wouldn't match. Scale their pixel distances by `long edge of the image being processed ÷ 1300`, and tie grain to the photo, not the screen.
+- **Precision.** The mockup uses 8-bit input and a 256-step curve. Use 16-bit float textures and a finer curve.
+- **Same code everywhere.** Preview, thumbnails, tiles and export must share one implementation. Render large exports in tiles if needed, with enough overlap for the blur.
+- **Speed.** While dragging, render only the newest values and skip any frame that's out of date.
+
+## Presets
+
+The 16 built-in ones are in `fixtures/presets.json`: Color (Clean Daylight, Golden Hour, Coastal Cool, Deep Greens, Soft Pastel), Film (Warm Negative, Faded Slide, Cross Blue, Expired Roll), Black and white (Silver, High Contrast, Soft Gray, Red Filter), Mood (Rain City, Low Key, Matte Evening).
+
+A preset has settings and a curve, a look, or both. Applying one at strength `s` (0–1):
+
+- **With settings:** all settings go back to default, then the preset's values are set to `value × s`, rounded to two decimals. Hues aren't scaled. Each curve point becomes `[x, x + (y−x)·s]`.
+- **With a look:** it replaces the photo's look, at `amount × s`.
+- **With only a look:** existing settings and curve stay. The look sits on top.
+- **Without a look:** an existing look stays.
+- **Crop, straighten, rotate and flip never change.**

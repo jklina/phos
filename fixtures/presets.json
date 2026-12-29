@@ -1,0 +1,304 @@
+{
+ "about": "Built-in presets. Settings not listed are at their default. Curve omitted means a straight line.",
+ "presets": [
+  {
+   "name": "Clean Daylight",
+   "group": "Color",
+   "settings": {
+    "exposure": 0.2,
+    "contrast": 12,
+    "highlights": -25,
+    "shadows": 22,
+    "vibrance": 18,
+    "clarity": 8
+   }
+  },
+  {
+   "name": "Golden Hour",
+   "group": "Color",
+   "settings": {
+    "exposure": 0.15,
+    "temp": 32,
+    "tint": 6,
+    "contrast": 14,
+    "highlights": -20,
+    "vibrance": 22,
+    "hiHue": 40,
+    "hiAmt": 30,
+    "vignette": -14
+   }
+  },
+  {
+   "name": "Coastal Cool",
+   "group": "Color",
+   "settings": {
+    "temp": -26,
+    "contrast": 16,
+    "shadows": 14,
+    "vibrance": 14,
+    "m4s": 25,
+    "m5s": 20,
+    "clarity": 18,
+    "dehaze": 14
+   }
+  },
+  {
+   "name": "Deep Greens",
+   "group": "Color",
+   "settings": {
+    "contrast": 18,
+    "exposure": -0.1,
+    "m2h": 45,
+    "m3h": 18,
+    "m3s": -18,
+    "m3l": -28,
+    "m2s": -20,
+    "shHue": 160,
+    "shAmt": 22
+   }
+  },
+  {
+   "name": "Soft Pastel",
+   "group": "Color",
+   "settings": {
+    "exposure": 0.35,
+    "contrast": -28,
+    "highlights": -20,
+    "blacks": 40,
+    "saturation": -18,
+    "tint": 10
+   },
+   "curve": [
+    [
+     0,
+     0.08
+    ],
+    [
+     0.5,
+     0.56
+    ],
+    [
+     1,
+     0.96
+    ]
+   ]
+  },
+  {
+   "name": "Warm Negative",
+   "group": "Film",
+   "settings": {
+    "temp": 14,
+    "contrast": 10,
+    "saturation": -8,
+    "shHue": 170,
+    "shAmt": 28,
+    "hiHue": 38,
+    "hiAmt": 42,
+    "grain": 28
+   },
+   "curve": [
+    [
+     0,
+     0.05
+    ],
+    [
+     0.25,
+     0.22
+    ],
+    [
+     0.75,
+     0.8
+    ],
+    [
+     1,
+     0.97
+    ]
+   ]
+  },
+  {
+   "name": "Faded Slide",
+   "group": "Film",
+   "settings": {
+    "contrast": 8,
+    "saturation": -22,
+    "temp": 8,
+    "grain": 22,
+    "shHue": 240,
+    "shAmt": 26
+   },
+   "curve": [
+    [
+     0,
+     0.14
+    ],
+    [
+     0.3,
+     0.3
+    ],
+    [
+     0.75,
+     0.78
+    ],
+    [
+     1,
+     0.93
+    ]
+   ]
+  },
+  {
+   "name": "Cross Blue",
+   "group": "Film",
+   "settings": {
+    "contrast": 28,
+    "saturation": 8,
+    "shHue": 215,
+    "shAmt": 62,
+    "hiHue": 58,
+    "hiAmt": 48,
+    "vignette": -20
+   }
+  },
+  {
+   "name": "Expired Roll",
+   "group": "Film",
+   "settings": {
+    "exposure": 0.1,
+    "contrast": -8,
+    "saturation": -14,
+    "tint": 24,
+    "shHue": 300,
+    "shAmt": 36,
+    "hiHue": 70,
+    "hiAmt": 36,
+    "grain": 52
+   },
+   "curve": [
+    [
+     0,
+     0.1
+    ],
+    [
+     0.5,
+     0.52
+    ],
+    [
+     1,
+     0.94
+    ]
+   ]
+  },
+  {
+   "name": "Silver",
+   "group": "Black and white",
+   "settings": {
+    "saturation": -100,
+    "contrast": 22,
+    "clarity": 22,
+    "grain": 16
+   }
+  },
+  {
+   "name": "High Contrast",
+   "group": "Black and white",
+   "settings": {
+    "saturation": -100,
+    "contrast": 72,
+    "blacks": -40,
+    "whites": 26,
+    "clarity": 34
+   }
+  },
+  {
+   "name": "Soft Gray",
+   "group": "Black and white",
+   "settings": {
+    "saturation": -100,
+    "contrast": -30,
+    "shadows": 30,
+    "highlights": -25
+   },
+   "curve": [
+    [
+     0,
+     0.09
+    ],
+    [
+     0.5,
+     0.54
+    ],
+    [
+     1,
+     0.95
+    ]
+   ]
+  },
+  {
+   "name": "Red Filter",
+   "group": "Black and white",
+   "settings": {
+    "saturation": -100,
+    "contrast": 30,
+    "m0l": 45,
+    "m1l": 35,
+    "m5l": -65,
+    "m4l": -45,
+    "dehaze": 22
+   }
+  },
+  {
+   "name": "Rain City",
+   "group": "Mood",
+   "settings": {
+    "exposure": -0.15,
+    "temp": -18,
+    "contrast": 24,
+    "clarity": 26,
+    "shHue": 195,
+    "shAmt": 48,
+    "hiHue": 28,
+    "hiAmt": 34,
+    "vignette": -26
+   }
+  },
+  {
+   "name": "Low Key",
+   "group": "Mood",
+   "settings": {
+    "exposure": -0.55,
+    "contrast": 32,
+    "highlights": -18,
+    "blacks": -18,
+    "saturation": -14,
+    "vignette": -52
+   }
+  },
+  {
+   "name": "Matte Evening",
+   "group": "Mood",
+   "settings": {
+    "exposure": -0.1,
+    "contrast": -6,
+    "temp": 12,
+    "saturation": -16,
+    "hiHue": 20,
+    "hiAmt": 30,
+    "shHue": 250,
+    "shAmt": 30
+   },
+   "curve": [
+    [
+     0,
+     0.12
+    ],
+    [
+     0.3,
+     0.29
+    ],
+    [
+     1,
+     0.92
+    ]
+   ]
+  }
+ ]
+}

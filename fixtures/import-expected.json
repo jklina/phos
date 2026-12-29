@@ -1,0 +1,140 @@
+{
+ "about": "Results of importing each file with the mockup's importer. invert-1d.cube reports size 64 because the mockup expands 1D tables; storing it another way is fine. An empty name means: use the filename.",
+ "luts": {
+  "identity-17.cube": {
+   "size": 17,
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "channel-rotate-33.cube": {
+   "size": 33,
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "invert-1d.cube": {
+   "size": 64,
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    1
+   ]
+  },
+  "domain-0-2.cube": {
+   "size": 5,
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    2,
+    2,
+    2
+   ]
+  },
+  "bad-truncated.cube": {
+   "error": "It is incomplete: some color rows are missing."
+  },
+  "bad-row.cube": {
+   "error": "It contains a damaged color row."
+  },
+  "bad-two-tables.cube": {
+   "error": "It combines two tables in one file, which isn’t supported yet."
+  },
+  "bad-domain.cube": {
+   "error": "Its color range isn’t valid."
+  },
+  "bad-not-a-lut.cube": {
+   "error": "It doesn’t look like a .cube LUT."
+  }
+ },
+ "lightroom": {
+  "dusk-and-film.xmp": {
+   "name": "Dusk & Film",
+   "settings": {
+    "exposure": 0.5,
+    "contrast": 20,
+    "highlights": -40,
+    "sharpen": 40,
+    "grain": 20,
+    "shHue": 210,
+    "shAmt": 25,
+    "m5s": -35
+   },
+   "curve": [
+    [
+     0,
+     0.0784313725490196
+    ],
+    [
+     0.5019607843137255,
+     0.5019607843137255
+    ],
+    [
+     1,
+     0.9411764705882353
+    ]
+   ],
+   "left_out": [
+    "texture",
+    "the Adobe profile"
+   ]
+  },
+  "child-elements.xmp": {
+   "name": "Child Elements",
+   "settings": {
+    "exposure": -0.75,
+    "vibrance": 30
+   },
+   "curve": null,
+   "left_out": [
+    "fixed white balance"
+   ]
+  },
+  "mono.xmp": {
+   "name": "",
+   "settings": {
+    "saturation": -100,
+    "m5l": -30
+   },
+   "curve": null,
+   "left_out": []
+  },
+  "bad-adobe-profile.xmp": {
+   "error": "It is an Adobe profile, not a preset. Only presets can be imported."
+  },
+  "bad-only-unsupported.xmp": {
+   "error": "It only changes things Safelight doesn’t support yet: texture."
+  },
+  "bad-old-process.xmp": {
+   "error": "It has no settings Safelight can use. It may be from an older Lightroom version."
+  },
+  "bad-damaged.xmp": {
+   "error": "The file is damaged or isn’t a Lightroom preset."
+  },
+  "bad-old-format.lrtemplate": {
+   "error": "This is Lightroom’s older preset format. Open it in Lightroom and export it as .xmp first."
+  }
+ }
+}
