@@ -1,0 +1,42 @@
+namespace safelight
+
+test "every state draws headless" {
+    for status in 0u32..5u32 {
+        let s = State { access: Access.from_status(status) }
+        let w = ui.Scene.open<Msg>(64, WINDOW_W, WINDOW_H)
+        let sh = ui.FakeShell {}
+        let kind = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert !(kind is ui.engine.FrameKind.Idle)
+    }
+}
+
+test "access follows PHAuthorizationStatus, and an unknown value counts as denied" {
+    assert Access.from_status(0) == .NotAsked
+    assert Access.from_status(1) == .Restricted
+    assert Access.from_status(2) == .Denied
+    assert Access.from_status(3) == .Allowed
+    assert Access.from_status(4) == .Limited
+    assert Access.from_status(9) == .Denied
+}
+
+test "being denied asks for nothing, being allowed loads the newest photo" {
+    let s = State {}
+    s.apply(NativeEvent { kind: EV_ACCESS, status: 2 })
+    assert s.todo == .Nothing && !s.loading
+    s.apply(NativeEvent { kind: EV_ACCESS, status: 3 })
+    assert s.todo == .Load { heic: false } && s.loading
+}
+
+test "a new photo resets exposure and asks for a render" {
+    let s = State { exposure: 1.5, loading: true }
+    s.apply(NativeEvent { kind: EV_IMAGE, count: 9, w: 2500, h: 1667 })
+    assert s.exposure == 0.0 && s.want == 1 && !s.loading
+}
+
+test "fit keeps the shape and never enlarges" {
+    let room = ui.Size { w: 1320.0, h: 748.0 }
+    assert fit(2500, 1250, room) == ui.Size { w: 1320.0, h: 660.0 }
+    assert fit(1250, 2500, room) == ui.Size { w: 374.0, h: 748.0 }
+    assert fit(100, 50, room) == ui.Size { w: 100.0, h: 50.0 }
+    assert fit(0, 50, room) == ui.Size { w: 0.0, h: 0.0 }
+}

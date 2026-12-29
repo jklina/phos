@@ -1,29 +1,72 @@
-/// Safelight's entry point. Milestone 0: an empty dark window.
+/// Safelight's entry point: the window, and the native work each message asks for.
 namespace safelight
 
-/// Opening window size, from `docs/design.md`.
-pub const WINDOW_W: f32 = 1360.0
-pub const WINDOW_H: f32 = 840.0
+/// Long edge of the preview, `docs/build-plan.md`.
+pub const PREVIEW_EDGE: u32 = 2500
 
-/// `bg` in `docs/design.md`, as 0xRRGGBB.
-pub const BG: u32 = 0x1a1a1a
-
-@derive(Copy, Eq)
-pub enum Msg { Quit }
-
-@derive(Copy)
-pub struct State {}
-
-pub fn draw(_s: State, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 1.0)) })
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut _v => }
-    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+priv fn carry_out(mut s: State) needs { Native } {
+    let todo = s.todo
+    s.todo = .Nothing
+    match todo {
+        .Nothing => {}
+        .Drain => {
+            let ev = NativeEvent {}
+            while Native.next_event(mut ev) == 1 { s.apply(ev) }
+        }
+        .AskAccess => Native.photos_request_access()
+        .CheckAccess => s.set_access(Native.photos_status())
+        .OpenSettings => Native.photos_open_settings()
+        .Load { heic } => Native.photos_load(if heic { 1 } else { 0 }, PREVIEW_EDGE)
+    }
 }
 
-pub fn on(mut _s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    match msg { .Quit => cmds.quit() }
+priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+    let wake = Native.init()
+    if wake < 0 { return 3 }
+    let mode = Native.mode()
+    let s = State { step: if mode >= 2 { 0.0 } else { 0.05 } }
+    if mode == 1 || mode == 2 {
+        s.access = .Allowed
+        Native.test_image(PREVIEW_EDGE)
+    } else {
+        s.set_access(Native.photos_status())
+    }
+    let .Some(slot) = ui.ExternalSlot.new(1) else { return 4 }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let done: u64 = 0
+    while r.next(
+        mut s,
+        |_s, mut sh| {
+            sh.window(ui.app.MAIN, "Safelight", WINDOW_W, WINDOW_H)
+            sh.fd(wake, .Wake)
+        },
+        |_w, s, mut v| draw(s, mut v),
+        |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
+    ) {
+        while !(s.todo is .Nothing) {
+            carry_out(mut s)
+            r.invalidate(ui.app.MAIN)
+        }
+        if s.want != done && s.image.w > 0 {
+            let surface = Native.render(s.exposure)
+            if surface != 0 {
+                done = s.want
+                let bound = false
+                let _ = r.with_window(ui.app.MAIN, |mut w| {
+                    bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false)
+                })
+                if bound { s.live = ui.ImageId.external(slot) }
+            }
+            r.invalidate(ui.app.MAIN)
+            if mode != 0 && r.window(ui.app.MAIN) is .Some(info) {
+                let win = ui.Size { w: info.w, h: info.h }
+                let p = photo_size(s, win)
+                Native.diag_layout(r.window_handle(ui.app.MAIN), (win.w - p.w) / 2.0, (win.h - BAR_H - p.h) / 2.0, p.w, p.h, SLIDER_X, win.h - BAR_H / 2.0, SLIDER_W)
+            }
+        }
+    }
+    0
 }
 
-pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.app.run("Safelight", WINDOW_W, WINDOW_H, State {}, draw, on) }
-}
+pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, Native } { run() } }

@@ -1,0 +1,194 @@
+/// Milestone 1's experiment: Photos access, one real photo, and a live exposure slider.
+/// Everything here is pure; `main.blood` carries out the `Todo` a message leaves behind.
+namespace safelight
+
+/// Opening window size, from `docs/design.md`.
+pub const WINDOW_W: f32 = 1360.0
+pub const WINDOW_H: f32 = 840.0
+pub const BAR_H: f32 = 52.0
+pub const STAGE_PAD: f32 = 20.0
+pub const SLIDER_X: f32 = 20.0
+pub const SLIDER_W: f32 = 416.0
+
+// Colors from `docs/design.md`, as 0xRRGGBB.
+pub const BG: u32 = 0x1a1a1a
+pub const STAGE: u32 = 0x202020
+pub const PANEL: u32 = 0x262626
+pub const TEXT: u32 = 0xeeeeee
+pub const MUTED: u32 = 0xb0b0b0
+pub const ERROR: u32 = 0xff9c86
+
+/// What Photos allows, in `PHAuthorizationStatus` order.
+@derive(Copy, Eq, Show)
+pub enum Access { NotAsked, Restricted, Denied, Allowed, Limited }
+
+pub fn Access.from_status(s: u32) -> Access {
+    if s == 0 { .NotAsked } else if s == 1 { .Restricted } else if s == 3 { .Allowed } else if s == 4 { .Limited } else { .Denied }
+}
+
+/// Native work the main loop still has to start.
+@derive(Copy, Eq, Show)
+pub enum Todo { Nothing, Drain, AskAccess, CheckAccess, OpenSettings, Load { heic: bool } }
+
+@derive(Copy, Eq)
+pub enum Msg { Wake, Connect, Settings, Retry, Newest, NewestHeic, Exposure { ev: f32 }, Quit }
+
+@derive(Copy)
+pub struct State {
+    pub access: Access = .NotAsked
+    pub todo: Todo = .Nothing
+    pub image: NativeEvent = NativeEvent {}
+    pub loading: bool = false
+    pub percent: u32 = 0
+    pub error: u32 = 0
+    pub exposure: f32 = 0.0
+    /// Raised whenever the photo has to be rendered again.
+    pub want: u64 = 0
+    /// 0.05 in normal use; 0 while benchmarking, so every mouse position is a new value.
+    pub step: f32 = 0.05
+    pub live: ui.ImageId = ui.ImageId.none()
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Wake => s.todo = .Drain
+        .Connect => s.todo = .AskAccess
+        .Settings => s.todo = .OpenSettings
+        .Retry => s.todo = .CheckAccess
+        .Newest => s.load(false)
+        .NewestHeic => s.load(true)
+        .Exposure { ev } => { s.exposure = ev; s.want += 1 }
+        .Quit => cmds.quit()
+    }
+}
+
+fn State.load(mut s: State, heic: bool) {
+    s.loading = true
+    s.percent = 0
+    s.error = 0
+    s.todo = .Load { heic }
+}
+
+/// Records a new access status and starts loading once Photos can be read.
+pub fn State.set_access(mut s: State, status: u32) {
+    s.access = Access.from_status(status)
+    if s.access is .Allowed | .Limited { s.load(false) }
+}
+
+pub fn State.apply(mut s: State, ev: NativeEvent) {
+    if ev.kind == EV_ACCESS {
+        s.set_access(ev.status)
+    } else if ev.kind == EV_IMAGE {
+        s.image = ev
+        s.loading = false
+        s.exposure = 0.0
+        s.want += 1
+    } else if ev.kind == EV_PROGRESS {
+        s.percent = ev.status
+    } else if ev.kind == EV_ERROR {
+        s.error = ev.status
+        s.loading = false
+    }
+}
+
+/// The largest size with the photo's shape that fits `room`, never above 1 pixel per point.
+pub fn fit(w: u32, h: u32, room: ui.Size) -> ui.Size {
+    if w == 0 || h == 0 || room.w <= 0.0 || room.h <= 0.0 { return ui.Size { w: 0.0, h: 0.0 } }
+    let pw = w.to_f32()
+    let ph = h.to_f32()
+    let k = std.num.min(1.0, std.num.min(room.w / pw, room.h / ph))
+    ui.Size { w: std.f32.round(pw * k), h: std.f32.round(ph * k) }
+}
+
+/// The photo's size in a window of `win` points.
+pub fn photo_size(s: State, win: ui.Size) -> ui.Size {
+    fit(s.image.w, s.image.h, ui.Size { w: win.w - 2.0 * STAGE_PAD, h: win.h - BAR_H - 2.0 * STAGE_PAD })
+}
+
+pub fn error_text(code: u32) -> str {
+    if code == 1 { "There are no photos in this library." }
+    else if code == 2 { "None of the newest 500 photos is a HEIC file." }
+    else if code == 3 { "Photos couldn't supply that photo. If it's only in iCloud, check your connection." }
+    else { "That photo couldn't be read." }
+}
+
+pub fn status_text(s: State) -> str {
+    if s.loading {
+        return if s.percent > 0 { "Downloading from iCloud, ${s.percent}%" } else { "Loading" }
+    }
+    if s.image.w == 0 { return "" }
+    let kind = if s.image.heic == 1 { "HEIC" } else { "not HEIC" }
+    "${s.image.count} photos. This one: ${s.image.w} x ${s.image.h}, $kind, orientation ${s.image.orient}"
+}
+
+priv fn styled(mut v: ui.View<Msg>, pt: f32, face: u8, rgb: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.aligned(pt, face, .Left), color: .Some(ui.Color.from_rgb(rgb, 1.0)) })
+}
+
+priv fn message(mut v: ui.View<Msg>, title: str, body: str) {
+    let head = styled(mut v, 32.0, ui.FACE_MEDIUM, TEXT)
+    let text = styled(mut v, 16.0, 0u8, MUTED)
+    v.text("title", title, head)
+    v.text("body", body, text)
+}
+
+priv fn connect(s: State, mut v: ui.View<Msg>) {
+    v.col("connect", ui.Box { w: .Fixed { pt: 560.0 }, gap: 16.0 }) { mut v =>
+        match s.access {
+            .NotAsked => {
+                message(mut v, "Edit the photos you already have.", "Safelight reads your Apple Photos library and never changes it.")
+                ui.kit.button(mut v, "go", "Connect Apple Photos", ui.kit.ButtonStyle { size: .Lg }, .Dark, .Connect)
+            }
+            .Restricted => message(mut v, "Safelight can't see your photos.", "This Mac's settings don't allow apps to use Photos.")
+            _ => {
+                message(mut v, "Safelight can't see your photos yet.", "Open System Settings, choose Privacy & Security, then Photos, and turn on Safelight.")
+                v.row("again", ui.Box { gap: 8.0 }) { mut v =>
+                    ui.kit.button(mut v, "settings", "Open System Settings", ui.kit.ButtonStyle { size: .Lg }, .Dark, .Settings)
+                    ui.kit.button(mut v, "retry", "Try again", ui.kit.ButtonStyle { size: .Lg }, .Dark, .Retry)
+                }
+            }
+        }
+    }
+}
+
+priv fn stage(s: State, win: ui.Size, mut v: ui.View<Msg>) {
+    if s.error != 0 {
+        let st = styled(mut v, 16.0, 0u8, ERROR)
+        v.label_styled(error_text(s.error), st)
+    } else if s.image.w > 0 && !s.live.is_none() {
+        v.image("photo", photo_size(s, win), s.live)
+        v.describe_label("Photo")
+    } else if !(s.access is .Allowed | .Limited) {
+        connect(s, mut v)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let win = ui.Size { w: v.width(), h: v.height() }
+    let stage_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(STAGE, 1.0)) })
+    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(PANEL, 1.0)), pad: ui.Insets.xy(SLIDER_X, 0.0) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: stage_st }) { mut v =>
+            stage(s, win, mut v)
+        }
+        v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR_H }, align: .Center, gap: 16.0, style: bar_st }) { mut v =>
+            let ready = s.image.w > 0
+            let spec = ui.kit.SliderSpec { min: -4.0, max: 4.0, step: s.step, width: SLIDER_W, disabled: !ready }
+            ui.kit.slider(mut v, "exposure", "Exposure", s.exposure, spec, .Dark) { ev => Msg.Exposure { ev } }
+            let hundredths = std.f32.round(s.exposure * 20.0).to_i64() * 5
+            let sign = if hundredths < 0 { "-" } else { "" }
+            let size = if hundredths < 0 { -hundredths } else { hundredths }
+            let frac = size % 100
+            let zero = if frac < 10 { "0" } else { "" }
+            let text = styled(mut v, 13.0, 0u8, TEXT)
+            let quiet = styled(mut v, 13.0, 0u8, MUTED)
+            v.label_styled("Exposure $sign${size / 100}.$zero$frac", text)
+            v.label_styled(status_text(s), quiet)
+            if s.access is .Allowed | .Limited {
+                ui.kit.button(mut v, "newest", "Newest photo", ui.kit.ButtonStyle {}, .Dark, .Newest)
+                ui.kit.button(mut v, "heic", "Newest HEIC", ui.kit.ButtonStyle {}, .Dark, .NewestHeic)
+            }
+        }
+    }
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+}

@@ -1,0 +1,32 @@
+/// The macOS side of Safelight, `native/safelight.h`. It only ever reads from Photos.
+namespace safelight
+
+/// One queued result, `sl_event` in C.
+@repr(C) @derive(Copy, Eq)
+pub struct NativeEvent {
+    pub kind: u32 = 0
+    pub status: u32 = 0
+    pub count: u64 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub heic: u32 = 0
+    pub orient: u32 = 0
+}
+
+pub const EV_ACCESS: u32 = 1
+pub const EV_IMAGE: u32 = 2
+pub const EV_PROGRESS: u32 = 3
+pub const EV_ERROR: u32 = 4
+
+pub extern service Native {
+    fn init() -> i32 = "sl_init"
+    fn next_event(mut out: NativeEvent) -> u32 = "sl_next_event"
+    fn mode() -> u32 = "sl_mode"
+    fn photos_status() -> u32 = "sl_photos_status"
+    fn photos_request_access() = "sl_photos_request_access"
+    fn photos_open_settings() = "sl_photos_open_settings"
+    fn photos_load(heic_only: u32, long_edge: u32) = "sl_photos_load"
+    fn test_image(long_edge: u32) = "sl_test_image"
+    fn render(exposure: f32) -> u64 = "sl_render"
+    fn diag_layout(host: u64, photo_x: f32, photo_y: f32, photo_w: f32, photo_h: f32, slider_x: f32, slider_y: f32, slider_w: f32) = "sl_diag_layout"
+}

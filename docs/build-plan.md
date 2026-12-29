@@ -4,8 +4,8 @@ Work in order. A milestone is finished when everything in its "done when" list h
 
 | # | Milestone | Status |
 |---|---|---|
-| 0 | Setup | Not started |
-| 1 | Two experiments, then a decision | Not started |
+| 0 | Setup | Done |
+| 1 | Two experiments, then a decision | In progress |
 | 2 | Browse the real library | Not started |
 | 3 | Organize, and remember it | Not started |
 | 4 | Image engine | Not started |
