@@ -382,6 +382,16 @@ uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap) {
     }
 }
 
+uint64_t sl_taken(uint32_t key, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        SLItem *it = sl_item(key);
+        if (!it || !it->date || cap < 17) return 0;
+        time_t t = (time_t)floor(it->date.timeIntervalSince1970);
+        struct tm m;
+        return localtime_r(&t, &m) ? strftime((char *)out, cap, "%Y-%m-%d %H:%M", &m) : 0;
+    }
+}
+
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         NSString *s = [string_of(text, len) stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
@@ -656,6 +666,43 @@ void sl_photo_open(uint32_t key, uint32_t long_edge) {
         dispatch_async(g_pix_q, ^{
             decode(key, turn, long_edge, CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL));
         });
+    }
+}
+
+// ---- one photo for an AI app ----
+
+static void peeked(uint32_t key, uint32_t image, BOOL small) {
+    sl_push_event((sl_event){.kind = SL_EV_PEEK, .status = key, .count = image, .total = small});
+}
+
+// Like ask_rough, at the asked size first.
+static void ask_peek(SLItem *it, uint32_t edge, int k) {
+    if (k >= 2) { peeked(it->key, 0, NO); return; }
+    PHImageRequestOptions *ro = [PHImageRequestOptions new];
+    ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    ro.resizeMode = PHImageRequestOptionsResizeModeExact;
+    ro.networkAccessAllowed = NO;
+    double f = MIN(1, (k < 0 ? edge : kSmaller[k]) / MAX(1, MAX(it->w, it->h)));
+    [PHImageManager.defaultManager requestImageForAsset:it->asset targetSize:CGSizeMake(ceil(it->w * f), ceil(it->h * f))
+        contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
+        if (!img) { ask_peek(it, edge, k + 1); return; }
+        dispatch_async(g_pix_q, ^{ @autoreleasepool {
+            peeked(it->key, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), k >= 0 && edge > kSmaller[k]);
+        } });
+    }];
+}
+
+void sl_peek(uint32_t key, uint32_t long_edge) {
+    setup();
+    SLItem *it = sl_item(key);
+    if (!it) { peeked(key, 0, NO); return; }
+    @autoreleasepool {
+        if (!it->path) { ask_peek(it, long_edge, -1); return; }
+        dispatch_async(g_pix_q, ^{ @autoreleasepool {
+            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL);
+            peeked(key, src ? sl_image_load(src, long_edge, NULL) : 0, NO);
+            if (src) CFRelease(src);
+        } });
     }
 }
 

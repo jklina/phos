@@ -1,0 +1,144 @@
+/// `safelight-mcp`, the small program an AI app starts to use Safelight. It speaks MCP on its standard
+/// input and output, and passes each request on to the open app; see `src/link.blood`.
+namespace safelight.helper
+
+/// Where Safelight listens. `SAFELIGHT_SOCKET` is for tests.
+priv fn socket_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SAFELIGHT_SOCKET") is .Some(p) { return p }
+    "${std.sys.home_dir() ?? ""}/Library/Application Support/Safelight/ai.sock"
+}
+
+priv const OFF: str = "AI access is off in Safelight. Ask the user to open Safelight, choose AI Access from the Safelight menu, and turn it on."
+
+/// How long Safelight may take to start.
+priv const TRIES: u32 = 100
+
+priv fn try_connect(path: str) -> Option<i32> needs { std.sys.Unix } {
+    try { .Some(std.os.into_raw(std.sys.Unix.connect(path)?)) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Opens the Safelight this program is part of, without bringing it to the front.
+priv fn open_app() needs { std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? ""
+    let c = std.sys.command("/usr/bin/open")
+    let inside = "/Contents/MacOS/safelight-mcp"
+    c.args = if me.starts_with("/") && me.ends_with(inside) { ["-g", me[0..me.len() - inside.len()].clone()] } else { ["-g", "-b", "local.safelight.app"] }
+    // When it fails, connecting fails too, and that is reported.
+    let _ = try {
+        let _ = std.sys.Process.run_status(c)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv enum Failed { Because { why: str } }
+
+/// Sends one request to the app and returns its answer.
+priv fn ask(line: str) -> mcp.Tool.Result needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    try {
+        let path = socket_path()
+        if !(std.sys.Fs.exists(path) ?? false) { fail Failed.Because { why: OFF } }
+        let fd = try_connect(path)
+        if fd is .None && std.sys.Env.var("SAFELIGHT_SOCKET") is .None {
+            open_app()
+            for _ in 0..TRIES {
+                std.sys.Clock.sleep(std.time.millis(200))
+                fd = try_connect(path)
+                if fd is .Some(_) { break }
+                if !(std.sys.Fs.exists(path) ?? false) { fail Failed.Because { why: OFF } }
+            }
+        }
+        let .Some(raw) = fd else { fail Failed.Because { why: "Safelight isn’t answering. Ask the user to open it." } }
+        let got = std.bytes.Bytes.with_capacity(65536)
+        let sock = std.os.from_raw(raw)
+        let ok = try {
+            std.sys.Net.send(sock, std.bytes.of_str(line).view_of())?
+            while std.sys.Net.recv_upto(sock, mut got, 65536)? > 0 {}
+            true
+        } catch { std.sys.IoError { .. } => false }
+        std.sys.Net.close_quiet(move sock)
+        let text = std.text.from_utf8_lossy(got.view_of())
+        if !ok || !text.ends_with(".\n") { fail Failed.Because { why: "Safelight stopped before it had answered. It may have been closed, or AI access turned off." } }
+        read_answer(text)
+    } catch { Failed.Because { why } => mcp.Tool.Result.error(why) }
+}
+
+priv fn read_answer(text: str) -> mcp.Tool.Result {
+    let content: Vec<mcp.Content> = []
+    let status: mcp.Tool.Status = .Ok
+    for l in std.text.split(text, "\n") {
+        if l.is_empty() || l == "." { continue }
+        let rest = l[1..l.len()]
+        if l.starts_with("I") {
+            content.push(.Image { data_base64: rest.clone(), mime_type: "image/jpeg" })
+            continue
+        }
+        let said = std.json.decode<str>(rest) ?? "Safelight’s answer couldn’t be read."
+        if l.starts_with("E") { status = .Error }
+        content.push(.Text { text: said })
+    }
+    mcp.Tool.Result { content, status }
+}
+
+/// "claude-code" is "Claude Code" to the user.
+priv fn app_name(name: str) -> str {
+    match name { "claude-code" => "Claude Code", "claude-ai" => "Claude", "" => "An AI app", _ => name.clone() }
+}
+
+priv fn tool(name: str, title: str, text: str, schema: str, reads: bool) -> mcp.Tool fails { mcp.Error } {
+    mcp.Tool.new(name.clone(), text.clone(), mcp.Schema.parse(schema)?)
+        .with_title(title.clone())
+        .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(reads), destructive_hint: .Some(false), idempotent_hint: .Some(reads), open_world_hint: .Some(false) })
+}
+
+priv const INSTRUCTIONS: str = "Safelight is the user's photo editor for their Apple Photos library. Everything here changes only Safelight's own record: Apple Photos and the original files never change, and nothing can be deleted. Start with library_overview, find photos with find_photos, and look at them with view_photos before you judge, tag or edit them by content. Reuse existing tags and albums where they fit. Archiving hides a photo in Safelight and is how the user collects photos for cleaning up; when unsure, leave a photo out and ask. After editing, look at the result and adjust. The user sees every change as it happens and can undo it."
+
+pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    let ids = r#"{"type":"array","items":{"type":"string"},"minItems":1,"description":"Photo ids from find_photos."}"#
+    mcp.Catalog.new(mcp.Catalog.Spec { tools: [
+        tool("library_overview", "Library overview", "Counts, date range, tags, Safelight albums, and the albums in Apple Photos, which can only be read.", r#"{"type":"object","properties":{},"additionalProperties":false}"#, true)?
+        tool("find_photos", "Find photos", "Lists photos with their id, filename, title, date, size, rating, flag, tags and albums. All conditions must hold. Archived photos are left out unless you ask for them. Doesn't search by content: use view_photos for that.",
+            r#"{"type":"object","additionalProperties":false,"properties":{"text":{"type":"string","description":"Part of the filename or title."},"album":{"type":"string"},"tag":{"type":"string"},"from":{"type":"string","description":"Taken on or after, such as 2025-06-01."},"to":{"type":"string","description":"Taken on or before, such as 2025-06-30 or 2025-06."},"min_rating":{"type":"integer","minimum":0,"maximum":5},"max_rating":{"type":"integer","minimum":0,"maximum":5},"flag":{"type":"string","enum":["pick","reject","none"]},"favorite":{"type":"boolean"},"edited":{"type":"boolean"},"untagged":{"type":"boolean"},"archived":{"type":"boolean","description":"true for only the archived ones."},"sort":{"type":"string","enum":["newest","oldest","rating"]},"limit":{"type":"integer","minimum":1,"maximum":200,"description":"50 when left out."},"offset":{"type":"integer","minimum":0}}}"#, true)?
+        tool("view_photos", "View photos", "Shows up to 8 photos as pictures, with the user's edits unless edited is false. Use a small size to sort many photos, a larger one to judge sharpness or edits.",
+            "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"ids\"],\"properties\":{\"ids\":$ids,\"edited\":{\"type\":\"boolean\"},\"size\":{\"type\":\"integer\",\"minimum\":256,\"maximum\":1024,\"description\":\"Long edge in pixels, 768 when left out.\"}}}", true)?
+        tool("update_photos", "Rename, rate, tag or archive", "Changes titles, stars, flags, favorites, tags and the archive in Safelight. Each change applies to all of its ids; a title goes to one photo. rating 0 clears the stars, an empty title goes back to the filename. All changes are made, or none if something is wrong.",
+            "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"changes\"],\"properties\":{\"changes\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"ids\"],\"properties\":{\"ids\":$ids,\"title\":{\"type\":\"string\"},\"rating\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":5},\"flag\":{\"type\":\"string\",\"enum\":[\"pick\",\"reject\",\"none\"]},\"favorite\":{\"type\":\"boolean\"},\"archived\":{\"type\":\"boolean\"},\"add_tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"remove_tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}}}", false)?
+        tool("organize_album", "Organize an album", "Adds photos to a Safelight album or takes them out. An album that doesn't exist yet is made.",
+            "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"album\"],\"properties\":{\"album\":{\"type\":\"string\",\"description\":\"The album's name.\"},\"add\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"remove\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}", false)?
+        tool("editing_options", "Editing options", "Every setting edit_photos takes, with its range and default, and the presets by name. Read this before the first edit.", r#"{"type":"object","properties":{},"additionalProperties":false}"#, true)?
+        tool("get_edits", "Get edits", "The edit a photo has now.", r#"{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}}"#, true)?
+        tool("edit_photos", "Edit photos", "Edits photos. Only what you give changes; the rest of each photo's edit stays. Each call is one step in the photo's history. Order: reset, preset, settings, curve, turn, flip, straighten, crop.",
+            "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"ids\"],\"properties\":{\"ids\":$ids,\"reset\":{\"type\":\"boolean\",\"description\":\"Start from the unedited photo.\"},\"preset\":{\"type\":\"string\"},\"preset_strength\":{\"type\":\"number\",\"minimum\":0,\"maximum\":100},\"settings\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"number\"},\"description\":\"Such as {\\\"exposure\\\": 0.3, \\\"contrast\\\": 15}. Names are in editing_options.\"},\"curve\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}}},\"turn\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":3,\"description\":\"Quarter turns clockwise from how it is now.\"},\"flip\":{\"type\":\"boolean\",\"description\":\"Mirror left to right from how it is now.\"},\"straighten\":{\"type\":\"number\",\"minimum\":-20,\"maximum\":20},\"crop\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"width\":{\"type\":\"number\"},\"height\":{\"type\":\"number\"}}}}}", false)?
+    ] })?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    try {
+        let config = mcp.Session.Config.new("safelight", "0.1.0")
+        config.instructions = .Some(INSTRUCTIONS)
+        let session = mcp.Session.new(move config, catalog()?)?
+        let runner = mcp.stdio.Runner.new()
+        let app = app_name("")
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .Initialized { client, .. } => app = app_name(client.name)
+                .CallTool { call } => {
+                    if call.meta.client_info is .Some(c) { app = app_name(c.name) }
+                    let args = if call.arguments_raw.is_empty() { "{}" } else { call.arguments_raw.clone() }
+                    let out = ask("{\"app\":${std.json.encode(app)},\"tool\":${std.json.encode(call.name)},\"args\":$args}\n")
+                    let _ = session.reply_tool(call.id, move out)
+                }
+                _ => ()
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("safelight-mcp: $message")
+            1
+        }
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("safelight-mcp: $message")
+            1
+        }
+    }
+}

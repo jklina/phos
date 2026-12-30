@@ -287,6 +287,19 @@ Open checks, for the user: a real Portrait photo; dragging the lamp; an export n
 
 Not done: correcting the map by hand, more than one lamp, choosing the model over the saved depth.
 
+## 11. AI access, titles, tags and the archive
+
+**Done when:** an AI app connected over MCP can find, view, rename, rate, tag, archive, put in albums and edit photos in the open app; the user sees and can undo what it did; it is off by default.
+
+### Results, 29 December 2026
+
+- 134 tests pass, eight of them new.
+- `scripts/check-mcp.py` drives the real helper and app with stock photos: 62 checks pass, among them refusals, two connections at once, an app that hangs up early, and a restart.
+
+**Not tried:** the user's own library through MCP, photos that are only in iCloud, the helper opening a closed Safelight, and a real AI app.
+
+Open checks, for the user: connect Claude Code; ask it to tag and edit a few photos, then undo; ask something with Safelight closed.
+
 ### Known gaps
 
 From Blood 0.0.26:
@@ -300,7 +313,8 @@ In Safelight:
 - Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
 - Place names aren't shown. Looking them up would send locations off the Mac.
-- Safelight albums can't be renamed or deleted.
+- Safelight albums can't be renamed or deleted. Undo removes an album an AI app made.
+- Archived photos can't be deleted from Safelight; that has to be done in Photos.
 - Edits can't be moved to another Mac, and there is no backup besides that of the Mac itself.
 
 ## Decisions already made

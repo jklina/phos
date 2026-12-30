@@ -23,6 +23,7 @@ enum {
     SL_EV_EXPORT_FAILED = 15,    // total: why, one of SL_NO_*
     SL_EV_MENU = 16,     // status: the menu item chosen
     SL_EV_DEPTH = 17,    // count: the image whose depth map is done; status 0: it couldn't be made
+    SL_EV_PEEK = 18,     // status: key; count: the image, yours to drop, or 0; total: 1 when there is only a small one here
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -57,6 +58,7 @@ uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1
 uint32_t sl_key_of(const uint8_t *id, uint64_t len);        // 0 when Photos hasn't shown this photo
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap);   // its localIdentifier
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap);   // its original filename
+uint64_t sl_taken(uint32_t key, uint8_t *out, uint64_t cap);  // "2026-12-29 14:05", or nothing
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap);  // no case, no accents
 void     sl_name_put(uint32_t key, const uint8_t *name, uint64_t len);  // a name read in an earlier run
 void     sl_names_load(void);                               // reads the names not known yet
@@ -71,6 +73,9 @@ uint64_t sl_thumb_take(uint8_t *out, uint64_t cap);         // its RGBA pixels; 
 // original is downloaded when it is only in iCloud. Results come as SL_EV_PHOTO.
 void     sl_photo_open(uint32_t key, uint32_t long_edge);
 void     sl_photo_close(void);
+// A picture of one photo for an AI app, about long_edge pixels, from what is on this Mac: nothing is
+// downloaded. Ends with SL_EV_PEEK.
+void     sl_peek(uint32_t key, uint32_t long_edge);
 
 // ---- the image engine (render.m) ----
 // Preview, thumbnails, preset tiles and export all go through the same shader.
@@ -123,6 +128,8 @@ void     sl_export_stop(uint32_t wait);
 void     sl_drops_allow(uint64_t host, uint32_t on);         // Blood's window, or 0 when there is none yet
 uint32_t sl_file_next(uint8_t *out, uint64_t cap, uint64_t *len);  // 1 per path
 
+uint64_t sl_app_path(uint8_t *out, uint64_t cap);   // where Safelight.app is
+void     sl_copy_text(const uint8_t *text, uint64_t len);  // to the clipboard
 uint32_t sl_reduce_motion(void);  // 1 when the user asked macOS for less motion
 
 // ---- the menu bar ----

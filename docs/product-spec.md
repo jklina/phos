@@ -34,7 +34,7 @@ Name, a Library / Edit / Presets switch in the center, then search (Library only
 
 ## Library (`04`–`06`)
 
-**Sidebar.** Library: All photos, Favorites, Edited, Picks, Rejected. Albums: each with its count, then New album. Add a heading or icon that separates Photos albums from Safelight albums.
+**Sidebar.** Library: All photos, Favorites, Edited, Picks, Rejected, Archived. Albums: each with its count, then New album. Tags: each with its count, once there are any. Add a heading or icon that separates Photos albums from Safelight albums.
 
 **New album.** Asks "Album name". Empty: "Enter a name to save it." Taken, ignoring case: "You already have an album with that name." The new album opens.
 
@@ -48,7 +48,11 @@ Name, a Library / Edit / Presets switch in the center, then search (Library only
 - At least one photo stays selected. Double-click opens Edit.
 - Selection stays when filters change, even if a selected photo is hidden.
 
-**Info panel, one photo.** Preview, name, Taken, Place, Size (after crop), Albums, Edits ("None", "Custom", a preset name, or "Golden Hour + teal" when a look is added). Then Pick, Reject, Edit photo, Apply a preset, Add to album, Add to or Remove from favorites, Copy edits, Paste edits.
+**Archive.** `A`, a button, or the Photo menu. Archived photos show only under Archived and are in no other count. The next photo is selected, and the message has Undo. Nothing changes in Photos.
+
+**Titles and tags.** Kept only in Safelight. A title is shown instead of the filename, which stays on its own line; exports use the filename. Tags are typed with commas between them; for several photos, only the tags all of them have are listed, and only those can be removed.
+
+**Info panel, one photo.** Preview, title or name, Taken, Place, Size (after crop), Albums, Edits ("None", "Custom", a preset name, or "Golden Hour + teal" when a look is added). Then Pick, Reject, Edit photo, Apply a preset, Add to album, Add to or Remove from favorites, Copy edits, Paste edits.
 
 **Info panel, several.** "3 photos selected", "Edit first photo", and actions apply to all. Pick and Reject light up only when every photo has that flag; pressing a lit one clears it. Copy is off.
 
@@ -128,6 +132,15 @@ For all selected photos: Format (JPEG, PNG), Long edge (Original size, 1080 px, 
 - Embed an sRGB profile. Keep the capture date. **Leave out location** unless the user asks for it.
 - If one fails, finish the others and list the failures. Allow cancelling.
 
+## AI access
+
+Off until the user turns it on, in the dialog behind the sparkles button or the Safelight menu. AI apps start `Safelight.app/Contents/MacOS/safelight-mcp`, which passes requests to the open app through a socket file only this Mac user can open. There is no network port. If Safelight is closed, it is opened.
+
+- **Can:** list and find photos; look at them, at most 1,024 pixels, without metadata; set titles, stars, flags, favorites, tags and the archive; fill Safelight albums; edit.
+- **Can't:** delete, export, change Photos, read locations, or download originals from iCloud.
+- A request with a mistake in it changes nothing.
+- Edits are steps in the photo's history. Every change shows a message with Undo and is in the dialog's list, which also says which photos were looked at. Undo leaves alone what the user changed since.
+
 ## Shortcuts (`13`)
 
 | Key | Action |
@@ -136,6 +149,7 @@ For all selected photos: Format (JPEG, PNG), Long edge (Original size, 1080 px, 
 | Arrows | Move between photos; with ⇧, extend the selection (not in Edit) |
 | 0–5 | Rating |
 | P / X / U | Pick, reject, clear flag |
+| A | Archive, or move out of the archive |
 | R | Crop (opens Edit if needed) |
 | \ | Show the original |
 | ⌘Z / ⇧⌘Z | Undo, redo. Outside Edit, ⌘Z undoes the last batch while its message is showing |

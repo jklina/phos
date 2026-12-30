@@ -4,6 +4,7 @@
 #import <Photos/Photos.h>
 #include <fcntl.h>
 #include <os/lock.h>
+#include <signal.h>
 #include <unistd.h>
 #include "safelight.h"
 
@@ -20,6 +21,7 @@ void sl_push_event(sl_event ev) {
 }
 
 int32_t sl_init(void) {
+    signal(SIGPIPE, SIG_IGN);  // an AI app that hangs up early must not end Safelight
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         g_events = [NSMutableArray new];
@@ -137,6 +139,24 @@ uint32_t sl_file_next(uint8_t *out, uint64_t cap, uint64_t *len) {
     return 1;
 }
 
+uint64_t sl_app_path(uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        NSData *d = [NSBundle.mainBundle.bundlePath dataUsingEncoding:NSUTF8StringEncoding];
+        if (d.length > cap) return 0;
+        memcpy(out, d.bytes, d.length);
+        return d.length;
+    }
+}
+
+void sl_copy_text(const uint8_t *text, uint64_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        if (!s) return;
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:s forType:NSPasteboardTypeString];
+    }
+}
+
 uint32_t sl_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
 // ---- the menu bar ----
@@ -195,13 +215,13 @@ void sl_menu_bar(uint64_t on, uint64_t marks) {
         NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Safelight" action:@selector(about:) keyEquivalent:@""];
         about.target = g_menus;
         [app insertItem:about atIndex:0];
-        [app insertItem:NSMenuItem.separatorItem atIndex:1];
+        FILL(app, 1, {0}, {37, @"AI Access…"}, {0});
         FILL(edit, edit.numberOfItems, {0}, {26, @"Copy Edits"}, {27, @"Paste Edits"}, {28, @"Reset Edits"}, {0}, {8, @"Find", @"f", CMD});
         FILL(view, 0, {4, @"Library", @"1", CMD}, {5, @"Edit", @"2", CMD}, {6, @"Presets", @"3", CMD}, {0},
              {7, @"Sidebar", @"s", CMD | OPT}, {9, @"Original"}, {10, @"Compare"}, {11, @"Zoom 2×"}, {0});
         FILL(add_menu(bar, 1, @"File"), 0, {1, @"Import Presets and Looks…", @"i", CMD}, {2, @"New Album…", @"n", CMD | SHIFT}, {0}, {3, @"Export…", @"e", CMD});
         FILL(add_menu(bar, 4, @"Photo"), 0, {12, @"No Stars"}, {13, @"1 Star"}, {14, @"2 Stars"}, {15, @"3 Stars"}, {16, @"4 Stars"}, {17, @"5 Stars"}, {0},
-             {18, @"Pick"}, {19, @"Reject"}, {20, @"Remove Flag"}, {21, @"Favorite in Safelight"}, {22, @"Add to Album…"}, {0},
+             {18, @"Pick"}, {19, @"Reject"}, {20, @"Remove Flag"}, {21, @"Favorite in Safelight"}, {22, @"Add to Album…"}, {35, @"Rename…"}, {36, @"Tags…"}, {34, @"Archive"}, {0},
              {23, @"Crop"}, {24, @"Rotate"}, {25, @"Flip"});
         FILL(add_menu(bar, 5, @"Presets"), 0, {29, @"Save as Preset…"}, {30, @"Apply to Selected Photos"}, {0}, {31, @"Rename Preset…"}, {32, @"Delete Preset…"});
         NSMenu *help = add_menu(bar, bar.numberOfItems, @"Help");

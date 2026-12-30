@@ -1,0 +1,294 @@
+/// Titles, tags and the archive, and changes that can be taken back one by one: those an AI app made,
+/// and archiving. Pure, like `app.blood`.
+namespace safelight
+
+/// What a change is about.
+@derive(Copy, Eq, Show)
+pub enum What { Title, Rating, Flag, Favorite, Archived, Tag, Member, Made, Edit }
+
+/// In the order they are numbered in the database.
+priv const WHATS: [What; 9] = [.Title, .Rating, .Flag, .Favorite, .Archived, .Tag, .Member, .Made, .Edit]
+
+pub fn What.number(w: What) -> u32 {
+    for i in 0..WHATS.len() { if WHATS[i] == w { return i.to_u32() } }
+    0
+}
+
+pub fn What.numbered(n: u32) -> Option<What> { if n.to_u64() < WHATS.len() { .Some(WHATS[n.to_u64()]) } else { .None } }
+
+/// One value of one photo, before and after. `id` is the tag or album for `Tag`, `Member` and `Made`,
+/// which say "1" for in and "0" for out; `Made` has no photo.
+@derive(Eq, Show)
+pub struct Change { pub what: What, pub key: u32 = 0, pub id: u32 = 0, pub was: str, pub now: str }
+
+/// Something an AI app did or looked at.
+@derive(Eq, Show)
+pub struct Act {
+    pub n: u32
+    /// Seconds since 1970.
+    pub at: i64 = 0
+    pub app: str = ""
+    pub text: str
+    pub undone: bool = false
+    pub changes: Vec<Change> = []
+}
+
+/// Acts kept, the latest ones.
+pub const ACTS_KEPT: u64 = 500
+pub const TITLE_MAX: u64 = 200
+
+// ---- lookups ----
+
+pub fn State.archived(s: State, key: u32) -> bool { s.mark(key).archived }
+
+/// The title given in Safelight, or empty.
+pub fn State.titled(s: State, key: u32) -> str { if key.to_u64() < s.titles.len() { s.titles[key.to_u64()].clone() } else { "" } }
+
+pub fn State.tag_ix(s: State, id: u32) -> Option<u64> {
+    for i in 0..s.tags.len() { if s.tags[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn State.act_ix(s: State, n: u32) -> Option<u64> {
+    for i in 0..s.acts.len() { if s.acts[i].n == n { return .Some(i) } }
+    .None
+}
+
+/// Tags and albums share their numbers.
+pub fn State.next_album(s: State) -> u32 {
+    let id: u32 = 1
+    for a in s.own { id = std.num.max(id, a.id + 1) }
+    for a in s.tags { id = std.num.max(id, a.id + 1) }
+    id
+}
+
+/// The tag called `name`, made when there is none. `folded` is the name without case or accents.
+pub fn State.tag_for(mut s: State, name: str, folded: str) -> u32 {
+    for t in s.tags { if t.fold == folded { return t.id } }
+    let id = s.next_album()
+    s.todo.push(.SaveAlbum { id, title: name.clone(), kind: 1 })
+    s.tags.push(Album { id, title: name.clone(), keys: [], fold: folded.clone() })
+    id
+}
+
+/// The names of the tags every one of `keys` has.
+pub fn State.shared_tags(s: State, keys: [u32]) -> Vec<str> {
+    let out: Vec<str> = []
+    if keys.is_empty() { return out }
+    for t in s.tags {
+        let all = true
+        for k in keys { if !t.keys.contains(k) { all = false } }
+        if all { out.push(t.title.clone()) }
+    }
+    out
+}
+
+/// "beach, family".
+pub fn joined(names: [str]) -> str {
+    let out = ""
+    for n in names {
+        if !out.is_empty() { out.push(", ") }
+        out.push(n)
+    }
+    out
+}
+
+pub fn flag_word(f: Flag) -> str { match f { .None => "none", .Pick => "pick", .Reject => "reject" } }
+
+/// The value `what` has now, as `Change` writes it.
+pub fn State.value(s: State, what: What, key: u32, id: u32) -> str {
+    let m = s.mark(key)
+    match what {
+        .Title => s.titled(key)
+        .Rating => "${m.rating}"
+        .Flag => flag_word(m.flag)
+        .Favorite => "${m.favorite}"
+        .Archived => if m.archived { "1" } else { "0" }
+        .Tag => if s.tag_ix(id) is .Some(i) && s.tags[i].keys.contains(key) { "1" } else { "0" }
+        .Member => if s.own_ix(id) is .Some(i) && s.own[i].keys.contains(key) { "1" } else { "0" }
+        .Made => if s.own_ix(id) is .Some(_) { "1" } else { "0" }
+        .Edit => if s.saved(key) is .Some(e) { e.edit.to_text() } else { Edit.new().to_text() }
+    }
+}
+
+/// A change of one value from what it is now.
+pub fn State.to_be(s: State, what: What, key: u32, id: u32, move now: str) -> Change { Change { what, key, id, was: s.value(what, key, id), now } }
+
+// ---- making and taking back ----
+
+/// Makes `changes`, or with `back` takes them back. Taking back leaves alone what was changed again
+/// since. Edits become one more step named `label`. Returns the changes that did something.
+pub fn State.change_all(mut s: State, changes: [Change], back: bool, label: str) -> Vec<Change> {
+    let done: Vec<Change> = []
+    let marked: Set<u32> = Set.new()
+    let titled: Set<u32> = Set.new()
+    let moves: Vec<(u32, bool, Vec<u32>)> = []
+    let keys: Vec<u32> = []
+    let edits: Vec<Edit> = []
+    for step in 0..changes.len() {
+        // Backwards when taking back: an album goes after the photos in it.
+        let c = changes[if back { changes.len() - 1 - step } else { step }].clone()
+        if !(c.what is .Made) && s.asset(c.key) is .None { continue }
+        let now = s.value(c.what, c.key, c.id)
+        let to = if back { c.was.clone() } else { c.now.clone() }
+        if now == to || (back && now != c.now) { continue }
+        let k = c.key.to_u64()
+        match c.what {
+            .Title => {
+                s.titles[k] = to.clone()
+                let _ = titled.insert(c.key)
+            }
+            .Rating => s.marks[k] = Mark { rating: std.num.min(std.num.parse_u32(to) ?? 0, 5).to_u8(), ..s.marks[k] }
+            .Flag => s.marks[k] = Mark { flag: if to == "pick" { .Pick } else if to == "reject" { .Reject } else { .None }, ..s.marks[k] }
+            .Favorite => s.marks[k] = Mark { favorite: std.num.min(std.num.parse_u32(to) ?? 0, 2).to_u8(), ..s.marks[k] }
+            .Archived => s.marks[k] = Mark { archived: to == "1", ..s.marks[k] }
+            .Tag | .Member => {
+                let inside = to == "1"
+                if c.what is .Tag {
+                    let .Some(i) = s.tag_ix(c.id) else { continue }
+                    if inside { s.tags[i].keys.push(c.key) } else { s.tags[i].keys.retain { x => x != c.key } }
+                } else {
+                    let .Some(i) = s.own_ix(c.id) else { continue }
+                    if inside { s.own[i].keys.push(c.key) } else { s.own[i].keys.retain { x => x != c.key } }
+                }
+                let at = moves.len()
+                for i in 0..moves.len() { if moves[i].0 == c.id && moves[i].1 == inside { at = i } }
+                if at == moves.len() { moves.push((c.id, inside, [])) }
+                moves[at].2.push(c.key)
+            }
+            .Made => {
+                // Only ever taken back, and only while nothing was added to it since.
+                let .Some(i) = s.own_ix(c.id) else { continue }
+                if !back || !s.own[i].keys.is_empty() { continue }
+                s.own.retain { a => a.id != c.id }
+                s.todo.push(.DropAlbum { id: c.id })
+                if s.source is .Own { id } && id == c.id { s.source = .All }
+            }
+            .Edit => {
+                let edit = Edit.from_text(to) ?? Edit.new()
+                keys.push(c.key)
+                edits.push(edit)
+            }
+        }
+        if c.what is .Rating | .Flag | .Favorite | .Archived { let _ = marked.insert(c.key) }
+        done.push(c)
+    }
+    if done.is_empty() { return done }
+    if !marked.is_empty() { s.todo.push(.SaveMarks { keys: [k for k in marked.items_view()] }) }
+    if !titled.is_empty() { s.todo.push(.SaveTitles { keys: [k for k in titled.items_view()] }) }
+    for m in moves { s.todo.push(.SaveMembers { id: m.0, keys: m.2.clone(), inside: m.1 }) }
+    if !keys.is_empty() {
+        s.desk.point = .None
+        let _ = s.record(keys, label, edits)
+    }
+    s.recount()
+    s.refresh()
+    done
+}
+
+/// Puts an act in the list and has it saved.
+pub fn State.log_act(mut s: State, at: i64, app: str, move text: str, move changes: Vec<Change>) -> u32 {
+    let n: u32 = 1
+    for a in s.acts { n = std.num.max(n, a.n + 1) }
+    s.acts.push(Act { n, at, app: app.clone(), text: move text, changes: move changes })
+    if s.acts.len() > ACTS_KEPT {
+        let oldest = s.acts[s.acts.len() - ACTS_KEPT].n
+        s.acts.retain { a => a.n >= oldest }
+    }
+    s.todo.push(.SaveAct { n })
+    n
+}
+
+/// Takes one act back.
+pub fn State.undo_act(mut s: State, n: u32) {
+    let .Some(ix) = s.act_ix(n) else { return }
+    if s.acts[ix].undone { return }
+    let changes = s.acts[ix].changes.clone()
+    if changes.is_empty() { return }
+    s.wrap_up()
+    let _ = s.change_all(changes, true, "Undo AI edit")
+    s.acts[ix].undone = true
+    s.todo.push(.SaveAct { n })
+}
+
+/// Whether an AI app changed anything that hasn't been taken back.
+pub fn State.can_undo_acts(s: State) -> bool {
+    for a in s.acts { if !a.undone && !a.changes.is_empty() { return true } }
+    false
+}
+
+pub fn State.undo_acts(mut s: State) {
+    let ns: Vec<u32> = [a.n for a in s.acts if !a.undone && !a.changes.is_empty()]
+    ns.reverse()
+    for n in ns { s.undo_act(n) }
+}
+
+// ---- the archive ----
+
+pub fn State.all_archived(s: State) -> bool {
+    for k in s.picked.items_view() { if !s.archived(k) { return false } }
+    !s.picked.is_empty()
+}
+
+/// Moves the chosen photos into the archive, or out when all are in it, and goes on to the next photo.
+pub fn State.archive(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let keys = s.chosen()
+    if keys.is_empty() || s.cropping() { return }
+    let inside = false
+    for k in keys { if !s.archived(k) { inside = true } }
+    let next = std.u64.MAX
+    for k in keys { next = std.num.min(next, s.index(k) ?? std.u64.MAX) }
+    let changes: Vec<Change> = [s.to_be(.Archived, k, 0, if inside { "1" } else { "0" }) for k in keys]
+    let done = s.change_all(changes, false, "")
+    if next != std.u64.MAX && s.index(s.active) is .None {
+        // Nothing hidden may stay selected, or the next key would change it unseen.
+        s.picked.clear()
+        if s.shown.is_empty() { s.active = 0 } else { s.only(s.shown[std.num.min(next, s.shown.len() - 1)]) }
+    }
+    if done.is_empty() { return }
+    s.say(if inside { "Archived ${photos_text(done.len())}" } else { "Moved ${photos_text(done.len())} out of the archive" }, mut cmds)
+    s.undo_changes = done
+}
+
+// ---- titles and tags by hand ----
+
+/// Text for a title or tag: one line, not too long.
+pub fn tidy(text: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.trim(text).chars() {
+        if n == TITLE_MAX { break }
+        if c < 32 { out.push(" ") } else { out.push_char(c) }
+        n += 1
+    }
+    out
+}
+
+/// Gives the active photo the typed title; none goes back to its filename.
+pub fn State.save_title(mut s: State) {
+    s.dialog = .None
+    if s.asset(s.active) is .None { return }
+    let to = tidy(s.album_name)
+    let _ = s.change_all([s.to_be(.Title, s.active, 0, to)], false, "")
+}
+
+/// Compares the typed tags with those the chosen photos share: new ones are added to all of them, and
+/// ones that were taken out are removed. `folds` are `names` without case or accents.
+pub fn State.save_tags(mut s: State, names: [str], folds: [str]) {
+    s.dialog = .None
+    let keys = s.chosen()
+    let changes: Vec<Change> = []
+    for t in s.tags {
+        let all = !keys.is_empty()
+        for k in keys { if !t.keys.contains(k) { all = false } }
+        let kept = false
+        for f in folds { if f == t.fold { kept = true } }
+        if all && !kept { for k in keys { changes.push(Change { what: .Tag, key: k, id: t.id, was: "1", now: "0" }) } }
+    }
+    for i in 0..names.len() {
+        if names[i].is_empty() { continue }
+        let id = s.tag_for(names[i], folds[i])
+        for k in keys { changes.push(s.to_be(.Tag, k, id, "1")) }
+    }
+    let _ = s.change_all(changes, false, "")
+}

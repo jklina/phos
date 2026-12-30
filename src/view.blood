@@ -143,7 +143,7 @@ priv fn library(s: State, mut v: ui.View<Msg>) {
     v.key(.End, ui.Mods {}, .ScrollTo { y: s.grid.height })
     v.key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .All)
     v.key(.Escape, ui.Mods {}, .Escape)
-    if !s.undo.is_empty() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .UndoBatch) }
+    if s.can_take_back() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .UndoBatch) }
     if s.active != 0 { v.key(.Char { ch: 'r' }, ui.Mods {}, .Edit { do: .Crop }) }
     if s.picked.len() == 1 { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Edit { do: .Copy }) }
 }
@@ -159,6 +159,7 @@ priv fn marking_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'p' }, ui.Mods {}, .SetFlag { flag: .Pick })
     v.key(.Char { ch: 'x' }, ui.Mods {}, .SetFlag { flag: .Reject })
     v.key(.Char { ch: 'u' }, ui.Mods {}, .SetFlag { flag: .None })
+    v.key(.Char { ch: 'a' }, ui.Mods {}, .Archive)
 }
 
 priv fn top_bar(s: State, mut v: ui.View<Msg>) {
@@ -171,6 +172,7 @@ priv fn top_bar(s: State, mut v: ui.View<Msg>) {
             words(mut v, "Safelight", 15.0, ui.FACE_BOLD, TEXT)
             v.space()
             if browsing { search_box(s, mut v) }
+            button(mut v, "ai", "AI access", ButtonLook { symbol: "sparkles", bare: true, plain: !s.ai, side: 8.0, lit: s.ai }, .Ask { dialog: .Ai })
             icon_button(mut v, "keys", "keyboard", "Keyboard shortcuts", false, .Ask { dialog: .Keys })
             button(mut v, "export", "Export", ButtonLook { off: s.screen is .Library && s.picked.is_empty(), symbol: "square.and.arrow.up" }, .Export { do: .Ask })
         }
@@ -225,24 +227,36 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.scroll("side", ui.Box { w: pt(SIDE_W), h: .Fill, gap: 0.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
         heading(mut v, "Library")
-        source(s, mut v, "all", .All, "photo", "All photos", s.assets.len())
+        source(s, mut v, "all", .All, "photo", "All photos", s.assets.len() - std.num.min(s.archive, s.assets.len()))
         source(s, mut v, "fav", .Favorites, "heart", "Favorites", s.favorites)
         source(s, mut v, "edited", .Edited, "slider.horizontal.3", "Edited", s.edited)
         source(s, mut v, "picks", .Picks, "flag", "Picks", s.picks)
         source(s, mut v, "rejected", .Rejected, "xmark", "Rejected", s.rejected)
+        source(s, mut v, "archived", .Archived, "archivebox", "Archived", s.archive)
         if !s.albums.is_empty() {
             v.spacer("gap", .Fill, pt(12.0))
             heading(mut v, "Albums in Photos")
-            for a in s.albums { source(s, mut v, "album${a.id}", .Album { id: a.id }, "rectangle.stack", a.title, a.keys.len()) }
+            for a in s.albums { source(s, mut v, "album${a.id}", .Album { id: a.id }, "rectangle.stack", a.title, a.keys.len() - a.hidden) }
         }
         v.spacer("gap2", .Fill, pt(12.0))
         heading(mut v, "Albums")
-        for a in s.own { source(s, mut v, "own${a.id}", .Own { id: a.id }, "rectangle.stack", a.title, a.keys.len()) }
+        for a in s.own { source(s, mut v, "own${a.id}", .Own { id: a.id }, "rectangle.stack", a.title, a.keys.len() - a.hidden) }
         let st = v.style(ui.Style { hover_bg: .Some(rgb(RAISE)), bg: .Some(ui.Color.clear()), radius: 6.0, focus_for: v.scope_id().child("new") })
         v.row("new", ui.Box { h: pt(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
             v.on_click(.Ask { dialog: .NewAlbum })
             glyph(mut v, "icon", "plus", 16.0, 12.5, MUTED)
             words(mut v, "New album", 13.0, ui.FACE_REGULAR, MUTED)
+        }
+        let first = true
+        for t in s.tags {
+            // A tag that no photo has any more isn't worth a line.
+            if t.keys.is_empty() { continue }
+            if first {
+                v.spacer("gap3", .Fill, pt(12.0))
+                heading(mut v, "Tags")
+                first = false
+            }
+            source(s, mut v, "tag${t.id}", .Tag { id: t.id }, "tag", t.title, t.keys.len() - t.hidden)
         }
     }
 }
@@ -295,10 +309,10 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
         }
         slider(mut v, "size", "Thumbnail size", s.target, Track { min: THUMB_MIN, max: THUMB_TOP, step: 5.0, w: 130.0, zero: THUMB_MIN }) { x, _last => Msg.Size { pt: x } }
     }
-    if s.access is .Limited {
+    if !s.note().is_empty() {
         v.row("limited", ui.Box { h: pt(NOTE_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
-            words(mut v, "Showing only the photos you allowed", 13.0, ui.FACE_REGULAR, MUTED)
-            button(mut v, "more", "Open System Settings", ButtonLook { h: 28.0 }, .Settings)
+            words(mut v, s.note(), 13.0, ui.FACE_REGULAR, MUTED)
+            if !(s.source is .Archived) { button(mut v, "more", "Open System Settings", ButtonLook { h: 28.0 }, .Settings) }
         }
     }
     if s.shown.is_empty() { nothing(s, mut v) } else { photos(s, mut v) }
@@ -332,6 +346,8 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
                 .All => "Photos you add to Apple Photos show up here."
                 .Own { .. } => "Select photos in your library, then choose Add to album."
                 .Album { .. } => "This album has no photos in it."
+                .Archived => "Select photos and press A to archive them."
+                .Tag { .. } => "No photo has this tag now."
                 _ => "Photos show up here as you flag, favorite or edit them."
             }
             words(mut v, why, 13.0, ui.FACE_REGULAR, MUTED)
@@ -454,12 +470,14 @@ fn picture(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
 fn spoken(s: State, key: u32, i: u64) -> str {
     let m = s.mark(key)
     let out = "Photo ${i + 1} of ${s.shown.len()}"
-    if key == s.info_key { out = s.info_name.clone() }
+    if !s.titled(key).is_empty() { out = s.titled(key) }
+        else if key == s.info_key { out = s.info_name.clone() }
         else if key.to_u64() < s.names.len() && !s.names[key.to_u64()].is_empty() { out = s.names[key.to_u64()].clone() }
     out.push(if m.rating == 0 { ", no rating" } else if m.rating == 1 { ", 1 star" } else { ", ${m.rating} stars" })
     match m.flag { .Pick => out.push(", pick"), .Reject => out.push(", rejected"), .None => {} }
     if s.favorite(key) { out.push(", favorite") }
     if s.is_edited(key) { out.push(", edited") }
+    if s.archived(key) { out.push(", archived") }
     out
 }
 
@@ -539,7 +557,9 @@ priv fn facts(s: State, mut v: ui.View<Msg>, a: Asset, room: f32) {
     let ready = s.info_key == a.key
     v.spacer("gap", .Fill, pt(4.0))
     let title = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(rgb(TEXT)) })
-    v.text("name", if ready { s.info_name } else { " " }, title)
+    let own = s.titled(a.key)
+    v.text("name", if !own.is_empty() { own } else if ready { s.info_name } else { " " }, title)
+    if !own.is_empty() { fact(mut v, "File", if ready { s.info_name } else { " " }) }
     fact(mut v, "Taken", if ready { s.info_date } else { " " })
     fact(mut v, "Size", "${std.f64.round(w).to_u64()} × ${std.f64.round(h).to_u64()}")
     let in: str = ""
@@ -552,6 +572,8 @@ priv fn facts(s: State, mut v: ui.View<Msg>, a: Asset, room: f32) {
         }
     }
     fact(mut v, "Albums", if in.is_empty() { "None" } else { in })
+    let tags = s.shared_tags([a.key])
+    if !tags.is_empty() { fact(mut v, "Tags", joined(tags)) }
     fact(mut v, "Edits", if s.saved(a.key) is .Some(e) { e.edit.summary() } else { "None" })
     v.spacer("gap2", .Fill, pt(4.0))
 }
@@ -574,6 +596,11 @@ priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
     button(mut v, "preset", "Apply a preset", ButtonLook { fill: true }, .Go { to: .Presets })
     button(mut v, "album", "Add to album", ButtonLook { fill: true }, .Ask { dialog: .Albums })
     button(mut v, "fav", if s.all_favorite() { "Remove from favorites" } else { "Add to favorites" }, ButtonLook { fill: true }, .FlipFavorite)
+    v.row("name", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "a", "Rename", ButtonLook { off: !one, fill: true }, .Ask { dialog: .Title })
+        button(mut v, "b", "Tags", ButtonLook { fill: true }, .Ask { dialog: .Tags })
+    }
+    button(mut v, "archive", if s.all_archived() { "Move out of archive" } else { "Archive" }, ButtonLook { fill: true, symbol: "archivebox" }, .Archive)
     v.row("copy", ui.Box { gap: 8.0 }) { mut v =>
         button(mut v, "a", "Copy edits", ButtonLook { off: !one, fill: true }, .Edit { do: .Copy })
         button(mut v, "b", "Paste edits", ButtonLook { off: s.desk.clip is .None, fill: true }, .Edit { do: .Paste })

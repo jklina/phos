@@ -6,8 +6,8 @@ priv fn fill(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
         SavedMark { photo: "B/L0/001", mark: Mark { rating: 0, flag: .Reject, favorite: 2 } }
     ])?
     s.set_marks([SavedMark { photo: "A/L0/001", mark: Mark { rating: 5, flag: .Pick, favorite: 1 } }])?
-    s.add_album(1, "Trip à Paris")?
-    s.add_album(2, "Empty")?
+    s.add_album(1, "Trip à Paris", 0)?
+    s.add_album(2, "Empty", 1)?
     s.set_members(1, ["A/L0/001", "B/L0/001", "C/L0/001"], true)?
     s.set_members(1, ["B/L0/001", "A/L0/001"], true)?
     s.set_members(1, ["C/L0/001"], false)?
@@ -121,13 +121,13 @@ test "a change that couldn't be saved is saved with the next one" {
         // A file where the folder should be: nothing can be written there.
         std.sys.Fs.write(dir, std.bytes.of_str("x"))?
         let d = Disk { path: "$dir/x.sqlite" }
-        d.save(mut s, .SaveAlbum { id: 1, title: "First" })
+        d.save(mut s, .SaveAlbum { id: 1, title: "First", kind: 0 })
         assert !s.trouble.is_empty() && d.owed.len() == 1
         let made = try { std.sys.Fs.remove(dir)?
             std.sys.Fs.make_dir_all(dir)?
             true } catch { std.sys.IoError { .. } => false }
         assert made
-        d.save(mut s, .SaveAlbum { id: 2, title: "Second" })
+        d.save(mut s, .SaveAlbum { id: 2, title: "Second", kind: 0 })
         assert s.trouble.is_empty() && d.owed.is_empty()
         d.close()
         let st = Store.open("$dir/x.sqlite")?

@@ -34,10 +34,12 @@ pub enum Source {
     Edited
     Picks
     Rejected
+    Archived
     /// An album in Photos, which Safelight can only show.
     Album { id: u32 }
     /// An album made in Safelight.
     Own { id: u32 }
+    Tag { id: u32 }
 }
 
 @derive(Copy, Eq, Show)
@@ -64,7 +66,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -96,7 +98,15 @@ pub enum Todo {
     SaveMarks { keys: Vec<u32> }
     /// Folds the typed name, then calls `State.create_album`.
     NameAlbum
-    SaveAlbum { id: u32, title: str }
+    /// `kind` is 0 for an album, 1 for a tag.
+    SaveAlbum { id: u32, title: str, kind: u32 }
+    DropAlbum { id: u32 }
+    SaveTitles { keys: Vec<u32> }
+    /// Folds the typed tags, then calls `State.save_tags`.
+    NameTags
+    SaveAct { n: u32 }
+    /// Puts the command that connects an AI app on the clipboard.
+    CopyCommand
     SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
     SavePrefs
     /// Loads the photo for editing, and its history.
@@ -147,6 +157,17 @@ pub enum Msg {
     /// Like `SetFlag`, but clears a flag the whole selection already has.
     FlipFlag { flag: Flag }
     FlipFavorite
+    /// Into the archive, or out of it.
+    Archive
+    TitleSave
+    TagsSave
+    /// Lets AI apps in, or keeps them out.
+    AiSwitch
+    AiCopy
+    /// An AI app did something: act `n`.
+    AiDid { n: u32 }
+    AiUndo { n: u32 }
+    AiUndoAll
     Ask { dialog: Dialog }
     AlbumName { text: str }
     AlbumCreate
@@ -182,8 +203,9 @@ pub enum Msg {
     Escape
 }
 
-/// `fold` is the title without case or accents, for searching and comparing.
-pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "" }
+/// `fold` is the title without case or accents, for searching and comparing. `hidden` of its photos
+/// are archived. A tag is kept like an album.
+pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "", pub hidden: u64 = 0 }
 
 pub struct State {
     pub access: Access = .NotAsked
@@ -220,8 +242,20 @@ pub struct State {
     pub names: Vec<str> = []
     /// Safelight's own albums, in the order they were made.
     pub own: Vec<Album> = []
+    pub tags: Vec<Album> = []
+    /// Titles by key, and folded.
+    pub titles: Vec<str> = []
+    pub title_folds: Vec<str> = []
     pub picks: u64 = 0
     pub rejected: u64 = 0
+    pub archive: u64 = 0
+
+    /// AI apps may use Safelight, and what they did, oldest first.
+    pub ai: bool = false
+    pub ai_trouble: str = ""
+    /// What to type to connect one.
+    pub ai_command: str = ""
+    pub acts: Vec<Act> = []
 
     pub dialog: Dialog = .None
     pub album_name: str = ""
@@ -241,6 +275,9 @@ pub struct State {
     pub prefs_n: u32 = 0
     /// What the message's Undo button, or ⌘Z in Library, takes back.
     pub undo: Vec<Undo> = []
+    /// The same for changes that aren't edits, and for what an AI app did, the act's number.
+    pub undo_changes: Vec<Change> = []
+    pub undo_ai: u32 = 0
 
     pub screen: Screen = .Library
     /// Photos with any editing history, by key.
@@ -289,8 +326,14 @@ pub fn State.main_w(s: State) -> f32 {
 }
 pub fn State.grid_w(s: State) -> f32 { std.num.max(0.0, s.main_w() - 2.0 * PAD) }
 pub fn State.grid_h(s: State) -> f32 {
-    let note = if s.access is .Limited { NOTE_H } else { 0.0 }
+    let note = if s.note().is_empty() { 0.0 } else { NOTE_H }
     std.num.max(0.0, s.win.h - TOP_H - HEAD_H - note)
+}
+
+/// The quiet line above the grid.
+pub fn State.note(s: State) -> str {
+    if s.source is .Archived { "Hidden everywhere else in Safelight. They are still in Apple Photos." }
+        else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
 }
 
 // ---- lookups ----
@@ -334,6 +377,8 @@ pub fn State.title(s: State) -> str {
         .Edited => "Edited"
         .Picks => "Picks"
         .Rejected => "Rejected"
+        .Archived => "Archived"
+        .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
         .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
     }
@@ -367,6 +412,7 @@ fn State.refilter(mut s: State) {
     let member: Vec<u32> = match s.source {
         .Album { id } => if s.album_ix(id) is .Some(i) { positions(s.albums[i].keys, s.at.len()) } else { [] }
         .Own { id } => if s.own_ix(id) is .Some(i) { positions(s.own[i].keys, s.at.len()) } else { [] }
+        .Tag { id } => if s.tag_ix(id) is .Some(i) { positions(s.tags[i].keys, s.at.len()) } else { [] }
         _ => []
     }
     let found = s.search()
@@ -377,14 +423,14 @@ fn State.refilter(mut s: State) {
         let key = if by_name { s.name_order[i] } else if s.sort is .Oldest { s.assets[i].key } else { s.assets[n - 1 - i].key }
         let .Some(a) = s.asset(key) else { continue }
         let keep = match s.source {
-            .All => true
+            .All | .Archived => true
             .Favorites => s.favorite(key)
-            .Album { .. } | .Own { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
+            .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
             .Rejected => s.mark(key).flag is .Reject
             .Edited => s.is_edited(key)
         }
-        if !keep || (searching && !found[key.to_u64()]) { continue }
+        if !keep || s.archived(key) != (s.source is .Archived) || (searching && !found[key.to_u64()]) { continue }
         let m = s.mark(key)
         let flag_ok = match s.flag_by {
             .Any => true
@@ -409,7 +455,9 @@ priv fn State.search(s: State) -> Vec<bool> {
     if s.query_fold.is_empty() { return [] }
     let out = Vec.filled<bool>(s.at.len(), false)
     for k in 0..std.num.min(s.names.len(), out.len()) { out[k] = std.text.contains(s.names[k], s.query_fold) }
+    for k in 0..std.num.min(s.title_folds.len(), out.len()) { if std.text.contains(s.title_folds[k], s.query_fold) { out[k] = true } }
     s.search_albums(s.albums, mut out)
+    s.search_albums(s.tags, mut out)
     s.search_albums(s.own, mut out)
     out
 }
@@ -425,16 +473,31 @@ fn State.recount(mut s: State) {
     let fav: u64 = 0
     let picks: u64 = 0
     let rejected: u64 = 0
+    let archive: u64 = 0
     for a in s.assets {
+        if s.archived(a.key) {
+            archive += 1
+            continue
+        }
         if s.favorite(a.key) { fav += 1 }
         match s.mark(a.key).flag { .Pick => picks += 1, .Reject => rejected += 1, .None => {} }
     }
     s.favorites = fav
     s.picks = picks
     s.rejected = rejected
+    s.archive = archive
+    for i in 0..s.albums.len() { s.albums[i].hidden = s.hidden_in(s.albums[i].keys) }
+    for i in 0..s.own.len() { s.own[i].hidden = s.hidden_in(s.own[i].keys) }
+    for i in 0..s.tags.len() { s.tags[i].hidden = s.hidden_in(s.tags[i].keys) }
     let edited: u64 = 0
-    for key in s.edits.keys_view() { if s.is_edited(key) && s.asset(key) is .Some(_) { edited += 1 } }
+    for key in s.edits.keys_view() { if s.is_edited(key) && s.asset(key) is .Some(_) && !s.archived(key) { edited += 1 } }
     s.edited = edited
+}
+
+priv fn State.hidden_in(s: State, keys: [u32]) -> u64 {
+    let n: u64 = 0
+    if s.archive > 0 { for k in keys { if s.archived(k) { n += 1 } } }
+    n
 }
 
 /// The list may have changed, but the photo at the top of the window stays put.
@@ -495,6 +558,10 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
     for i in 0..assets.len() { s.at[assets[i].key.to_u64()] = (i + 1).to_u32() }
     while s.marks.len() < s.at.len() { s.marks.push(Mark {}) }
     while s.names.len() < s.at.len() { s.names.push("") }
+    while s.titles.len() < s.at.len() {
+        s.titles.push("")
+        s.title_folds.push("")
+    }
     s.assets = move assets
     s.albums = move albums
     if s.source is .Album { id } && s.album_ix(id) is .None { s.source = .All }
@@ -626,17 +693,26 @@ pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
     s.toast_show = .None
-    s.undo = []
+    s.forget_undo()
     cmds.after(std.time.seconds(4), .ToastEnd { n: s.toast_n })
 }
+
+fn State.forget_undo(mut s: State) {
+    s.undo = []
+    s.undo_changes = []
+    s.undo_ai = 0
+}
+
+/// Whether the message has an Undo button.
+pub fn State.can_take_back(s: State) -> bool { !s.undo.is_empty() || !s.undo_changes.is_empty() || s.undo_ai != 0 }
 
 fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
     s.menu = .None
     s.album_back = dialog is .NewAlbum && s.dialog is .Albums
     if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
     s.dialog = dialog
-    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } {
-        s.album_name = ""
+    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } | .Title | .Tags {
+        s.album_name = if dialog is .Title { s.titled(s.active) } else if dialog is .Tags { joined(s.shared_tags(s.chosen())) } else { "" }
         s.album_error = ""
         cmds.focus(name_field())
     }
@@ -647,6 +723,7 @@ pub fn State.say_undo(mut s: State, move text: str, move undo: Vec<Undo>, mut cm
     s.toast = move text
     s.toast_n += 1
     s.toast_show = .None
+    s.forget_undo()
     s.undo = move undo
     cmds.after(std.time.seconds(7), .ToastEnd { n: s.toast_n })
 }
@@ -668,14 +745,13 @@ pub fn State.create_album(mut s: State, move title: str, move fold: str) {
         s.album_error = "Enter a name to save it."
         return
     }
-    let id: u32 = 1
+    let id = s.next_album()
     for a in s.own {
-        id = std.num.max(id, a.id + 1)
         if a.fold == fold { s.album_error = "You already have an album with that name." }
     }
     for a in s.albums { if a.fold == fold { s.album_error = "You already have an album with that name." } }
     if !s.album_error.is_empty() { return }
-    s.todo.push(.SaveAlbum { id, title: title.clone() })
+    s.todo.push(.SaveAlbum { id, title: title.clone(), kind: 0 })
     s.own.push(Album { id, title: move title, keys: [], fold: move fold })
     if s.album_back {
         s.checks.push(1)
@@ -703,6 +779,7 @@ priv fn State.save_albums(mut s: State, mut cmds: ui.Cmds<Msg>) {
     }
     s.dialog = .None
     if any {
+        s.recount()
         s.refresh()
         s.say("Albums updated", mut cmds)
     }
@@ -860,6 +937,25 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetFlag { flag } => s.change_picked(Mark { flag }, .Flag)
         .FlipFlag { flag } => s.change_picked(Mark { flag: if s.all_flagged(flag) { .None } else { flag } }, .Flag)
         .FlipFavorite => s.change_picked(Mark { favorite: if s.all_favorite() { 2 } else { 1 } }, .Favorite)
+        .Archive => s.archive(mut cmds)
+        .TitleSave => s.save_title()
+        .TagsSave => s.todo.push(.NameTags)
+        .AiSwitch => {
+            s.ai = !s.ai
+            s.ai_trouble = ""
+            s.todo.push(.SavePrefs)
+        }
+        .AiCopy => {
+            s.todo.push(.CopyCommand)
+            s.say("Copied", mut cmds)
+        }
+        .AiDid { n } => {
+            let .Some(ix) = s.act_ix(n) else { return }
+            s.say("${s.acts[ix].app}: ${s.acts[ix].text}", mut cmds)
+            s.undo_ai = n
+        }
+        .AiUndo { n } => s.undo_act(n)
+        .AiUndoAll => s.undo_acts()
         .Ask { dialog } => s.open_dialog(dialog, mut cmds)
         .AlbumName { text } => {
             s.album_name = move text
@@ -871,7 +967,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToastEnd { n } => if n == s.toast_n {
             s.toast = ""
             s.toast_show = .None
-            s.undo = []
+            s.forget_undo()
         }
         .PrefsDue { n } => if n == s.prefs_n { s.todo.push(.SavePrefs) }
         .Noop => {}
@@ -887,7 +983,17 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Edit { do } => s.on_edit(move do, mut cmds)
         .Preset { do } => s.on_preset(do, mut cmds)
-        .UndoBatch => s.undo_batch()
+        .UndoBatch => {
+            if s.undo_ai != 0 {
+                s.undo_act(s.undo_ai)
+                s.toast = ""
+                s.forget_undo()
+            } else if !s.undo_changes.is_empty() {
+                let back = std.mem.take(mut s.undo_changes)
+                s.toast = ""
+                let _ = s.change_all(back, true, "")
+            } else { s.undo_batch() }
+        }
         .PresetCreate => s.todo.push(.NamePreset)
         .PresetNamed => if s.named.take() is .Some(n) { s.create_preset(n.0.clone(), n.1.clone(), mut cmds) }
         .PresetRename { id } => s.todo.push(.NameAgain { id })

@@ -22,6 +22,7 @@ pub const EV_EXPORT_SAVED: u32 = 14
 pub const EV_EXPORT_FAILED: u32 = 15
 pub const EV_MENU: u32 = 16
 pub const EV_DEPTH: u32 = 17
+pub const EV_PEEK: u32 = 18
 
 /// What `Native.depth_want` says, `SL_DEPTH_*` in C.
 pub const DEPTH_NONE: u32 = 0
@@ -55,6 +56,7 @@ pub extern service Native {
     fn key_of(id: [u8]) -> u32 = "sl_key_of"
     fn id_of(key: u32, mut out: [u8]) -> u64 = "sl_id_of"
     fn photo_name(key: u32, mut out: [u8]) -> u64 = "sl_photo_name"
+    fn taken(key: u32, mut out: [u8]) -> u64 = "sl_taken"
     fn fold(text: [u8], mut out: [u8]) -> u64 = "sl_fold"
     fn name_put(key: u32, name: [u8]) = "sl_name_put"
     fn names_load() = "sl_names_load"
@@ -73,6 +75,7 @@ pub extern service Native {
     fn depth_want(image: u32, soon: u32) -> u32 = "sl_depth_want"
     fn photo_open(key: u32, long_edge: u32) = "sl_photo_open"
     fn photo_close() = "sl_photo_close"
+    fn peek(key: u32, long_edge: u32) = "sl_peek"
     fn render_ms() -> f64 = "sl_render_ms"
     fn export_open(key: u32) -> u32 = "sl_export_open"
     fn export_save(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: [u8], stem: [u8], png: u32, quality: f32) = "sl_export_save"
@@ -81,6 +84,8 @@ pub extern service Native {
     fn drops_allow(host: u64, on: u32) = "sl_drops_allow"
     fn file_next(mut out: [u8], mut len: u64) -> u32 = "sl_file_next"
     fn menu_bar(on: u64, marks: u64) = "sl_menu_bar"
+    fn app_path(mut out: [u8]) -> u64 = "sl_app_path"
+    fn copy_text(text: [u8]) = "sl_copy_text"
     fn reduce_motion() -> u32 = "sl_reduce_motion"
     fn dev_text(which: u32, mut out: [u8]) -> u64 = "sl_dev_text"
     fn is_stock() -> u32 = "sl_is_stock"

@@ -25,6 +25,9 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .Exported => exported(s, mut v)
                     .Albums => add_to_album(s, mut v)
                     .Keys => shortcuts(mut v)
+                    .Title => rename_photo(s, mut v)
+                    .Tags => tag_photos(s, mut v)
+                    .Ai => ai_access(s, mut v)
                     .None => {}
                 }
             }
@@ -209,6 +212,68 @@ priv fn name_box(s: State, mut v: ui.View<Msg>, label: str) {
     if !s.album_error.is_empty() { words(mut v, s.album_error, 13.0, ui.FACE_REGULAR, ERROR) }
 }
 
+priv fn rename_photo(s: State, mut v: ui.View<Msg>) {
+    title(mut v, "Rename photo")
+    name_box(s, mut v, "Title")
+    note(mut v, "why", "The title is only in Safelight. The file and Apple Photos keep the name they have. Leave it empty to show the filename.", MUTED)
+    v.key(.Enter, ui.Mods {}, .TitleSave)
+    ends(mut v, .None, "Save", .TitleSave)
+}
+
+priv fn tag_photos(s: State, mut v: ui.View<Msg>) {
+    let n = s.chosen().len()
+    title(mut v, "Tags for ${photos_text(n)}")
+    name_box(s, mut v, "Tags, with commas between them")
+    if n > 1 { note(mut v, "why", "These are the tags all $n have. Changes go to all of them.", MUTED) }
+    v.key(.Enter, ui.Mods {}, .TagsSave)
+    ends(mut v, .None, "Save", .TagsSave)
+}
+
+/// Acts the list shows, newest first.
+priv const ACTS_SHOWN: u64 = 100
+
+/// Letting AI apps in, connecting one, and what they did.
+priv fn ai_access(s: State, mut v: ui.View<Msg>) {
+    title(mut v, "AI access")
+    note(mut v, "what", "AI apps you connect can look at your photos, titles, dates, ratings, tags and album names, and change them in Safelight, edits included. They can’t delete or export, and Apple Photos never changes.", TEXT)
+    note(mut v, "where", "A cloud AI such as Claude sends what it looks at to the company that runs it.", MUTED)
+    button(mut v, "switch", if s.ai { "Turn off" } else { "Turn on" }, ButtonLook { primary: !s.ai, fill: true }, .AiSwitch)
+    if !s.ai_trouble.is_empty() { note(mut v, "bad", s.ai_trouble, ERROR) }
+    if s.ai && !s.ai_command.is_empty() {
+        v.col("connect", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            note(mut v, "how", "To connect Claude Code, run this once in Terminal:", MUTED)
+            note(mut v, "command", s.ai_command, TEXT)
+            v.row("do", ui.Box {}) { mut v => button(mut v, "copy", "Copy", ButtonLook { symbol: "doc.on.doc" }, .AiCopy) }
+        }
+    }
+    if !s.acts.is_empty() {
+        let n = std.num.min(s.acts.len(), ACTS_SHOWN)
+        v.scroll("list", ui.Box { w: .Fill, h: pt(std.num.min(n.to_f32() * 60.0, 240.0)) }) { mut v =>
+            v.col("acts", ui.Box { h: .Hug, gap: 12.0 }) { mut v => for i in 0..n { act_row(s, mut v, s.acts.len() - 1 - i) } }
+        }
+    }
+    v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
+    v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        if s.can_undo_acts() { button(mut v, "undo", "Undo all AI changes", ButtonLook {}, .AiUndoAll) }
+        button(mut v, "ok", "Done", ButtonLook { primary: s.ai }, .Ask { dialog: .None })
+    }
+}
+
+priv fn act_row(s: State, mut v: ui.View<Msg>, ix: u64) {
+    let a = s.acts[ix].clone()
+    v.row_ix(a.n.to_u64(), ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            words(mut v, a.app, 13.0, ui.FACE_SEMIBOLD, TEXT)
+            note(mut v, "text", a.text, MUTED)
+        }
+        if a.undone { words(mut v, "Undone", 13.0, ui.FACE_REGULAR, MUTED) }
+            else if !a.changes.is_empty() {
+                button(mut v, "undo", "Undo", ButtonLook { h: 28.0 }, .AiUndo { n: a.n })
+                v.describe_label("Undo: ${a.text}")
+            }
+    }
+}
+
 priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
     title(mut v, "Albums for ${photos_text(s.picked.len())}")
     if s.own.is_empty() { words(mut v, "You haven’t made any albums in Safelight yet.", 13.0, ui.FACE_REGULAR, MUTED) }
@@ -240,12 +305,13 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
 
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 18] = [
+    let rows: [(str, str); 19] = [
         ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Library: select more photos")
         ("0 to 5", "Set star rating")
         ("P / X / U", "Pick, reject, unflag")
+        ("A", "Archive, or move out of the archive")
         ("R", "Crop. Return keeps it, Esc cancels")
         ("\\", "Show the original")
         ("⌘Z / ⇧⌘Z", "Undo, redo")
@@ -277,7 +343,7 @@ fn toast(s: State, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(0xf0f0f0)), radius: 8.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
         v.row("box", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
             words(mut v, if s.trouble.is_empty() { s.toast } else { s.trouble }, 13.0, ui.FACE_MEDIUM, BG)
-            if s.trouble.is_empty() && !s.undo.is_empty() {
+            if s.trouble.is_empty() && s.can_take_back() {
                 v.row("undo", ui.Box { style: ring(mut v, v.scope_id().child("undo")), w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
                     v.on_click(.UndoBatch)
                     words(mut v, "Undo", 13.0, ui.FACE_BOLD, BG)

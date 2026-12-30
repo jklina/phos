@@ -1,0 +1,151 @@
+namespace safelight
+
+priv fn roll(n: u32) -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..n], [Album { id: 7, title: "Trip", keys: [2, 4, 6] }])
+    s.set_steps([])
+    s
+}
+
+priv fn tap(mut s: State, move msg: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+test "archived photos show only in the archive, and are in no count" {
+    let s = roll(10)
+    s.only(6)
+    tap(mut s, .Rate { n: 4 })
+    tap(mut s, .Archive)
+    assert s.archived(6) && s.archive == 1 && s.shown.len() == 9 && s.index(6) is .None
+    // The photo that took its place is selected, so that A can be pressed again.
+    assert s.active == 5 && s.picked.len() == 1 && s.albums[0].hidden == 1
+    tap(mut s, .Archive)
+    assert s.archived(5) && s.active == 4 && s.archive == 2
+    tap(mut s, .Go { to: .Library })
+    s.source = .Album { id: 7 }
+    s.refresh()
+    assert s.shown.len() == 2
+    s.source = .Archived
+    s.refresh()
+    assert s.shown.len() == 2
+    s.only(6)
+    assert s.all_archived()
+    tap(mut s, .Archive)
+    assert !s.archived(6) && s.mark(6).rating == 4 && s.shown.len() == 1
+}
+
+test "undo after archiving brings the photos back, and nothing hidden stays selected" {
+    let s = roll(3)
+    s.only(3)
+    s.pick(1, .Range)
+    assert s.picked.len() == 3
+    tap(mut s, .Archive)
+    assert s.shown.is_empty() && s.picked.is_empty() && s.active == 0 && s.can_take_back()
+    // With nothing selected these do nothing.
+    tap(mut s, .Rate { n: 5 })
+    tap(mut s, .Archive)
+    assert s.mark(1).rating == 0 && s.archive == 3
+    tap(mut s, .UndoBatch)
+    assert s.shown.len() == 3 && s.archive == 0 && !s.can_take_back()
+}
+
+test "undoing an AI change leaves alone what the user changed since" {
+    let s = roll(5)
+    let changes = [s.to_be(.Rating, 1, 0, "5"), s.to_be(.Rating, 2, 0, "5"), s.to_be(.Title, 1, 0, "Dawn"), s.to_be(.Flag, 3, 0, "reject"), s.to_be(.Rating, 4, 0, "0")]
+    let done = s.change_all(changes, false, "")
+    // What already was like that isn't a change.
+    assert done.len() == 4
+    let n = s.log_act(0, "Test", "Changed stars", done)
+    assert s.mark(1).rating == 5 && s.titled(1) == "Dawn" && s.mark(3).flag is .Reject
+    s.only(2)
+    tap(mut s, .Rate { n: 3 })
+    tap(mut s, .AiUndo { n })
+    assert s.mark(1).rating == 0 && s.titled(1).is_empty() && s.mark(3).flag is .None
+    assert s.mark(2).rating == 3 && s.acts[0].undone && !s.can_undo_acts()
+}
+
+test "an AI edit is one step in the history, also of the open photo, and undo is another" {
+    let s = roll(5)
+    s.only(5)
+    tap(mut s, .Go { to: .Edit })
+    s.set_steps([])
+    let e = Edit.new()
+    e.set(CONTRAST, 25.0)
+    let done = s.change_all([s.to_be(.Edit, 5, 0, e.to_text()), s.to_be(.Edit, 2, 0, e.to_text())], false, "AI edit")
+    let n = s.log_act(0, "Test", "Edited 2 photos", done)
+    assert s.desk.edit.p[CONTRAST] == 25.0 && s.desk.steps[s.desk.steps.len() - 1].label == "AI edit" && s.edited == 2
+    s.undo_act(n)
+    assert s.desk.edit.is_plain() && s.edited == 0 && s.desk.steps[s.desk.steps.len() - 1].label == "Undo AI edit"
+    assert s.value(.Edit, 2, 0) == Edit.new().to_text()
+}
+
+test "undoing takes an album an AI made away, unless the user put something in it" {
+    let s = roll(5)
+    for extra in [false, true] {
+        let id = s.next_album()
+        s.own.push(Album { id, title: "Best", keys: [], fold: "best" })
+        let changes: Vec<Change> = [Change { what: .Made, id, was: "0", now: "1" }]
+        for c in s.change_all([s.to_be(.Member, 1, id, "1")], false, "") { changes.push(c.clone()) }
+        let n = s.log_act(0, "Test", "Made an album", changes)
+        if extra { let _ = s.change_all([s.to_be(.Member, 2, id, "1")], false, "") }
+        s.undo_act(n)
+        assert s.own_ix(id).is_some() == extra
+        if extra { assert s.value(.Member, 2, id) == "1" && s.value(.Member, 1, id) == "0" }
+    }
+}
+
+test "typed tags are added to all chosen photos, and ones taken out are removed" {
+    let s = roll(5)
+    s.only(1)
+    s.save_tags(["Beach", "Family"], ["beach", "family"])
+    s.pick(2, .Toggle)
+    s.save_tags(["beach"], ["beach"])
+    assert s.tags.len() == 2 && s.tags[0].keys.len() == 2
+    // Family wasn't shared, so it wasn't listed and stays.
+    assert s.tags[1].keys.len() == 1 && joined(s.shared_tags([1])) == "Beach, Family"
+    s.save_tags([], [])
+    assert s.tags[0].keys.is_empty() && s.tags[1].keys.len() == 1
+}
+
+test "every setting has its own name for AI apps" {
+    let seen: Set<str> = Set.new()
+    for ix in 0..SETTINGS {
+        let w = setting_word(ix)
+        assert seen.insert(w.clone())
+        for c in w.chars() { assert (c >= 97 && c <= 122) || c == 95 }
+    }
+}
+
+test "titles, the archive and what AI apps did are kept, and older databases gain the columns" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${std.r#test.TempDir.path(tmp)}/old.sqlite"
+        {
+            let db = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("CREATE TABLE photo(id TEXT PRIMARY KEY NOT NULL, rating INTEGER NOT NULL, flag INTEGER NOT NULL, favorite INTEGER NOT NULL) WITHOUT ROWID; INSERT INTO photo VALUES('a', 4, 1, 0); CREATE TABLE album(id INTEGER PRIMARY KEY, title TEXT NOT NULL); INSERT INTO album VALUES(1, 'Mine');")?
+        }
+        {
+            let s = Store.open(path)?
+            defer s.close()
+            let marks = s.marks()?
+            assert marks.len() == 1 && marks[0].mark.rating == 4 && !marks[0].mark.archived
+            assert s.albums()?[0].kind == 0
+            s.set_marks([SavedMark { photo: "a", mark: Mark { rating: 4, archived: true } }])?
+            s.set_titles([SavedName { photo: "a", name: "Dawn" }, SavedName { photo: "b", name: "x" }])?
+            s.set_titles([SavedName { photo: "b", name: "" }])?
+            s.add_album(2, "beach", 1)?
+            for n in 1u32..6u32 { s.set_act(SavedAct { n, at: 5, app: "T", text: "t", undone: false, changes: [SavedChange { what: 1, photo: "a", id: 0, was: "0", now: "4" }] }, 3)? }
+            s.set_act(SavedAct { n: 5, at: 5, app: "T", text: "t", undone: true }, 3)?
+        }
+        let s = Store.open(path)?
+        defer s.close()
+        assert s.marks()?[0].mark.archived && s.titles()?.len() == 1 && s.albums()?[1].kind == 1
+        let acts = s.acts()?
+        assert acts.len() == 3 && acts[2].undone && acts[2].changes.len() == 1 && acts[2].changes[0].now == "4"
+        s.drop_album(1)?
+        assert s.albums()?.len() == 1
+    }
+}

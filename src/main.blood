@@ -34,7 +34,7 @@ priv fn fold(text: str) -> str needs { Native } {
     text_of(buf, n)
 }
 
-priv fn id_of(key: u32) -> str needs { Native } {
+fn id_of(key: u32) -> str needs { Native } {
     let buf = Vec.filled<u8>(256, 0)
     let n = Native.id_of(key, mut buf)
     text_of(buf, n)
@@ -54,7 +54,14 @@ priv fn recall(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails {
         if k != 0 && k < marks.len() { marks[k] = m.mark }
     }
     s.marks = move marks
+    for t in st.titles()? {
+        let k = Native.key_of(std.bytes.of_str(t.photo).view_of()).to_u64()
+        if k == 0 || k >= s.titles.len() { continue }
+        s.titles[k] = t.name.clone()
+        s.title_folds[k] = fold(t.name)
+    }
     let own: Vec<Album> = []
+    let tags: Vec<Album> = []
     for a in st.albums()? {
         let keys: Vec<u32> = []
         for p in a.photos {
@@ -62,9 +69,11 @@ priv fn recall(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails {
             if s.asset(k) is .Some(_) { keys.push(k) }
         }
         let folded = fold(a.title)
-        own.push(Album { id: a.id, title: a.title.clone(), keys, fold: folded })
+        let album = Album { id: a.id, title: a.title.clone(), keys, fold: folded }
+        if a.kind == 1 { tags.push(move album) } else { own.push(move album) }
     }
     s.own = move own
+    s.tags = move tags
     s.recount()
     s.refresh()
 }
@@ -102,6 +111,22 @@ priv fn recall_presets(mut s: State, mut st: Store) needs { Native, std.sys.Fs }
     }
 }
 
+/// What AI apps did in earlier runs. Changes to photos that are gone now can't be taken back.
+priv fn recall_acts(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    let acts: Vec<Act> = []
+    for a in st.acts()? {
+        let changes: Vec<Change> = []
+        for c in a.changes {
+            let .Some(what) = What.numbered(c.what) else { continue }
+            let key = Native.key_of(std.bytes.of_str(c.photo).view_of())
+            if key == 0 && !(what is .Made) { continue }
+            changes.push(Change { what, key, id: c.id, was: c.was.clone(), now: c.now.clone() })
+        }
+        acts.push(Act { n: a.n, at: a.at, app: a.app.clone(), text: a.text.clone(), undone: a.undone, changes })
+    }
+    s.acts = move acts
+}
+
 /// The open photo's history.
 priv fn recall_steps(mut s: State, mut st: Store, key: u32) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
     let steps: Vec<Step> = []
@@ -126,6 +151,7 @@ priv fn recall_names(mut s: State, mut st: Store) needs { Native, std.sys.Fs } f
 
 priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
     let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
+    s.ai = st.pref("ai")? == "on"
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
@@ -150,7 +176,20 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
         .SavePreset { id, name, kind, text, look, table } => st.add_preset(SavedPreset { id, name: name.clone(), kind, edit: text.clone() }, look, table)?
         .RenamePreset { id, name } => st.rename_preset(id, name)?
         .DropPreset { id } => st.drop_preset(id)?
-        .SaveAlbum { id, title } => st.add_album(id, title)?
+        .SaveAlbum { id, title, kind } => st.add_album(id, title, kind)?
+        .DropAlbum { id } => st.drop_album(id)?
+        .SaveTitles { keys } => {
+            let titles: Vec<SavedName> = []
+            for k in keys { titles.push(SavedName { photo: id_of(k), name: s.titled(k) }) }
+            st.set_titles(titles)?
+        }
+        .SaveAct { n } => {
+            let .Some(ix) = s.act_ix(n) else { return }
+            let a = s.acts[ix].clone()
+            let changes: Vec<SavedChange> = []
+            for c in a.changes { changes.push(SavedChange { what: c.what.number(), photo: if c.key == 0 { "" } else { id_of(c.key) }, id: c.id, was: c.was.clone(), now: c.now.clone() }) }
+            st.set_act(SavedAct { n, at: a.at, app: a.app.clone(), text: a.text.clone(), undone: a.undone, changes }, ACTS_KEPT)?
+        }
         .SaveMembers { id, keys, inside } => {
             let ids: Vec<str> = []
             for k in keys { ids.push(id_of(k)) }
@@ -160,6 +199,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pref("thumb", "${s.target.to_u32()}")?
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
             st.set_pref("export_dir", s.out.dir)?
+            st.set_pref("ai", if s.ai { "on" } else { "off" })?
             st.set_pref("window_w", "${s.win.w.to_u32()}")?
             st.set_pref("window_h", "${s.win.h.to_u32()}")?
         }
@@ -376,6 +416,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.s
                         if first {
                             recall_names(mut s, mut st)?
                             recall_presets(mut s, mut st)?
+                            recall_acts(mut s, mut st)?
                         }
                     } catch { e => {
                         log("database: $e")
@@ -407,6 +448,24 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.s
                 let folded = fold(name)
                 s.rename_preset(id, name, folded)
             }
+            .NameTags => {
+                let names: Vec<str> = []
+                let folds: Vec<str> = []
+                for part in std.text.split(s.album_name, ",") {
+                    let name = tidy(part)
+                    let folded = fold(name)
+                    if name.is_empty() || folds.contains(folded) { continue }
+                    names.push(name)
+                    folds.push(folded)
+                }
+                s.save_tags(names, folds)
+            }
+            .SaveTitles { keys } => {
+                for k in keys { s.title_folds[k.to_u64()] = fold(s.titled(k)) }
+                if !s.query.is_empty() { s.refresh() }
+                d.save(mut s, t.clone())
+            }
+            .CopyCommand => Native.copy_text(std.bytes.of_str(s.ai_command).view_of())
             .ChooseFiles => choose_files(mut s)
             .ChooseFolder => choose_folder(mut s)
             .ExportOpen { key } => {
@@ -437,12 +496,12 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.s
 
 /// Color tables on the graphics chip, read from the database when first needed.
 priv struct LookSlot { id: str, handle: u32, bytes: u64, turn: u64 }
-priv struct Looks { slots: Vec<LookSlot> = [], turn: u64 = 0 }
+struct Looks { slots: Vec<LookSlot> = [], turn: u64 = 0 }
 
 priv const LOOK_BYTES_MAX: u64 = 256_000_000
 
 /// The table for `e`'s look, 0 when it has none or the table is missing.
-priv fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, std.sys.Fs } {
+fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, std.sys.Fs } {
     let .Some(look) = e.look.clone() else { return 0 }
     l.turn += 1
     for i in 0..l.slots.len() {
@@ -677,7 +736,7 @@ priv fn take_dropped(mut s: State) needs { Native } {
     s.take_files(paths)
 }
 
-priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>) -> bool needs { Native, std.sys.Fs } {
+priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
     while Native.next_event(mut ev) == 1 {
@@ -687,6 +746,7 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_MENU { chosen.push(ev.status) }
         if ev.kind == EV_DEPTH { deep.push(ev.count.to_u32()) }
         if ev.kind == EV_FILES { take_dropped(mut s) }
+        if ev.kind == EV_PEEK { link.peeked(ev) }
         if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
             let n = Native.info_text(0, mut buf)
@@ -752,7 +812,7 @@ priv fn dev_text(which: u32) -> str needs { Native } {
     text_of(buf, n)
 }
 
-priv fn log(line: str) needs { Native } { Native.log(std.bytes.of_str(line).view_of()) }
+fn log(line: str) needs { Native } { Native.log(std.bytes.of_str(line).view_of()) }
 
 /// Where the database is: Application Support, or what `-data` says in a developer run.
 priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
@@ -764,7 +824,23 @@ priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
     "$dir/Safelight.sqlite"
 }
 
-priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
+/// Where AI apps reach Safelight. A developer run with a database gets its own.
+priv fn socket_path(data: str) -> str needs { Native } {
+    if data.is_empty() { return "" }
+    if Native.is_stock() == 1 { return "$data.sock" }
+    let (dir, _) = split_path(data)
+    "$dir/ai.sock"
+}
+
+/// What connects Claude Code to this copy of Safelight.
+priv fn connect_command() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Native.app_path(mut buf)
+    let app = text_of(buf, n)
+    if app.is_empty() { "" } else { "claude mcp add --scope user safelight -- '$app/Contents/MacOS/safelight-mcp'" }
+}
+
+priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Clock } {
     let wake = Native.init()
     if wake < 0 { return 3 }
     let s = State {}
@@ -780,6 +856,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         s.trouble = CANT_SAVE
     }
     let opening = s.win
+    s.ai_command = connect_command()
+    let link = Link { path: socket_path(d.path) }
+    defer link.close()
+    let told: u32 = 0
+    let tick = std.time.millis(500)
     let waiting: Vec<SavedName> = []
     let query = ""
     s.set_access(Native.photos_status())
@@ -809,7 +890,10 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let reach = Reach {}
     let calm = Native.reduce_motion() == 1
     let said = Said {}
-    while r.next(
+    loop {
+        let ears = link.fds()
+        let busy = link.busy()
+        if !r.next(
         mut s,
         |_s, mut sh| {
             sh.window_with(ui.app.MAIN, "Safelight", ui.app.WindowSpec { kind: .Standard {
@@ -817,13 +901,26 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
                 min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
             }, motion: if calm { .Reduced } else { .Full } })
             sh.fd(wake, .Wake)
+            for fd in ears { sh.fd(fd, .Wake) }
+            if busy { sh.every("ai", tick, .Wake) }
         },
         |_w, s, mut v| draw(s, mut v),
         |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
-    ) {
-        if drain(mut s, mut d, mut waiting, mut chosen, mut deep) { r.invalidate(ui.app.MAIN) }
+        ) { break }
+        if told == 0 && s.recalled { told = last_act(s) + 1 }
+        if drain(mut s, mut d, mut waiting, mut chosen, mut deep, mut link) { r.invalidate(ui.app.MAIN) }
         for item in chosen { if s.menu_msg(item) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, m.clone(), on) } }
         chosen.clear()
+        link.follow(mut s)
+        link.turn(mut s, mut looks, mut d)
+        if link.eager() { r.wake_now() }
+        // Changes get a message; lists and looks are only kept in the record.
+        if s.recalled && last_act(s) >= told {
+            let n = last_act(s)
+            told = n + 1
+            if s.act_ix(n) is .Some(ix) && !s.acts[ix].changes.is_empty() { let _ = r.send(mut s, ui.app.MAIN, .AiDid { n }, on) }
+            r.invalidate(ui.app.MAIN)
+        }
         while !s.todo.is_empty() {
             carry_out(mut s, mut d, mut looks)
             s.follow()  // the library may have lost the open photo
@@ -917,8 +1014,10 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     0
 }
 
+priv fn last_act(s: State) -> u32 { if s.acts.is_empty() { 0 } else { s.acts[s.acts.len() - 1].n } }
+
 /// Scene steps that need the first ones carried out.
-priv fn stage_later(mut s: State, scene: str) {
+priv fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     if scene == "marks" || scene == "albums" || scene == "newalbum" {
         for i in 0..s.shown.len() {
@@ -949,6 +1048,27 @@ priv fn stage_later(mut s: State, scene: str) {
         on(mut s, .Ask { dialog: .NewAlbum }, mut cmds)
         s.album_name = "print These"
         s.todo.push(.NameAlbum)
+    } else if scene == "ai" || scene == "archived" || scene == "tags" || scene == "title" {
+        let lake = s.shown[1]
+        let day = std.sys.Clock.wall().ns / 1_000_000_000
+        let looks: [(str, str); 3] = [("Looked at Lake at sunrise, Tent at first light, Waves on the rocks", ""), ("Changed titles, stars, tags of 1 photo", "Dawn on the lake"), ("Edited Lake at sunrise", "")]
+        for (text, name) in looks {
+            let made: Vec<Change> = if name.is_empty() { [] } else { s.change_all([s.to_be(.Title, lake, 0, name.clone()), s.to_be(.Rating, lake, 0, "4")], false, "") }
+            let _ = s.log_act(day, "Claude Code", text.clone(), move made)
+        }
+        s.only(lake)
+        s.save_tags(["lake", "morning"], ["lake", "morning"])
+        s.ai = scene == "ai"
+        if scene == "ai" { on(mut s, .Ask { dialog: .Ai }, mut cmds) }
+        if scene == "title" { on(mut s, .Ask { dialog: .Title }, mut cmds) }
+        if scene == "tags" { on(mut s, .Ask { dialog: .Tags }, mut cmds) }
+        if scene == "archived" {
+            s.pick(s.shown[3], .Range)
+            on(mut s, .Archive, mut cmds)
+            s.source = .Archived
+            s.refresh()
+            s.only(lake)
+        }
     } else if scene == "keys" {
         on(mut s, .Ask { dialog: .Keys }, mut cmds)
     } else if scene == "nomatch" {
@@ -1110,4 +1230,4 @@ priv fn stage_scene(mut s: State, scene: str) {
     }
 }
 
-pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Native, std.sys.SystemFs, std.sys.SystemEnv } { run() } }
+pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Clock.Live } { run() } }

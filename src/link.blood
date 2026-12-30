@@ -1,0 +1,298 @@
+/// Safelight's end of the line to AI apps: a socket in its own folder that only this Mac user can
+/// open. The file is there while AI access is on, also when Safelight isn't running.
+///
+/// `safelight-mcp` sends one line of JSON, {"app", "tool", "args"}, per connection. The answer is lines
+/// starting with T for a JSON text, E for one that says why not, or I for a JPEG in base64, then a dot.
+namespace safelight
+
+pub struct Link {
+    /// Empty when there is no place for a socket.
+    path: str
+    listener: i32 = -1
+    /// Opening it failed; not tried again until the switch is used.
+    failed: bool = false
+    /// Oldest first. They are answered one at a time.
+    calls: Vec<Call> = []
+    job: Option<Job> = .None
+}
+
+priv struct Call { fd: i32, inbox: std.bytes.Bytes, out: std.bytes.Bytes, sent: u64 = 0, since: u64, done: bool = false }
+
+/// Photos being drawn for the oldest call.
+priv struct Job {
+    app: str, keys: Vec<u32>, edited: bool, edge: u32
+    at: u64 = 0
+    /// Since when the photo at `at` was asked for, 0 before that, and its picture once here.
+    since: u64 = 0
+    image: u32 = 0
+    small: bool = false
+    seen: Vec<str> = []
+}
+
+priv const REQUEST_MAX: u64 = 1_000_000
+priv const WAIT_NS: u64 = 30_000_000_000
+priv const SEND_NS: u64 = 4_000_000
+
+/// What to wake up for: readable ends.
+pub fn Link.fds(l: Link) -> Vec<i32> {
+    let out: Vec<i32> = []
+    if l.listener >= 0 { out.push(l.listener) }
+    for c in l.calls { if !c.done && c.inbox.is_empty() { out.push(c.fd) } }
+    out
+}
+
+pub fn Link.busy(l: Link) -> bool { !l.calls.is_empty() }
+
+/// There is something to do right away, rather than when a picture or more of a request arrives.
+pub fn Link.eager(l: Link) -> bool {
+    if l.calls.is_empty() { return false }
+    if l.calls[0].done { return true }
+    if l.job is .Some(j) { j.since == 0 } else { l.calls.len() > 1 }
+}
+
+priv fn shut(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+
+/// Opens or closes the socket to match the switch.
+pub fn Link.follow(mut l: Link, mut s: State) needs { std.sys.Net, std.sys.Unix, std.sys.Fs, Native } {
+    if !s.ai {
+        l.failed = false
+        if l.listener < 0 { return }
+        shut(l.listener)
+        l.listener = -1
+        for c in l.calls { shut(c.fd) }
+        l.calls.clear()
+        l.stop_job()
+        std.sys.Fs.remove(l.path) ?? ()
+        return
+    }
+    if l.listener >= 0 || l.failed { return }
+    if l.path.is_empty() {
+        l.failed = true
+        return
+    }
+    let taken = try {
+        let fd = std.sys.Unix.connect(l.path)?
+        std.sys.Net.close_quiet(move fd)
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if taken {
+        l.failed = true
+        s.ai_trouble = "Another copy of Safelight is open and has AI access. Quit that one, then turn this off and on."
+        return
+    }
+    std.sys.Fs.remove(l.path) ?? ()
+    try {
+        let fd = std.sys.Unix.listen_with_mode(l.path, 16, 0o600)?
+        // Without this, accepting when nobody is there would stop the whole app.
+        let quick = try {
+            std.sys.Net.set_nonblocking(fd, true)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        l.listener = std.os.into_raw(move fd)
+        if !quick {
+            shut(l.listener)
+            l.listener = -1
+            l.failed = true
+            s.ai_trouble = "AI access couldn’t be started. Turn it off and on to try again."
+        }
+    } catch { e => {
+        log("ai: $e")
+        l.failed = true
+        s.ai_trouble = "AI access couldn’t be started. Turn it off and on to try again."
+    } }
+}
+
+/// Closes everything when Safelight quits. The file stays, so that the next request opens Safelight.
+pub fn Link.close(move l: Link) needs { std.sys.Net, Native } {
+    l.stop_job()
+    for c in l.calls { shut(c.fd) }
+    if l.listener >= 0 { shut(l.listener) }
+}
+
+priv fn Link.stop_job(mut l: Link) needs { Native } {
+    if l.job.take() is .Some(j) && j.image != 0 { Native.image_drop(j.image) }
+}
+
+/// A picture `sl_peek` was asked for.
+pub fn Link.peeked(mut l: Link, ev: NativeEvent) needs { Native } {
+    let image = ev.count.to_u32()
+    if l.job.take() is .Some(got) {
+        let j = got
+        if j.at < j.keys.len() && j.keys[j.at] == ev.status && j.since != 0 && j.image == 0 {
+            if image == 0 { j.since = 1 } else {
+                j.image = image
+                j.small = ev.total == 1
+                image = 0
+            }
+        }
+        l.job = .Some(move j)
+    }
+    if image != 0 { Native.image_drop(image) }
+}
+
+/// Takes in, answers and sends what it can. Call it once a turn.
+pub fn Link.turn(mut l: Link, mut s: State, mut looks: Looks, mut d: Disk) needs { Native, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    if l.listener < 0 { return }
+    l.accept()
+    for i in 0..l.calls.len() { l.calls[i].read() }
+    l.drop_gone()
+    if !l.calls.is_empty() && !l.calls[0].done {
+        if l.job is .Some(_) { l.draw(mut s, mut looks, mut d) } else { l.start(mut s) }
+    }
+    if !l.calls.is_empty() && l.calls[0].done { l.calls[0].send() }
+    l.drop_gone()
+}
+
+priv fn Link.accept(mut l: Link) needs { std.sys.Net } {
+    loop {
+        let on = std.os.from_raw(l.listener)
+        let next: Option<i32> = try { .Some(std.os.into_raw(std.sys.Net.accept_nonblocking(on)?)) } catch { std.sys.IoError { .. } => .None }
+        let _ = std.os.into_raw(move on)
+        let .Some(fd) = next else { return }
+        l.calls.push(Call { fd, inbox: std.bytes.Bytes.with_capacity(4096), out: std.bytes.Bytes.with_capacity(256), since: std.perf.now_ns() })
+    }
+}
+
+/// Lets go of calls that ended. A closed one has `fd` -1.
+priv fn Link.drop_gone(mut l: Link) needs { Native } {
+    if !l.calls.is_empty() && l.calls[0].fd < 0 { l.stop_job() }
+    l.calls.retain { c => c.fd >= 0 }
+}
+
+priv fn Call.hang_up(mut c: Call) needs { std.sys.Net } {
+    if c.fd >= 0 { shut(c.fd) }
+    c.fd = -1
+}
+
+priv fn Call.whole(c: Call) -> bool { !c.inbox.is_empty() && c.inbox.view_of()[c.inbox.len() - 1] == '\n' }
+
+priv fn Call.read(mut c: Call) needs { std.sys.Net } {
+    if c.whole() { return }
+    loop {
+        let fd = std.os.from_raw(c.fd)
+        let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(fd, mut c.inbox, 65536)?) } catch { e => if e.kind is .WouldBlock { .None } else { .Some(0) } }
+        let _ = std.os.into_raw(move fd)
+        let .Some(n) = got else { return }
+        if n == 0 || c.inbox.len() > REQUEST_MAX {
+            c.hang_up()
+            return
+        }
+        if c.whole() { return }
+    }
+}
+
+priv fn Call.send(mut c: Call) needs { std.sys.Net } {
+    let start = std.perf.now_ns()
+    while c.sent < c.out.len() {
+        let fd = std.os.from_raw(c.fd)
+        let put: Option<u64> = try { .Some(std.sys.Net.send_from(fd, c.out, c.sent)?) } catch { e => if e.kind is .WouldBlock { .Some(0) } else { .None } }
+        let _ = std.os.into_raw(move fd)
+        let .Some(n) = put else { break }
+        c.sent += n
+        // The other end empties its side right away, so waiting a little is quicker than a turn each.
+        let now = std.perf.now_ns()
+        if now - c.since > WAIT_NS { break }
+        if now - start > SEND_NS { return }
+    }
+    c.hang_up()
+}
+
+priv fn Call.line(mut c: Call, kind: str, text: str) {
+    c.out.push_str(kind)
+    c.out.push_str(text)
+    c.out.push_byte('\n')
+}
+
+priv fn Call.finish(mut c: Call) {
+    c.line(".", "")
+    c.done = true
+    c.since = std.perf.now_ns()
+}
+
+/// Answers the oldest call, or starts drawing what it asks for.
+priv fn Link.start(mut l: Link, mut s: State) needs { Native, std.sys.Clock } {
+    if !l.calls[0].whole() { return }
+    if !s.open {
+        // Safelight may have been opened just for this.
+        if (s.access.can_read() || s.access is .NotAsked) && !s.cancelled && std.perf.now_ns() - l.calls[0].since < WAIT_NS { return }
+        l.calls[0].line("E", std.json.encode("Safelight isn’t showing the photo library. Ask the user to open Safelight and connect Apple Photos."))
+        l.calls[0].finish()
+        return
+    }
+    let answer = try {
+        let v = std.json.Value.parse_bytes(l.calls[0].inbox.view_of())?
+        let app = if v.get_view("app") is .Some(x) { tidy(x.as_str() ?? "") } else { "" }
+        if app.is_empty() { app = "An AI app" }
+        let tool = if v.get_view("tool") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let args = v.get("args")?
+        let got = s.answer(app, tool, args, std.sys.Clock.wall().ns / 1_000_000_000)
+        if got is .View { keys, edited, edge } { l.job = .Some(Job { app, keys: keys.clone(), edited, edge }) }
+        got
+    } catch {
+        std.json.Bad { .. } => Answer.Bad { why: "Safelight couldn’t read the request." }
+        NotFound { .. } => Answer.Bad { why: "Safelight couldn’t read the request." }
+    }
+    match answer {
+        .Say { text } => l.calls[0].line("T", std.json.encode(text))
+        .Bad { why } => l.calls[0].line("E", std.json.encode(why))
+        .View { .. } => return
+    }
+    l.calls[0].finish()
+}
+
+/// Draws the photos one by one.
+priv fn Link.draw(mut l: Link, mut s: State, mut looks: Looks, mut d: Disk) needs { Native, std.sys.Fs, std.sys.Clock } {
+    let .Some(got) = l.job.take() else { return }
+    let j = got
+    if j.at == j.keys.len() {
+        if !j.seen.is_empty() { let _ = s.log_act(std.sys.Clock.wall().ns / 1_000_000_000, j.app, "Looked at ${joined(j.seen)}", []) }
+        l.calls[0].finish()
+        return
+    }
+    let key = j.keys[j.at]
+    let name = s.called(key)
+    let now = std.perf.now_ns()
+    let edit = if j.edited && s.saved(key) is .Some(e) { e.edit.clone() } else { Edit.new() }
+    let a = s.asset(key) ?? Asset {}
+    let g = edit.geometry(a.w, a.h, false)
+    let long = std.f64.max(g.w, g.h)
+    if j.since == 0 && a.key != 0 {
+        // A crop needs more of the photo's pixels.
+        let whole = j.edge.to_f64() * std.num.max(a.w, a.h).to_f64() / std.f64.max(long, 1.0)
+        j.since = now
+        Native.peek(key, std.f64.clamp(std.f64.ceil(whole), 256.0, 3072.0).to_u32())
+        l.job = .Some(move j)
+        return
+    }
+    if j.image == 0 {
+        if a.key != 0 && now - j.since < WAIT_NS {
+            l.job = .Some(move j)
+            return
+        }
+        l.calls[0].line("T", std.json.encode("$name: Photos has no picture of it on this Mac right now."))
+    } else {
+        if edit.wants_depth() {
+            let is = Native.depth_want(j.image, 1)
+            if is != DEPTH_READY && is != DEPTH_NONE && now - j.since < WAIT_NS {
+                l.job = .Some(move j)
+                return
+            }
+        }
+        let most = std.f64.min(j.edge.to_f64(), if j.small { 480.0 } else { long })
+        let (w, h) = g.fit(std.num.max(most.to_u32(), 1))
+        let px = develop(j.image, edit.recipe(g, looks.find(mut d, edit)), curve_table(edit.curve, CURVE_STEPS), w, h, Tile { w, h })
+        Native.image_drop(j.image)
+        let jpeg: Vec<u8> = if px.is_empty() { [] } else { image.jpeg_encode_420(image.Image { w, h, pixels: move px }, 82) ?? [] }
+        if jpeg.is_empty() { l.calls[0].line("T", std.json.encode("$name: Safelight couldn’t draw it.")) } else {
+            let size = if j.small { " Only a small version is on this Mac; the original is in iCloud." } else { "" }
+            l.calls[0].line("T", std.json.encode("$name (${id_of(key)}).$size"))
+            l.calls[0].line("I", std.enc.base64_str(jpeg, .Standard))
+            j.seen.push(name)
+        }
+    }
+    j.at += 1
+    j.since = 0
+    j.image = 0
+    j.small = false
+    l.job = .Some(move j)
+}

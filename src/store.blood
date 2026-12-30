@@ -3,14 +3,16 @@
 namespace safelight
 
 /// What the user said about one photo. `favorite` is 0 to follow Photos, 1 for yes, 2 for no.
+/// Archived photos only show in the archive; in Photos nothing changes.
 @derive(Copy, Eq, Show)
-pub struct Mark { pub rating: u8 = 0, pub flag: Flag = .None, pub favorite: u8 = 0 }
+pub struct Mark { pub rating: u8 = 0, pub flag: Flag = .None, pub favorite: u8 = 0, pub archived: bool = false }
 
 @derive(Copy, Eq, Show)
 pub enum Flag { None, Pick, Reject }
 
 pub struct SavedMark { pub photo: str, pub mark: Mark }
-pub struct SavedAlbum { pub id: u32, pub title: str, pub photos: Vec<str> }
+/// `kind` is 0 for an album, 1 for a tag.
+pub struct SavedAlbum { pub id: u32, pub title: str, pub kind: u32 = 0, pub photos: Vec<str> }
 pub struct SavedName { pub photo: str, pub name: str }
 /// Where a photo is in its history, and the edit there. `label` names the step when it is a new one;
 /// going back or forward leaves it empty.
@@ -18,6 +20,10 @@ pub struct SavedEdit { pub photo: str, pub at: u64, pub label: str = "", pub edi
 pub struct SavedStep { pub at: u64, pub label: str, pub edit: str }
 /// `kind` is 0 for a preset made here, 1 for an imported one, 2 for a look.
 pub struct SavedPreset { pub id: u32, pub name: str, pub kind: u32 = 0, pub edit: str }
+
+/// Something an AI app did, and what it changed; see `Act` and `Change`.
+pub struct SavedAct { pub n: u32, pub at: i64, pub app: str, pub text: str, pub undone: bool, pub changes: Vec<SavedChange> = [] }
+pub struct SavedChange { pub what: u32, pub photo: str, pub id: u32, pub was: str, pub now: str }
 
 /// History steps kept for each photo.
 pub const STEPS_KEPT: u64 = 200
@@ -31,6 +37,9 @@ CREATE TABLE IF NOT EXISTS edit(photo TEXT PRIMARY KEY NOT NULL, at INTEGER NOT 
 CREATE TABLE IF NOT EXISTS step(photo TEXT NOT NULL, at INTEGER NOT NULL, label TEXT NOT NULL, edit TEXT NOT NULL, PRIMARY KEY(photo, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS preset(id INTEGER PRIMARY KEY, name TEXT NOT NULL, edit TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS look(id INTEGER PRIMARY KEY, dims INTEGER NOT NULL, n INTEGER NOT NULL, range BLOB NOT NULL, rgb BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS title(photo TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS act(n INTEGER PRIMARY KEY, at INTEGER NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, undone INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS act_change(act INTEGER NOT NULL, seq INTEGER NOT NULL, what INTEGER NOT NULL, photo TEXT NOT NULL, id INTEGER NOT NULL, was TEXT NOT NULL, now TEXT NOT NULL, PRIMARY KEY(act, seq)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
 
@@ -40,11 +49,17 @@ pub fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error
     let db = bsqlite.Database.open_rw(path)?
     errdefer bsqlite.Database.close(move db)
     let _ = db.exec(SCHEMA)?
-    // Databases from before there were imports.
-    if db.query("SELECT 1 FROM sqlite_schema WHERE name = 'preset' AND instr(sql, 'kind') > 0")?.is_empty() {
-        let _ = db.exec("ALTER TABLE preset ADD COLUMN kind INTEGER NOT NULL DEFAULT 0")?
-    }
+    grow(mut db)?
     Store { db }
+}
+
+/// Adds the columns that came after the first version.
+priv fn grow(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for (table, column) in [("preset", "kind"), ("album", "kind"), ("photo", "archived")] {
+        if db.query("SELECT 1 FROM sqlite_schema WHERE name = '$table' AND instr(sql, '$column') > 0")?.is_empty() {
+            let _ = db.exec("ALTER TABLE $table ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")?
+        }
+    }
 }
 
 /// A store that forgets everything, for developer runs.
@@ -52,7 +67,7 @@ pub fn Store.in_memory() -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_memory([], .Exclusive)?
     errdefer bsqlite.Database.close(move db)
     let _ = db.exec(SCHEMA)?
-    let _ = db.exec("ALTER TABLE preset ADD COLUMN kind INTEGER NOT NULL DEFAULT 0")?
+    grow(mut db)?
     Store { db }
 }
 
@@ -62,11 +77,11 @@ priv fn text_at(r: bsqlite.OutRow, i: u64) -> str { r.vals[i].as_str() ?? "" }
 priv fn int_at(r: bsqlite.OutRow, i: u64) -> i64 { r.vals[i].as_i64() ?? 0 }
 
 pub fn Store.marks(mut s: Store) -> Vec<SavedMark> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = s.db.query("SELECT id, rating, flag, favorite FROM photo")?
+    let rows = s.db.query("SELECT id, rating, flag, favorite, archived FROM photo")?
     let out: Vec<SavedMark> = []
     for r in rows.rows {
         let flag: Flag = match int_at(r, 2) { 1 => .Pick, 2 => .Reject, _ => .None }
-        let mark = Mark { rating: std.num.clamp(int_at(r, 1), 0, 5).to_u8(), flag, favorite: std.num.clamp(int_at(r, 3), 0, 2).to_u8() }
+        let mark = Mark { rating: std.num.clamp(int_at(r, 1), 0, 5).to_u8(), flag, favorite: std.num.clamp(int_at(r, 3), 0, 2).to_u8(), archived: int_at(r, 4) == 1 }
         out.push(SavedMark { photo: text_at(r, 0), mark })
     }
     out
@@ -77,25 +92,83 @@ pub fn Store.set_marks(mut s: Store, marks: [SavedMark]) needs { std.sys.Fs } fa
     s.db.transaction(|mut tx| {
         for m in marks {
             let flag: i64 = match m.mark.flag { .None => 0, .Pick => 1, .Reject => 2 }
-            let _ = tx.exec_params("INSERT OR REPLACE INTO photo(id, rating, flag, favorite) VALUES(?, ?, ?, ?)",
-                [bsqlite.OwnedVal.text(m.photo), .Int(m.mark.rating.to_i64()), .Int(flag), .Int(m.mark.favorite.to_i64())])?
+            let _ = tx.exec_params("INSERT OR REPLACE INTO photo(id, rating, flag, favorite, archived) VALUES(?, ?, ?, ?, ?)",
+                [bsqlite.OwnedVal.text(m.photo), .Int(m.mark.rating.to_i64()), .Int(flag), .Int(m.mark.favorite.to_i64()), .Int(if m.mark.archived { 1 } else { 0 })])?
         }
     })?
 }
 
 pub fn Store.albums(mut s: Store) -> Vec<SavedAlbum> needs { std.sys.Fs } fails { bsqlite.Error } {
     let out: Vec<SavedAlbum> = []
-    let rows = s.db.query("SELECT id, title FROM album ORDER BY id")?
+    let rows = s.db.query("SELECT id, title, kind FROM album ORDER BY id")?
     for r in rows.rows {
         let id = int_at(r, 0)
         let members = s.db.query_params("SELECT photo FROM album_photo WHERE album = ?", [.Int(id)])?
-        out.push(SavedAlbum { id: id.to_u32(), title: text_at(r, 1), photos: [text_at(m, 0) for m in members.rows] })
+        out.push(SavedAlbum { id: id.to_u32(), title: text_at(r, 1), kind: if int_at(r, 2) == 1 { 1 } else { 0 }, photos: [text_at(m, 0) for m in members.rows] })
     }
     out
 }
 
-pub fn Store.add_album(mut s: Store, id: u32, title: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = s.db.exec_params("INSERT INTO album(id, title) VALUES(?, ?)", [.Int(id.to_i64()), bsqlite.OwnedVal.text(title)])?
+pub fn Store.add_album(mut s: Store, id: u32, title: str, kind: u32) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("INSERT INTO album(id, title, kind) VALUES(?, ?, ?)", [.Int(id.to_i64()), bsqlite.OwnedVal.text(title), .Int(kind.to_i64())])?
+}
+
+pub fn Store.drop_album(mut s: Store, id: u32) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        let _ = tx.exec_params("DELETE FROM album_photo WHERE album = ?", [.Int(id.to_i64())])?
+        let _ = tx.exec_params("DELETE FROM album WHERE id = ?", [.Int(id.to_i64())])?
+    })?
+}
+
+/// Titles given in Safelight.
+pub fn Store.titles(mut s: Store) -> Vec<SavedName> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT photo, title FROM title")?
+    [SavedName { photo: text_at(r, 0), name: text_at(r, 1) } for r in rows.rows]
+}
+
+/// An empty title is none.
+pub fn Store.set_titles(mut s: Store, titles: [SavedName]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        for t in titles {
+            if t.name.is_empty() { let _ = tx.exec_params("DELETE FROM title WHERE photo = ?", [bsqlite.OwnedVal.text(t.photo)])? }
+            else { let _ = tx.exec_params("INSERT OR REPLACE INTO title(photo, title) VALUES(?, ?)", [bsqlite.OwnedVal.text(t.photo), bsqlite.OwnedVal.text(t.name)])? }
+        }
+    })?
+}
+
+/// What AI apps did, oldest first.
+pub fn Store.acts(mut s: Store) -> Vec<SavedAct> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<SavedAct> = []
+    let rows = s.db.query("SELECT n, at, app, text, undone FROM act ORDER BY n")?
+    for r in rows.rows { out.push(SavedAct { n: int_at(r, 0).to_u32(), at: int_at(r, 1), app: text_at(r, 2), text: text_at(r, 3), undone: int_at(r, 4) == 1 }) }
+    let all = s.db.query("SELECT act, what, photo, id, was, now FROM act_change ORDER BY act, seq")?
+    let i: u64 = 0
+    for r in all.rows {
+        let n = int_at(r, 0).to_u32()
+        while i < out.len() && out[i].n < n { i += 1 }
+        if i == out.len() { break }
+        if out[i].n == n { out[i].changes.push(SavedChange { what: int_at(r, 1).to_u32(), photo: text_at(r, 2), id: int_at(r, 3).to_u32(), was: text_at(r, 4), now: text_at(r, 5) }) }
+    }
+    out
+}
+
+/// Saves a new act, or only whether it was taken back when it is known. Forgets all but the latest `keep`.
+pub fn Store.set_act(mut s: Store, a: SavedAct, keep: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let n = a.n.to_i64()
+    let known = !s.db.query_params("SELECT 1 FROM act WHERE n = ?", [.Int(n)])?.is_empty()
+    s.db.transaction(|mut tx| {
+        if known { let _ = tx.exec_params("UPDATE act SET undone = ? WHERE n = ?", [.Int(if a.undone { 1 } else { 0 }), .Int(n)])? } else {
+            let _ = tx.exec_params("INSERT INTO act(n, at, app, text, undone) VALUES(?, ?, ?, ?, ?)",
+                [.Int(n), .Int(a.at), bsqlite.OwnedVal.text(a.app), bsqlite.OwnedVal.text(a.text), .Int(if a.undone { 1 } else { 0 })])?
+            for i in 0..a.changes.len() {
+                let c = a.changes[i]
+                let _ = tx.exec_params("INSERT INTO act_change(act, seq, what, photo, id, was, now) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    [.Int(n), .Int(i.to_i64()), .Int(c.what.to_i64()), bsqlite.OwnedVal.text(c.photo), .Int(c.id.to_i64()), bsqlite.OwnedVal.text(c.was), bsqlite.OwnedVal.text(c.now)])?
+            }
+            let _ = tx.exec_params("DELETE FROM act_change WHERE act <= ?", [.Int(n - keep.to_i64())])?
+            let _ = tx.exec_params("DELETE FROM act WHERE n <= ?", [.Int(n - keep.to_i64())])?
+        }
+    })?
 }
 
 /// Puts `photos` in the album, or takes them out when `inside` is false.

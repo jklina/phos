@@ -184,20 +184,23 @@ test "a dialog keeps clicks and shortcuts from what is behind it" {
 }
 
 test "every dialog, message and empty state draws" {
-    for d in [Dialog.NewAlbum, Dialog.Albums, Dialog.Keys] {
+    for d in [Dialog.NewAlbum, Dialog.Albums, Dialog.Keys, Dialog.Title, Dialog.Tags, Dialog.Ai] {
         let s = photos_of(40)
         s.own = [Album { id: 1, title: "Trip", keys: [3] }]
         s.checks = [0]
         s.dialog = d
         s.album_error = "Enter a name to save it."
         s.toast = "Albums updated"
+        s.ai = true
+        s.ai_command = "claude mcp add safelight"
+        s.acts = [Act { n: 1, app: "Claude Code", text: "Looked at coast.jpg" }, Act { n: 2, app: "Claude Code", text: "Changed tags of 2 photos", changes: [Change { what: .Title, key: 1, was: "", now: "x" }] }]
         assert draws(s)
     }
 }
 
 test "New album takes typing at once, Return saves it, and the album opens" {
     let r = Rig.new(photos_of(40))
-    r.click(80.0, 304.0)
+    r.click(80.0, 336.0)
     assert r.s.dialog == .NewAlbum
     r.key(.Char { ch: 'p' }, ui.Mods {})
     assert r.s.album_name == "p" && r.s.picks == 0

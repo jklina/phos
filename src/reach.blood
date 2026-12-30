@@ -102,12 +102,13 @@ pub fn State.news(s: State, mut was: Said) -> str {
 // ---- the menu bar ----
 
 /// Items are numbered from 1, the same as in `sl_menu_bar` in `native/safelight.m`.
-pub const MENU_ITEMS: u32 = 33
+pub const MENU_ITEMS: u32 = 37
 
 /// What a menu item does right now, or none when it's grayed out.
 pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
     if !(s.dialog is .None) { return .None }
     if item == 33 { return .Some(Msg.Ask { dialog: .Keys }) }
+    if item == 37 { return .Some(Msg.Ask { dialog: .Ai }) }
     if !s.open { return .None }
     let some = (s.screen is .Edit && s.desk.key != 0) || !s.picked.is_empty()
     let edit = s.screen is .Edit && !s.cropping()
@@ -140,6 +141,9 @@ pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
         30 => (s.screen is .Presets && some, .Preset { do: .Apply })
         31 => (own, .Preset { do: .Rename { id: s.shelf.chosen } })
         32 => (own, .Preset { do: .Delete { id: s.shelf.chosen } })
+        34 => (some && !s.cropping(), .Archive)
+        35 => (s.active != 0 && (s.screen is .Edit || s.picked.len() == 1), .Ask { dialog: .Title })
+        36 => (some, .Ask { dialog: .Tags })
         _ => (false, .Noop)
     }
     if on { .Some(msg) } else { .None }
