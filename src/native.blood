@@ -97,6 +97,7 @@ pub extern service Native {
     fn fill_warm() = "sl_fill_warm"
     fn fill_stop() = "sl_fill_stop"
     fn depth_want(image: u32, soon: u32) -> u32 = "sl_depth_want"
+    fn light(image: u32, mut out: [f32]) -> u32 = "sl_light"
     fn photo_open(key: u32, long_edge: u32) = "sl_photo_open"
     fn photo_close() = "sl_photo_close"
     fn delete_photos(keys: [u32]) = "sl_delete_photos"
@@ -131,7 +132,7 @@ pub extern service Native {
 @repr(C)
 pub struct Recipe {
     pub geo: [f32; 6] = [0.0; 6]
-    pub v: [f32; 60] = [0.0; 60]
+    pub v: [f32; 66] = [0.0; 66]
     pub look_amount: f32 = 0.0
     pub look: u32 = 0
     pub mended: u32 = 0

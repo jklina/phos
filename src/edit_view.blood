@@ -119,7 +119,7 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             else if s.desk.mending && s.desk.mend_failed { "That couldn’t be repaired. Try again." }
             else if s.desk.mending && s.desk.rough && !s.desk.failed { "Opening the full photo…" }
             else if s.desk.depth == DEPTH_FIRST { "Measuring depth. This can take a few seconds." }
-            else if s.desk.depth == DEPTH_NONE { "Depth light, fog and lamp don’t work on this photo." } else { "" }
+            else if s.desk.depth == DEPTH_NONE { "Depth light, fog, lamp and light rays don’t work on this photo." } else { "" }
         if !news.is_empty() {
             v.row("loading", ui.Box { justify: .Center, align: .End, gap: 8.0, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", news)
@@ -167,9 +167,10 @@ priv fn photo_view(s: State, mut v: ui.View<Msg>, st: Stage) {
     }
     if s.cropping() { crop_box(s.desk.edit.crop, mut v, w, h) }
     if s.desk.mending { brush_marks(s, mut v, st) }
-    if s.lamp_spot() is .Some((x, y)) {
-        let on = s.desk.edit.p[LAMP] > 0.0
-        v.canvas("lamp", ui.Size { w, h }) { mut g, _now =>
+    for ix in [LAMP_X, RAYS_X] {
+        let .Some((x, y)) = s.lamp_spot(ix) else { continue }
+        let on = s.desk.edit.p[if ix == LAMP_X { LAMP } else { RAYS }] > 0.0
+        v.canvas("lamp$ix", ui.Size { w, h }) { mut g, _now =>
             // Dark around light, so it shows on any photo.
             g.arc(at(x, y), 11.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 5.0, ink: ui.Color.from_rgb(DIM, 0.6) })
             g.arc(at(x, y), 11.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 2.0, ink: rgb(0xffffff) })
@@ -435,7 +436,7 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-const SECTIONS: [str; 11] = ["Light", "Color", "Look", "Curve", "Color mixer", "Toning", "Depth light", "Fog", "Lamp", "Detail and effects", "History"]
+const SECTIONS: [str; 12] = ["Light", "Color", "Look", "Curve", "Color mixer", "Toning", "Depth light", "Fog", "Lamp", "Light rays", "Detail and effects", "History"]
 
 priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
     for i in 0..SECTIONS.len() {
@@ -459,7 +460,8 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                     6 => for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
                     7 => for ix in [FOG, CLOUD, CLOUD_HEIGHT, FOG_START] { adjust(s, mut v, ix, w) }
                     8 => lamp(s, mut v, w)
-                    9 => for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
+                    9 => rays(s, mut v, w)
+                    10 => for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
                     _ => history(s, mut v)
                 }
             }
@@ -470,7 +472,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
 
 /// One setting: its name, a number that can be typed, and a slider.
 priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
-    let value = s.desk.edit.p[ix]
+    let value = s.value_of(ix)
     let label = setting_label(ix)
     v.col("set$ix", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
         v.row("top", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
@@ -499,12 +501,24 @@ priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
 
 priv fn lamp(s: State, mut v: ui.View<Msg>, w: f32) {
     for ix in LAMP..=LAMP_Y { adjust(s, mut v, ix, w) }
+    hint(mut v, "Drag the ring on the photo to move the lamp.")
+}
+
+priv fn rays(s: State, mut v: ui.View<Msg>, w: f32) {
+    for ix in [RAYS, RAYS_LENGTH, RAYS_WARMTH, RAYS_X, RAYS_Y] { adjust(s, mut v, ix, w) }
+    v.spacer("above", .Fill, pt(8.0))
+    let placed = s.desk.edit.p[RAYS_PLACED] != 0.0
+    v.row("follow", ui.Box { h: .Hug }) { mut v => button(mut v, "button", "Use the photo’s light", ButtonLook { fill: true, off: !placed }, act(.ResetOne { ix: RAYS_PLACED })) }
+    hint(mut v, if placed { "Drag the ring on the photo to move the light." } else { "The rays come from the photo’s own light. Drag the ring to move it." })
+}
+
+priv fn hint(mut v: ui.View<Msg>, text: str) {
     v.spacer("gap", .Fill, pt(8.0))
-    v.text("hint", "Drag the ring on the photo to move the lamp.", v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
+    v.text("hint", text, v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
 }
 
 priv fn stops_of(ix: u64) -> Vec<u32> {
-    if ix == TEMP || ix == NEAR_WARMTH || ix == FAR_WARMTH || ix == LAMP_WARMTH { [0x4f86d8, 0x8a8a8a, 0xe0b040] } else if ix == TINT { [0x54a854, 0x8a8a8a, 0xc45ec0] }
+    if ix == TEMP || ix == NEAR_WARMTH || ix == FAR_WARMTH || ix == LAMP_WARMTH || ix == RAYS_WARMTH { [0x4f86d8, 0x8a8a8a, 0xe0b040] } else if ix == TINT { [0x54a854, 0x8a8a8a, 0xc45ec0] }
         else if is_hue(ix) { [0xe05050, 0xd8c840, 0x4cc060, 0x44b8c8, 0x5068e0, 0xc850c8, 0xe05050] } else { [] }
 }
 

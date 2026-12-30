@@ -44,7 +44,15 @@ pub const LAMP_X: u64 = 56
 pub const LAMP_Y: u64 = 57
 pub const CLOUD: u64 = 58
 pub const CLOUD_HEIGHT: u64 = 59
-pub const SETTINGS: u64 = 60
+/// Rays of light. They come from the photo's own light until they are placed, which setting Across or
+/// Down does. Those are percent of the photo as for the lamp, but also reach outside it.
+pub const RAYS: u64 = 60
+pub const RAYS_WARMTH: u64 = 61
+pub const RAYS_LENGTH: u64 = 62
+pub const RAYS_X: u64 = 63
+pub const RAYS_Y: u64 = 64
+pub const RAYS_PLACED: u64 = 65
+pub const SETTINGS: u64 = 66
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -58,6 +66,7 @@ pub fn setting_key(ix: u64) -> str {
         44 => "nearLight", 45 => "farLight", 46 => "nearWarm", 47 => "farWarm", 48 => "reach", 49 => "softness"
         50 => "fog", 51 => "fogStart", 52 => "lamp", 53 => "lampWarm", 54 => "lampSpread", 55 => "lampDepth", 56 => "lampX", 57 => "lampY"
         58 => "cloud", 59 => "cloudHeight"
+        60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -76,12 +85,12 @@ pub fn setting_named(key: str) -> Option<u64> {
 pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE }
 
 /// Settings that say where or which, not how much: a preset's strength leaves them alone.
-pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix != CLOUD) }
+pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix != CLOUD && ix != RAYS) }
 
 pub fn setting_default(ix: u64) -> f64 {
     match ix {
-        48 | 49 | 54 | 56 | 59 => return 50.0  // Reach, Softness, Spread, Across, Cloud height
-        51 => return 20.0, 53 => return 40.0, 55 => return 70.0, 57 => return 35.0
+        48 | 49 | 54 | 56 | 59 | 62 | 63 => return 50.0  // Reach, Softness, Spread, Across, Cloud height, Rays length, Rays across
+        51 => return 20.0, 53 => return 40.0, 55 => return 70.0, 57 => return 35.0, 64 => return 10.0
         _ => {}
     }
     if ix == SHADOW_HUE { 220.0 } else if ix == HIGHLIGHT_HUE { 45.0 } else { 0.0 }
@@ -89,11 +98,12 @@ pub fn setting_default(ix: u64) -> f64 {
 
 pub fn setting_min(ix: u64) -> f64 {
     if ix == EXPOSURE { return -4.0 }
-    if ix == SHARPEN || ix == NOISE || (ix >= GRAIN && ix < MIXER) || (ix >= REACH && ix != LAMP_WARMTH) { 0.0 } else { -100.0 }
+    if ix == RAYS_X || ix == RAYS_Y { return -50.0 }
+    if ix == SHARPEN || ix == NOISE || (ix >= GRAIN && ix < MIXER) || (ix >= REACH && ix != LAMP_WARMTH && ix != RAYS_WARMTH) { 0.0 } else { -100.0 }
 }
 
 pub fn setting_max(ix: u64) -> f64 {
-    if ix == EXPOSURE { 4.0 } else if is_hue(ix) { 360.0 } else { 100.0 }
+    if ix == EXPOSURE { 4.0 } else if is_hue(ix) { 360.0 } else if ix == RAYS_X || ix == RAYS_Y { 150.0 } else if ix == RAYS_PLACED { 1.0 } else { 100.0 }
 }
 
 @derive(Copy, Eq, Show)
@@ -139,7 +149,10 @@ pub fn straight_curve() -> Vec<CurvePoint> { [CurvePoint { x: 0.0, y: 0.0 }, Cur
 
 /// Changes one setting, held to its range and two decimals.
 pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
-    if ix < SETTINGS && std.f64.is_finite(to) { e.p[ix] = std.f64.clamp(std.f64.round(to * 100.0) / 100.0, setting_min(ix), setting_max(ix)) }
+    if ix >= SETTINGS || !std.f64.is_finite(to) { return }
+    e.p[ix] = std.f64.clamp(std.f64.round(to * 100.0) / 100.0, setting_min(ix), setting_max(ix))
+    if ix == RAYS_X || ix == RAYS_Y { e.p[RAYS_PLACED] = 1.0 }
+    if ix == RAYS_PLACED && e.p[ix] == 0.0 { for at in RAYS_X..=RAYS_Y { e.p[at] = setting_default(at) } }
 }
 
 /// True when the photo looks as it did before any editing. The preset's name doesn't count.
@@ -152,7 +165,7 @@ pub fn Edit.is_plain(e: Edit) -> bool {
 /// Whether drawing it takes a depth map.
 pub fn Edit.wants_depth(e: Edit) -> bool {
     for ix in NEAR_LIGHT..=FAR_WARMTH { if e.p[ix] != 0.0 { return true } }
-    e.p[FOG] != 0.0 || e.p[LAMP] != 0.0 || e.p[CLOUD] != 0.0
+    e.p[FOG] != 0.0 || e.p[LAMP] != 0.0 || e.p[CLOUD] != 0.0 || e.p[RAYS] != 0.0
 }
 
 /// Where the edited picture comes from: position `(vx, vy)` in it, 0-1, shows the photo at
@@ -283,6 +296,7 @@ pub fn setting_label(ix: u64) -> str {
         44 => "Near brightness", 45 => "Far brightness", 46 => "Near warmth", 47 => "Far warmth", 48 => "Reach", 49 => "Softness"
         50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
         58 => "Low clouds", 59 => "Cloud height"
+        60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }

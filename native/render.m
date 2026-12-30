@@ -21,6 +21,7 @@ typedef struct {
     uint32_t w, h, x, y;
     uint32_t depth;  // 1 when there is a depth map to use
     float air[3];
+    float sun[6];    // the photo's own light, from sl_light_find
 } job;
 
 static NSString *const SHADER = @R"MSL(
@@ -35,6 +36,7 @@ struct Job {
     float near_light, far_light, near_warm, far_warm, reach, softness;
     float fog, fog_start, lamp, lamp_warm, spread, lamp_depth, lamp_x, lamp_y;
     float cloud, cloud_height;
+    float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed;
     float look_amount;
     uint look;
     uint mended;
@@ -43,6 +45,7 @@ struct Job {
     uint w, h, x, y;
     uint depth;
     float air[3];
+    float sun[6];
 };
 
 constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
@@ -160,6 +163,31 @@ static float4 clouds(constant Job &j, float2 at, float far, float3 air) {
     return float4(light, clear);
 }
 
+// Light that falls through the air from a place in or outside the photo, and how much of it is seen at `at`.
+// Lengths are in long edges. What is near or dark stands in its way; outside the photo nothing does.
+static float rays(constant Job &j, texture2d<float> img, texture2d<float> shape, float2 at, float2 sides) {
+    const int N = 40;
+    float2 from = j.rays_placed > 0 ? float2(j.rays_x, j.rays_y) : float2(j.sun[0], j.sun[1]), to = from * sides - at;
+    // A light in the photo, such as a window, isn't blocked by what is as near as itself.
+    float top = max(j.sun[5], .2), itself = 0;
+    if (all(from == clamp(from, 0., 1.))) itself = shape.sample(smp, from, level(3)).z * smoothstep(.75, .95, lum(img.sample(smp, from, level(max(0., log2(float(max(img.get_width(), img.get_height()))) - 6))).rgb) / top);
+    float away = length(to), step = away / N, open = 0;
+    float img_lod = max(0., log2(step * max(img.get_width(), img.get_height()))), form_lod = max(0., log2(step * max(shape.get_width(), shape.get_height())));
+    for (int i = 0; i < N; i++) {
+        float2 p = (at + to * ((i + .5) / N)) / sides;
+        float2 out = max(max(-p, p - 1), 0.);
+        float light = smoothstep(.4, .95, lum(img.sample(smp, p, level(img_lod)).rgb) / top);
+        float clear = (1 - smoothstep(.04, .22, shape.sample(smp, p, level(form_lod)).z - itself)) * (.3 + .7 * light);
+        open += mix(clear, 1., smoothstep(0., .03, max(out.x, out.y)));
+    }
+    open /= N;
+    // Beams: the light is uneven around its middle, as if it came through gaps.
+    float2 way = to / max(away, 1e-4);
+    float beam = lump(float3(way * 5 + 9, 1)) * .55 + lump(float3(way * 14 + 30, 5)) * .3 + lump(float3(way * 34 + 70, 9)) * .15;
+    beam = mix(1, smoothstep(.28, .72, beam), .75 * smoothstep(0., .12, away));
+    return open * sqrt(open) * beam * exp(-away / (.12 + 1.1 * j.rays_length * j.rays_length));
+}
+
 kernel void develop(texture2d<float> img [[texture(0)]],
                     texture3d<float> look [[texture(1)]],
                     texture2d<float, access::write> out [[texture(2)]],
@@ -225,7 +253,7 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     float3 L = pow(max(c, 0.), 2.2);  // dehaze can leave a channel just below 0
     // 6b. Fog, and what the lamp will add
     float d = 0;
-    float3 lit = 0;
+    float3 lit = 0, beams = 0;
     if (j.depth) {
         float4 a = depth.sample(smp, uv);
         d = clamp(dot(a.rgb, source) + a.a, 0., 1.);
@@ -254,6 +282,11 @@ kernel void develop(texture2d<float> img [[texture(0)]],
             L = L * bank.w + bank.xyz;
             lit *= bank.w;
         }
+        if (j.rays > 0) {
+            // There is less lit air before near things, and the sky is bright as it is.
+            float3 glow = float3(j.sun[2], j.sun[3], j.sun[4]) * float3(1 + .25 * j.rays_warm, 1 - .1 * abs(j.rays_warm), 1 - .65 * j.rays_warm);
+            beams = glow * j.rays * 1.6 * rays(j, img, shape, uv * size / longest, size / longest) * mix(.35, 1., smoothstep(.07, .5, away)) * (1 - .4 * smoothstep(.85, 1., away));
+        }
     }
     // 7. Exposure and white balance
     float gain = exp2(j.exposure);
@@ -275,6 +308,7 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         // The lamp comes last, so that a darkened scene can be lit by it.
         was = max3(L.r, L.g, L.b);
         L = held_back(L + lit, was);
+        L = mix(L, max(L, 1.), 1 - exp(-beams));
     }
     c = pow(max(L, 0.), 1 / 2.2);
     // 8, 9. Shadows and highlights, by how bright the surroundings are
@@ -378,7 +412,7 @@ kernel void mend(texture2d<float> patch [[texture(0)]],
 @end
 
 // What sl_depth_fit makes.
-@interface SLDepth : NSObject { @public id<MTLTexture> map, shape; float air[3]; }
+@interface SLDepth : NSObject { @public id<MTLTexture> map, shape; float air[3], sun[6]; }
 @end
 @implementation SLDepth
 @end
@@ -684,7 +718,7 @@ id sl_image_texture(uint32_t image, uint32_t *w, uint32_t *h) {
 
 static BOOL wants_depth(const sl_recipe *r) {
     const float *v = r->v;
-    return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0 || v[58] != 0;
+    return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0 || v[58] != 0 || v[60] != 0;
 }
 
 static float *shrunk(id<MTLTexture> img, const float at[4], uint32_t w, uint32_t h) {
@@ -748,11 +782,18 @@ static SLDepth *depth_map(SLPhoto *p) {
     SLDepth *out = [SLDepth new];
     BOOL ok = (small || given) && guide && px && shape && sl_depth_fit(small, given, guide, w, h, px, shape, out->air);
     if (ok) {
+        sl_light_find(guide, shape, w, h, out->sun);
         MTLTextureDescriptor *d = flat(MTLPixelFormatRGBA16Float, w, h, MTLTextureUsageShaderRead);
         out->map = [g_dev newTextureWithDescriptor:d];
+        d.mipmapLevelCount = 1 + (NSUInteger)log2(MAX(w, h));  // rays look at it from afar
         out->shape = [g_dev newTextureWithDescriptor:d];
         [out->map replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)w * 8];
         [out->shape replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:shape bytesPerRow:(NSUInteger)w * 8];
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+        if (out->shape.mipmapLevelCount > 1) [b generateMipmapsForTexture:out->shape];
+        [b endEncoding];
+        ok = ran(cb);
     }
     free(given); free(small); free(guide); free(px); free(shape);
     return ok && out->map && out->shape ? out : nil;
@@ -803,6 +844,14 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
     return sl_depth_model() == 1 && !p->given ? SL_DEPTH_FIRST : SL_DEPTH_COMING;
 }
 
+uint32_t sl_light(uint32_t image, float *out, uint64_t cap) {
+    SLPhoto *p = held(image, SLPhoto.class);
+    SLDepth *map = p ? map_of(p) : nil;
+    if (!map || cap < 2) return 0;
+    memcpy(out, map->sun, 2 * sizeof *out);
+    return 1;
+}
+
 // ---- rendering ----
 
 static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->mended && p->fixed ? p->fixed : p->tex; }
@@ -821,7 +870,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, SLDepth *map, SL
         j.r.look_amount = 0;
     }
     j.depth = map && wants_depth(r);
-    if (map) memcpy(j.air, map->air, sizeof j.air);
+    if (map) { memcpy(j.air, map->air, sizeof j.air); memcpy(j.sun, map->sun, sizeof j.sun); }
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
     [e setComputePipelineState:g_pso];
     [e setTexture:img atIndex:0];

@@ -195,19 +195,113 @@ test "low clouds lie at their height behind near things, the same at every size 
     assert half.p[CLOUD] == 30.0 && half.p[CLOUD_HEIGHT] == 30.0
 }
 
+/// A dark wood under a dim sky with the sun low on the right, warm around it.
+priv fn sun_scene(w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let r = std.f64.hypot(x.to_f64() - 360.0, y.to_f64() - 90.0)
+            let glow = std.f64.exp(-r / 60.0)
+            let c: [f64; 3] = if y > 200 { [30.0, 34.0, 26.0] } else { [90.0 + 165.0 * glow, 95.0 + 130.0 * glow, 110.0 + 60.0 * glow] }
+            for v in c { px.push(v.to_u8()) }
+            px.push(255)
+        }
+    }
+    px
+}
+
+test "light rays come from the photo's own light, or from where they are placed" {
+    provide { std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let image = Native.image_put(sun_scene(480, 360), 480, 360)
+        let at: [f32; 2] = [0.0; 2]
+        assert Native.light(image, mut at) == 0
+        assert Native.depth_want(image, 1) != DEPTH_NONE && wait_event(EV_DEPTH).status == 1
+        assert Native.light(image, mut at) == 1
+        assert std.f32.abs(at[0] - 0.75) < 0.04 && std.f32.abs(at[1] - 0.25) < 0.05
+        let plain = draw_at(image, Edit.new(), 480, 360)
+        let e = Edit.new()
+        e.set(RAYS_LENGTH, 90.0)
+        assert !e.wants_depth() && draw_at(image, e, 480, 360) == plain
+        e.set(RAYS, 80.0)
+        assert e.wants_depth()
+        let own = draw_at(image, e, 480, 360)
+        // They reach down into the wood, and have the sun's warm color there.
+        assert change(plain, own, 480, 200, 240) > 5.0
+        let red: i64 = 0
+        let blue: i64 = 0
+        for i in 200u64 * 480..240 * 480 {
+            red += own[i * 4].to_i64() - plain[i * 4].to_i64()
+            blue += own[i * 4 + 2].to_i64() - plain[i * 4 + 2].to_i64()
+        }
+        assert red > blue
+        // Half as large, the same.
+        let small = draw_at(image, e, 240, 180)
+        assert std.f64.abs(change(draw_at(image, Edit.new(), 240, 180), small, 240, 100, 120) - change(plain, own, 480, 200, 240)) < 2.0
+        // Flipped, they come along.
+        e.flip = true
+        let flipped = draw_at(image, e, 480, 360)
+        assert std.f64.abs(change(own, flipped, 480, 0, 360)) < 0.5
+        e.flip = false
+        // Placed where the light is they look the same; to the left of the photo they don't.
+        e.set(RAYS_X, at[0].to_f64() * 100.0)
+        e.set(RAYS_Y, at[1].to_f64() * 100.0)
+        assert e.p[RAYS_PLACED] == 1.0 && std.f64.abs(change(own, draw_at(image, e, 480, 360), 480, 0, 360)) < 0.5
+        e.set(RAYS_X, -20.0)
+        assert draw_at(image, e, 480, 360) != own
+        e.set(RAYS_PLACED, 0.0)
+        assert e.p[RAYS_X] == 50.0 && draw_at(image, e, 480, 360) == own
+        Native.image_drop(image)
+    }
+    // A preset's strength changes how much there is of them, and those that follow the light still do.
+    let p = Edit.new()
+    p.set(RAYS, 60.0)
+    p.set(RAYS_WARMTH, 30.0)
+    let half = Edit.new().applied(Preset { id: 1, name: "P", fold: "p", edit: p.clone() }, 50.0)
+    assert half.p[RAYS] == 30.0 && half.p[RAYS_WARMTH] == 30.0 && half.p[RAYS_PLACED] == 0.0
+    p.set(RAYS_Y, 10.0)
+    assert Edit.from_text(p.to_text())? == p
+    assert Edit.new().applied(Preset { id: 1, name: "P", fold: "p", edit: p }, 50.0).p[RAYS_PLACED] == 1.0
+}
+
+test "the rays' handle starts on the photo's light, stays in reach outside the photo, and goes back" {
+    let s = desk_of(3)
+    s.desk.image = 1
+    edit(mut s, .Fold { ix: 9 })
+    assert s.lamp_spot(RAYS_X) is .None
+    s.desk.sun = .Some((0.75, 0.25))
+    let st = s.stage()
+    let .Some((x, y)) = s.lamp_spot(RAYS_X) else { fail std.NotFound {} }
+    assert std.f32.abs(x - st.w * 0.75) < 0.5 && std.f32.abs(y - st.h * 0.25) < 0.5 && s.value_of(RAYS_X) == 75.0
+    // Moving one slider leaves the other where the light was.
+    edit(mut s, .Settle { ix: RAYS_X, to: 40.0 })
+    assert s.desk.edit.p[RAYS_Y] == 25.0 && s.desk.edit.p[RAYS_PLACED] == 1.0
+    edit(mut s, .ResetOne { ix: RAYS_X })
+    assert s.desk.edit.p[RAYS_PLACED] == 0.0 && s.value_of(RAYS_X) == 75.0
+    let steps = s.desk.steps.len()
+    edit(mut s, .ResetOne { ix: RAYS_PLACED })
+    assert s.desk.steps.len() == steps
+    edit(mut s, .Drag { kind: .Start, x, y, from_x: x, from_y: y, w: st.w, h: st.h })
+    edit(mut s, .Drag { kind: .Move, x, y: -60.0, from_x: x, from_y: y, w: st.w, h: st.h })
+    edit(mut s, .Drag { kind: .End, x, y: -60.0, from_x: x, from_y: y, w: st.w, h: st.h })
+    assert s.desk.edit.p[RAYS] == 50.0 && s.desk.edit.p[RAYS_Y] < 0.0 && s.desk.steps[steps].label == "Move light rays"
+    let .Some((_, top)) = s.lamp_spot(RAYS_X) else { fail std.NotFound {} }
+    assert top == 0.0
+}
+
 test "the lamp's handle is where the lamp is, also on a turned, flipped and cropped photo" {
     let s = desk_of(3)
     s.desk.image = 1
-    assert s.lamp_spot() is .None
+    assert s.lamp_spot(LAMP_X) is .None
     edit(mut s, .Fold { ix: 8 })
     edit(mut s, .Crop)
     edit(mut s, .Turn)
     edit(mut s, .Flip)
     edit(mut s, .Angle { to: 7.0 })
     edit(mut s, .Shape { ix: 2 })
-    assert s.lamp_spot() is .None
+    assert s.lamp_spot(LAMP_X) is .None
     edit(mut s, .CropEnd { keep: true })
-    let .Some((x, y)) = s.lamp_spot() else { fail std.NotFound {} }
+    let .Some((x, y)) = s.lamp_spot(LAMP_X) else { fail std.NotFound {} }
     let st = s.stage()
     let steps = s.desk.steps.len()
     // Taking hold turns it on, and the grab point stays under the pointer.
@@ -215,7 +309,7 @@ test "the lamp's handle is where the lamp is, also on a turned, flipped and crop
     assert s.desk.edit.p[LAMP] == 50.0
     edit(mut s, .Drag { kind: .Move, x: x - 35.0, y: y + 30.0, from_x: x + 5.0, from_y: y, w: st.w, h: st.h })
     edit(mut s, .Drag { kind: .End, x: x - 35.0, y: y + 30.0, from_x: x + 5.0, from_y: y, w: st.w, h: st.h })
-    let .Some((x2, y2)) = s.lamp_spot() else { fail std.NotFound {} }
+    let .Some((x2, y2)) = s.lamp_spot(LAMP_X) else { fail std.NotFound {} }
     assert std.f32.abs(x2 - (x - 40.0)) < 0.5 && std.f32.abs(y2 - (y + 30.0)) < 0.5
     assert s.desk.steps.len() == steps + 1 && s.desk.steps[steps].label == "Move lamp"
     // Elsewhere on the photo nothing is grabbed.

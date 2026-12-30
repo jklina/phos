@@ -15,6 +15,9 @@ int sl_depth_model(void);
 // both RGBA, sRGB, 0-1. given: from sl_depth_given, or NULL to use the model, which loads the first
 // time and can take seconds. map, w by h by 4: the formulas. shape, the same size: how depth changes
 // to the right and down, per long edge, the depth, and the depth with 0 for endlessly far. air: the color far things fade to.
+// The photo's own light: the middle of its brightest place, as far off as can be. guide and shape as below.
+// sun: where, 0-1 across and down; its color, the largest channel 1; how bright it is, 0-1.
+void sl_light_find(const float *guide, const __fp16 *shape, uint32_t w, uint32_t h, float sun[6]);
 BOOL sl_depth_fit(const float *small, const float *given, const float *guide, uint32_t w, uint32_t h,
                   __fp16 *map, __fp16 *shape, float air[3]);
 

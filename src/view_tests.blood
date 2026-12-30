@@ -288,7 +288,7 @@ test "crop by keyboard and mouse, with every tool on screen drawing" {
     assert std.f64.abs(r.s.desk.edit.crop.x - 0.24) < 0.01
     r.key(.Enter, ui.Mods {})
     assert !r.s.cropping() && r.s.desk.steps.len() == 2
-    r.s.desk.folds = [true; 11]
+    r.s.desk.folds = [true; 12]
     r.key(.Char { ch: 92 }, ui.Mods {})
     assert r.s.desk.original
     r.show()

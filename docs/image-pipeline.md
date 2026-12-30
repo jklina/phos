@@ -84,9 +84,9 @@ The model is in `native/repair-model/`, not in git. Its source and license are i
 
 `safelight-fill` (`native/fill/`) runs the model with MLX in 8 bits, in a program of its own: ending it is how Cancel works and how the memory comes back. It talks to Safelight through its input and output only; the format is at the top of its `main.swift`. The Swift package computes positions and step numbers in 32 bits, which made everything after them 32 bits too; `Narrow` in there undoes that. On two photos its results differ from the authors' Python by 0.4 to 0.5 of 255 on average.
 
-## Depth: light, fog and lamp
+## Depth: light, fog, lamp and rays
 
-All three need the depth map; without one they are left out.
+They all need the depth map; without one they are left out.
 
 Depth light is brightness and warmth for what is near and far. Settings `nearLight`, `farLight`, `nearWarm`, `farWarm` (−100 to 100) and `reach`, `softness` (0 to 100, default 50; a preset's strength leaves these two alone).
 
@@ -114,7 +114,13 @@ Depth light is brightness and warmth for what is near and far. Settings `nearLig
 - `light = facing · (1/(1 + (distance/range)²))² · (1 − .6·shadow)`, `range = .06 + .9·spread²`. Shadows look for something in the way in 16 steps to each of 6 places on the bulb. Light ends where depth is within 1 to 8% of endlessly far, so sky and mountains stay dark.
 - What is added: `L before exposure ÷ (.9·surrounding brightness + .12) · .5 · color · lamp · 9 · light`, dimmed by fog. It is added after exposure and depth light, so a darkened scene can be lit.
 
-A preset's strength changes fog, low clouds and lamp brightness, not where they are or their color.
+**Light rays.** Settings `rays` (0 to 100), `raysWarm` (−100 to 100, default 0), `raysLength` (0 to 100, default 50), `raysX`, `raysY` (−50 to 150; percent of the photo before turning and cropping, so also outside it) and `raysPlaced` (0 or 1; not in the mockup).
+- Until they are placed they come from the photo's own light, found when the map is made (`sl_light_find`): of 64 blocks along the long edge the one that is brightest, itself and around it, less for near ones and low ones, more for warm ones, then the middle of those about as bright near it. Their color is that of the bright, not burnt-out light around it.
+- `open`: the average of 40 places from the spot to the light, `(1 − ss(.04, .22, depth)) · (.3 + .7·ss(.4, .95, brightness ÷ the light's))`, 1 outside the photo. If the light is itself in the photo, as a window is, depth counts from there. Each place is looked at in a copy as coarse as the steps are long.
+- `beam`: three sizes of smooth noise by direction from the light.
+- `a = rays · 1.6 · color · open^1.5 · beam · e^(−distance/(.12 + 1.1·length²))`, less before near things (down to 35%) and in the sky (60%). `L = mix(L, 1, 1 − e^(−a))`, after the lamp.
+
+A preset's strength changes fog, low clouds, lamp and light ray brightness, not where they are or their color.
 
 The model file is in `native/depth-model/`, with its source and license.
 

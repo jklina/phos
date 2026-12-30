@@ -125,7 +125,7 @@ uint32_t sl_text_take(uint32_t ask, float *out, uint64_t cap);  // 0 when it cou
 
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
-    float v[60];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float v[66];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
     uint32_t mended;     // 1: with the patches of sl_image_mend
@@ -138,11 +138,13 @@ void     sl_image_drop(uint32_t image);
 // channel. range: 3 minimums, 3 maximums.
 uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, const float *range, uint64_t range_len);
 void     sl_look_drop(uint32_t look);
-// Depth light, fog and lamp (settings 44 to 47, 50, 52 and 58) need a map of how near things are. Asks for one, which is made on
+// Depth light, fog, lamp and rays (settings 44 to 47, 50, 52, 58 and 60) need a map of how near things are. Asks for one, which is made on
 // another thread, ending with SL_EV_DEPTH; until then renders leave them out. soon 1: for
 // the photo on screen; 0: for thumbnails. Exports make their own.
 enum { SL_DEPTH_NONE = 0, SL_DEPTH_COMING = 1, SL_DEPTH_READY = 2, SL_DEPTH_FIRST = 3 };  // NONE: can't be made
 uint32_t sl_depth_want(uint32_t image, uint32_t soon);      // FIRST: coming, but macOS has to get the model ready
+// Where the photo's own light is, 0-1 across and down; 0 until its depth map is there.
+uint32_t sl_light(uint32_t image, float *out, uint64_t cap);
 // Lays patches over a photo, in this order; the same ones again cost nothing. keep 1: it can still be
 // drawn without them, and get others later, which takes twice the memory.
 uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint32_t keep);

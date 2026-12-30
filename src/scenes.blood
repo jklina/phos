@@ -106,28 +106,28 @@ priv fn stage_edit(mut s: State, scene: str) {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     on(mut s, .Go { to: .Edit }, mut cmds)
     if scene == "edit" || scene == "editagain" {
-        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, true] }
+        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, false, true] }
         return
     }
     if scene == "editcrop" {
-        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false]
+        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false, false]
         step(mut s, .Crop)
         step(mut s, .Shape { ix: 3 })
         step(mut s, .Angle { to: 4.0 })
         return
     }
     if scene == "editlook" || scene == "editlut" {
-        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false]
+        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false, false]
         if scene == "editlut" { s.take_files(["fixtures/luts/channel-rotate-33.cube"]) }
         return
     }
     if scene == "editcurve" {
-        s.desk.folds = [false, false, false, true, true, false, false, false, false, false, false]
+        s.desk.folds = [false, false, false, true, true, false, false, false, false, false, false, false]
         step(mut s, .Compare)
         return
     }
     if scene == "editfog" || scene == "editcloud" || scene == "editlamp" {
-        s.desk.folds = [false, false, false, false, false, false, false, scene != "editlamp", scene == "editlamp", false, false]
+        s.desk.folds = [false, false, false, false, false, false, false, scene != "editlamp", scene == "editlamp", false, false, false]
         if scene == "editfog" { step(mut s, .Settle { ix: FOG, to: 60.0 }) } else if scene == "editcloud" { step(mut s, .Settle { ix: CLOUD, to: 50.0 }) } else {
             step(mut s, .Settle { ix: LAMP, to: 80.0 })
             step(mut s, .Settle { ix: LAMP_X, to: 62.0 })
@@ -135,8 +135,13 @@ priv fn stage_edit(mut s: State, scene: str) {
         }
         return
     }
+    if scene == "editrays" {
+        s.desk.folds = [false, false, false, false, false, false, false, false, false, true, false, false]
+        step(mut s, .Settle { ix: RAYS, to: 60.0 })
+        return
+    }
     if scene == "editdepth" || scene == "editdepthlibrary" {
-        s.desk.folds = [false, false, false, false, false, false, true, false, false, false, false]
+        s.desk.folds = [false, false, false, false, false, false, true, false, false, false, false, false]
         step(mut s, .Settle { ix: NEAR_LIGHT, to: 40.0 })
         step(mut s, .Settle { ix: NEAR_WARMTH, to: 40.0 })
         step(mut s, .Settle { ix: FAR_LIGHT, to: -70.0 })
@@ -174,7 +179,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     step(mut s, .Undo)
     step(mut s, .Redo)
     step(mut s, .Compare)
-    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, true]
+    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, true]
     if scene == "editzoom" {
         step(mut s, .Zoom { to: 2.0 })
         step(mut s, .Pan { dx: 120.0, dy: -300.0 })

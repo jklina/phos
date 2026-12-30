@@ -924,8 +924,14 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     if shot is .Some(x) {
         // Opening the section already asks for the map, so the first drag finds it there.
         let wants = x.edit.wants_depth()
-        if wants || (s.screen is .Edit && (s.desk.folds[6] || s.desk.folds[7] || s.desk.folds[8])) {
+        if wants || (s.screen is .Edit && (s.desk.folds[6] || s.desk.folds[7] || s.desk.folds[8] || s.desk.folds[9])) {
             let is = Native.depth_want(x.image, 1)
+            let at: [f32; 2] = [0.0; 2]
+            let sun: Option<(f32, f32)> = if is == DEPTH_READY && Native.light(x.image, mut at) == 1 { .Some((at[0], at[1])) } else { .None }
+            if sun != s.desk.sun {
+                s.desk.sun = sun
+                r.invalidate(ui.app.MAIN)
+            }
             if wants {
                 depth = is
                 shot = .Some(Shot { depth: is == DEPTH_READY, ..x.clone() })
@@ -1356,7 +1362,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
-            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("pe") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editlamp" { 480 } else { 90 } {
+            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("pe") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editrays" || scene == "editlamp" { 480 } else { 90 } {
                 let done = false
                 // There may be no finished frame to take right now.
                 if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }

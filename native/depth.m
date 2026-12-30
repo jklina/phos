@@ -152,6 +152,54 @@ static float sample(const float *d, float x, float y) {
 
 static float gentler(float a, float b) { return a * b <= 0 ? 0 : fabsf(a) < fabsf(b) ? a : b; }
 
+void sl_light_find(const float *guide, const __fp16 *shape, uint32_t w, uint32_t h, float sun[6]) {
+    enum { N = 64 };  // blocks along the long edge
+    float k = (float)N / MAX(w, h);
+    int cols = MAX(1, (int)ceilf(w * k)), rows = MAX(1, (int)ceilf(h * k));
+    simd_float4 sum[N * N] = {0};  // linear light, and how many pixels
+    float near[N * N] = {0}, score[N * N], best = 1e-6f;
+    for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
+        size_t i = (size_t)y * w + x;
+        int c = MIN((int)(y * k), rows - 1) * N + MIN((int)(x * k), cols - 1);
+        sum[c] += (simd_float4){powf(MAX(guide[i * 4], 0), 2.2f), powf(MAX(guide[i * 4 + 1], 0), 2.2f), powf(MAX(guide[i * 4 + 2], 0), 2.2f), 1};
+        near[c] += shape[i * 4 + 2];
+    }
+    const simd_float3 eye = {.2126f, .7152f, .0722f};
+    for (int c = 0; c < N * N; c++) if (sum[c].w > 0) { near[c] /= sum[c].w; sum[c] /= sum[c].w; }
+    // Bright itself, and in bright surroundings: that tells the sun's side of a white sky.
+    int at = 0;
+    for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        float tight = 0, tw = 0, wide = 0, ww = 0, warm = 0;
+        for (int v = MAX(0, y - 12); v <= MIN(rows - 1, y + 12); v++) for (int u = MAX(0, x - 12); u <= MIN(cols - 1, x + 12); u++) {
+            float r = (u - x) * (u - x) + (v - y) * (v - y), l = simd_dot(sum[v * N + u].xyz, eye), a = expf(-r / 3), b = expf(-r / 60);
+            tight += l * a; tw += a; wide += l * b; ww += b;
+            warm += b * (sum[v * N + u].x - sum[v * N + u].z);
+        }
+        int c = y * N + x;
+        // Lights are mostly far off and high up; what they shine on isn't.
+        score[c] = (.7f * tight / tw + .3f * wide / ww) * (1 - .5f * MIN(near[c] * 2, 1.f)) * (1 - .35f * y / rows);
+        score[c] *= 1 + .6f * simd_clamp(warm / wide, 0.f, .8f);  // the sun's side of a sky is the warm one
+        if (score[c] > best) { best = score[c]; at = c; }
+    }
+    int ax = at % N, ay = at / N;
+    simd_float3 color = 0;
+    float mx = 0, my = 0, all = 1e-6f, most = 1e-6f, bright = 0;
+    for (int y = MAX(0, ay - 12); y <= MIN(rows - 1, ay + 12); y++) for (int x = MAX(0, ax - 12); x <= MIN(cols - 1, ax + 12); x++) {
+        int c = y * N + x;
+        float r = (x - ax) * (x - ax) + (y - ay) * (y - ay), a = MAX(score[c] / best - .93f, 0) * expf(-r / 40), l = simd_dot(sum[c].xyz, eye);
+        mx += a * (x + .5f); my += a * (y + .5f); all += a;
+        // The light itself is often burnt out to white; what is around it still has its color.
+        float b = l * l * (1.02f - simd_reduce_min(simd_min(sum[c].xyz, 1))) * expf(-r / 60);
+        color += b * sum[c].xyz; most += b;
+        if (r <= 2) bright = MAX(bright, l);
+    }
+    color /= most;
+    float top = MAX(simd_reduce_max(color), 1e-4f);
+    sun[0] = MIN(mx / all / k / w, 1); sun[1] = MIN(my / all / k / h, 1);
+    for (int c = 0; c < 3; c++) sun[2 + c] = color[c] / top;
+    sun[5] = powf(MIN(bright, 1), 1 / 2.2f);
+}
+
 BOOL sl_depth_fit(const float *small, const float *given, const float *guide, uint32_t w, uint32_t h,
                   __fp16 *map, __fp16 *shape, float air[3]) {
     size_t n = (size_t)w * h;

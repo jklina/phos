@@ -366,6 +366,8 @@ test "the histogram stands where the brightness is" {
 test "every setting is one step, one undo, and saved exactly" {
     let s = desk_of(3)
     for ix in 0..SETTINGS {
+        // Placing the rays, just before, has set this one.
+        if ix == RAYS_PLACED { edit(mut s, .ResetOne { ix }) }
         let _ = saves(mut s)
         let at = s.step_at()
         edit(mut s, .Slide { ix, to: setting_max(ix) / 2.0 })
