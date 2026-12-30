@@ -305,7 +305,7 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("Tab", "Move between controls")
         ("Space", "Press the control you’re on")
         ("⇧ and arrow keys", "Edit: resize crop, move zoomed")
-        ("⌘+ / ⌘−", "Edit: zoom in, zoom out")
+        ("⌘+ / ⌘−", "Edit: zoom in, zoom out, or pinch")
         ("Space / Return", "Curve: next point, new point")
         ("Esc", "Select only the active photo")
         ("⌘Q", "Quit")

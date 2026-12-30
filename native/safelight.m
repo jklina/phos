@@ -212,6 +212,16 @@ void sl_menu_bar(uint64_t on, uint64_t marks) {
         NSMenu *edit = menu_called(bar, @"Edit"), *view = menu_called(bar, @"View");
         if (!app || !edit || !view) return;
         g_menus = [SLMenuTarget new];
+        // Blood has no event for pinching.
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify handler:^NSEvent *(NSEvent *e) {
+            NSView *all = e.window.contentView;
+            if (!all) return e;
+            NSPoint p = [all convertPoint:e.locationInWindow fromView:nil];
+            CGFloat y = all.isFlipped ? p.y : all.bounds.size.height - p.y;
+            sl_push_event((sl_event){.kind = SL_EV_PINCH, .status = (uint32_t)(MIN(MAX(1 + e.magnification, 0.1), 10) * 1e6),
+                                     .count = (uint64_t)MAX(p.x, 0), .total = (uint64_t)MAX(y, 0)});
+            return e;
+        }];
         NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Safelight" action:@selector(about:) keyEquivalent:@""];
         about.target = g_menus;
         [app insertItem:about atIndex:0];

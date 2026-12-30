@@ -228,19 +228,33 @@ test "zoom draws only the part in view, whatever the crop and rotation" {
     assert s.shot(2.0, true) is .None
 }
 
-test "zoom slides from the whole photo to its limit, and its middle stays put" {
-    let s = desk_of(5)
+/// Edit with a photo large enough to zoom in far.
+priv fn large() -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..5], [])
+    tell(mut s, .Go { to: .Edit })
+    s.set_steps([])
+    s
+}
+
+test "zoom slides from the whole photo to 300 percent, and its middle stays put" {
+    let s = large()
     let _ = s.set_image(5, 9, false)
     let fit = s.stage().w
     for to in [1.05f32, 1.5, 2.75, 4.0] {
         edit(mut s, .Zoom { to })
         let st = s.stage()
         assert std.f32.abs(st.w - fit * to) < 0.1
+        assert s.shown_percent() == .Some(std.f32.round(s.fit_percent() * to).to_u64())
         assert std.f32.abs((st.see.x + st.see.w / 2.0) / st.w - 0.5) < 0.001
         let .Some(shot) = s.shot(2.0, false) else { assert false; return }
         assert shot.part.x + shot.part.w <= shot.w && shot.part.y + shot.part.h <= shot.h
     }
-    assert s.menu_msg(11) is .None && s.menu_msg(39) is .Some(_)
+    edit(mut s, .Zoom { to: 99.0 })
+    assert s.shown_percent() == .Some(300) && s.menu_msg(11) is .None && s.menu_msg(39) is .Some(_)
+    // The slider's ends are the ends.
+    let spec = ui.kit.SliderSpec { min: s.fit_percent(), max: ZOOM_MOST, step: 1.0, width: 160.0 }
+    assert ui.kit.slider_from_ratio(1.0, spec) == ZOOM_MOST && ui.kit.slider_from_ratio(0.0, spec) == s.fit_percent()
     // At a corner, zooming out leaves no empty edge.
     edit(mut s, .Pan { dx: 9000.0, dy: 9000.0 })
     edit(mut s, .Zoom { to: 1.5 })
@@ -250,6 +264,48 @@ test "zoom slides from the whole photo to its limit, and its middle stays put" {
     assert s.desk.zoom == 1.0 && !s.zoomed() && s.stage().w == fit && s.menu_msg(39) is .None
 }
 
+test "a photo smaller than its place at 300 percent can't be zoomed" {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: 1, w: 60, h: 40 }], [])
+    tell(mut s, .Go { to: .Edit })
+    edit(mut s, .Zoom { to: 3.0 })
+    assert !s.zoomed() && s.zoom_max() == 1.0 && s.menu_msg(11) is .None
+}
+
+test "pinching zooms where the pointer is, and only on the photo" {
+    let s = large()
+    let pinch = NativeEvent { kind: EV_PINCH, status: 1_500_000, count: 700, total: 300 }
+    let under = s.under(700.0, 300.0)
+    for _ in 0..3 {
+        s.apply(pinch)
+        let now = s.under(700.0, 300.0)
+        assert std.f32.abs(now.0 - under.0) < 0.002 && std.f32.abs(now.1 - under.1) < 0.002
+    }
+    assert std.f32.abs(s.desk.zoom - 3.375) < 0.001
+    for _ in 0..9 { s.apply(pinch) }
+    assert s.shown_percent() == .Some(300)
+    for _ in 0..30 { s.apply(NativeEvent { kind: EV_PINCH, status: 700_000, count: 700, total: 300 }) }
+    assert s.desk.zoom == 1.0
+    // On the panel, on the bar below, over a dialog, while cropping, and in the Library.
+    s.apply(NativeEvent { kind: EV_PINCH, status: 1_500_000, count: 1200, total: 300 })
+    s.apply(NativeEvent { kind: EV_PINCH, status: 1_500_000, count: 700, total: 740 })
+    tell(mut s, .Ask { dialog: .Keys })
+    s.apply(pinch)
+    s.dialog = .None
+    edit(mut s, .Crop)
+    s.apply(pinch)
+    tell(mut s, .Go { to: .Library })
+    s.apply(pinch)
+    assert s.desk.zoom == 1.0
+}
+
+/// Which part of the picture is under a place in the window, 0-1.
+priv fn State.under(s: State, x: f32, y: f32) -> (f32, f32) {
+    let room = s.stage_size()
+    let st = s.stage()
+    ((x - (room.w - st.see.w) / 2.0 + st.see.x) / st.w, (y - TOP_H - (room.h - st.see.h) / 2.0 + st.see.y) / st.h)
+}
+
 priv fn shows(s: State, percent: f64) -> bool { std.f64.abs((s.shown_percent() ?? 0).to_f64() - percent) <= 0.51 }
 
 test "the percentage counts screen pixels per photo pixel, whatever the crop, turn and screen" {
@@ -257,10 +313,10 @@ test "the percentage counts screen pixels per photo pixel, whatever the crop, tu
     // 1200 by 800, on a Retina screen.
     let fit = s.stage().w.to_f64()
     assert shows(s, fit * 2.0 / 1200.0 * 100.0)
-    edit(mut s, .Zoom { to: 3.0 })
-    assert shows(s, fit * 3.0 * 2.0 / 1200.0 * 100.0)
+    edit(mut s, .Zoom { to: 1.5 })
+    assert shows(s, fit * 1.5 * 2.0 / 1200.0 * 100.0)
     s.scale = 1.0
-    assert shows(s, fit * 3.0 / 1200.0 * 100.0)
+    assert shows(s, fit * 1.5 / 1200.0 * 100.0)
     // Turned, the width on screen is the photo's height; cropped, only half of it.
     s.desk.edit.rot = 1
     assert shows(s, s.stage().w.to_f64() / 800.0 * 100.0)

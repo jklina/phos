@@ -29,6 +29,7 @@ pub const EV_SEEN: u32 = 20
 pub const EV_TEXT: u32 = 21
 pub const EV_REPAIR: u32 = 22
 pub const EV_REPAIRING: u32 = 23
+pub const EV_PINCH: u32 = 24
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1

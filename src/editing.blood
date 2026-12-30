@@ -7,10 +7,10 @@ pub const TOOLS_H: f32 = 48.0
 pub const FILM_H: f32 = 80.0
 pub const FILM_THUMB: f32 = 64.0
 pub const STAGE_PAD: f32 = 20.0
-/// The largest size a photo is opened at: enough for 2× on a Retina screen. Closer than that is softer.
+/// The largest size a photo is opened at. Larger photos look soft when zoomed in far.
 pub const OPEN_EDGE: u32 = 4096
-/// How far the photo can be zoomed in, times the size that fits.
-pub const ZOOM_MAX: f32 = 4.0
+/// How far the photo can be zoomed in, in percent of its actual size.
+pub const ZOOM_MOST: f32 = 300.0
 /// What Zoom In and Zoom Out change it by.
 pub const ZOOM_STEP: f32 = 1.25
 pub const CURVE_POINTS: u64 = 8
@@ -57,7 +57,7 @@ pub struct Desk {
 
     pub original: bool = false
     pub compare: bool = false
-    /// Times the size that fits, 1 to `ZOOM_MAX`.
+    /// Times the size that fits. `zoom_now` holds it to what the open photo and window allow.
     pub zoom: f32 = 1.0
     pub wipe: f64 = 0.5
     /// The middle of the zoomed view, 0-1 across the picture.
@@ -412,7 +412,7 @@ pub fn State.panel_w(s: State) -> f32 {
     if s.screen is .Presets { if s.narrow() { 264.0 } else { 348.0 } } else if s.narrow() { 280.0 } else { PANEL_W }
 }
 
-pub fn State.zoomed(s: State) -> bool { s.desk.zoom > 1.0 && s.screen is .Edit && !s.cropping() }
+pub fn State.zoomed(s: State) -> bool { s.zoom_now() > 1.0 && s.screen is .Edit && !s.cropping() }
 
 /// The open photo's place: the whole picture is `w` by `h` points, and the part in view is `see`.
 @derive(Copy)
@@ -422,13 +422,45 @@ pub fn State.stage_size(s: State) -> ui.Size {
     ui.Size { w: std.num.max(80.0, s.win.w - s.panel_w()), h: std.num.max(80.0, s.win.h - TOP_H - TOOLS_H - FILM_H) }
 }
 
+/// The width of a picture that fits `room`.
+priv fn fit_w(room: ui.Size, ratio: f32) -> f32 { std.num.min(room.w - 2.0 * STAGE_PAD, (room.h - 2.0 * STAGE_PAD) * ratio) }
+
+/// How large the whole photo is shown when it fits, in percent of its actual size: at 100 each of its
+/// pixels is one pixel of the screen.
+pub fn State.fit_percent(s: State) -> f32 {
+    let .Some(a) = s.asset(s.desk.key) else { return 100.0 }
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    let across = std.f64.hypot(g.m[0] * a.w.to_f64(), g.m[1] * a.h.to_f64())
+    let ratio = std.f64.clamp(g.w / std.f64.max(g.h, 0.001), 0.02, 50.0).to_f32()
+    fit_w(s.stage_size(), ratio) * s.scale / std.f64.max(across, 0.001).to_f32() * 100.0
+}
+
+/// The largest zoom, times the size that fits. 1 for a photo so small that fitting is already closer.
+pub fn State.zoom_max(s: State) -> f32 { std.num.max(ZOOM_MOST / s.fit_percent(), 1.0) }
+
+pub fn State.zoom_now(s: State) -> f32 { std.num.clamp(s.desk.zoom, 1.0, s.zoom_max()) }
+
+/// Two fingers on the trackpad: zooms by `by`, keeping what is under the pointer there. In points of the window.
+pub fn State.pinch(mut s: State, by: f32, x: f32, y: f32) {
+    let room = s.stage_size()
+    let inside = x >= 0.0 && x < room.w && y >= TOP_H && y < TOP_H + room.h
+    if !(s.screen is .Edit) || s.desk.key == 0 || s.cropping() || !(s.dialog is .None) || !(s.menu is .None) || !(s.desk.grab is .None) || !inside { return }
+    let was = s.stage()
+    // The part in view is in the middle of its room.
+    let u = (x - (room.w - was.see.w) / 2.0 + was.see.x) / was.w
+    let v = (y - TOP_H - (room.h - was.see.h) / 2.0 + was.see.y) / was.h
+    s.desk.zoom = std.num.clamp(s.zoom_now() * by, 1.0, s.zoom_max())
+    let now = s.stage()
+    s.pan_to((u + (room.w / 2.0 - x) / now.w).to_f64(), (v + (room.h / 2.0 - (y - TOP_H)) / now.h).to_f64())
+}
+
 pub fn State.stage(s: State) -> Stage {
     let room = s.stage_size()
     let .Some(a) = s.asset(s.desk.key) else { return Stage { w: 1.0, h: 1.0, see: ui.Rect.new(0.0, 0.0, 1.0, 1.0) } }
     let g = s.desk.edit.geometry(a.w, a.h, s.cropping())
     let ratio = std.f64.clamp(g.w / std.f64.max(g.h, 0.001), 0.02, 50.0).to_f32()
-    let big: f32 = if s.zoomed() { s.desk.zoom } else { 1.0 }
-    let w = std.num.min(room.w - 2.0 * STAGE_PAD, (room.h - 2.0 * STAGE_PAD) * ratio) * big
+    let big: f32 = if s.zoomed() { s.zoom_now() } else { 1.0 }
+    let w = fit_w(room, ratio) * big
     let h = w / ratio
     let see_w = std.num.min(w, room.w)
     let see_h = std.num.min(h, room.h)
@@ -618,13 +650,11 @@ pub fn State.brush_point(s: State) -> f64 {
     std.f64.max(std.f64.hypot(g.m[0] * a.w.to_f64(), g.m[1] * a.h.to_f64()) / std.f64.max(s.stage().w.to_f64(), 1.0) / long, 0.0000001)
 }
 
-/// How large the photo is shown, in percent of its actual size: at 100 each of its pixels is one pixel
-/// of the screen. None where that isn't shown.
+/// How large the photo is shown, in percent of its actual size. None where that isn't shown.
 pub fn State.shown_percent(s: State) -> Option<u64> {
     if !(s.screen is .Edit) || s.cropping() || (s.desk.failed && s.desk.image == 0) { return .None }
-    let .Some(a) = s.asset(s.desk.key) else { return .None }
-    let per_point = s.brush_point() * std.num.max(std.num.max(a.w, a.h), 1).to_f64()
-    .Some(std.num.max(std.f64.round(s.scale.to_f64() / per_point * 100.0).to_u64(), 1))
+    if s.asset(s.desk.key) is .None { return .None }
+    .Some(std.num.max(std.f32.round(s.fit_percent() * s.zoom_now()).to_u64(), 1))
 }
 
 /// Goes on with the line to `(x, y)`, in points on the visible part of the photo.
@@ -1084,7 +1114,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.desk.original = false
         }
         .Zoom { to } => {
-            s.desk.zoom = std.num.clamp(to, 1.0, ZOOM_MAX)
+            s.desk.zoom = std.num.clamp(to, 1.0, s.zoom_max())
             s.pan_to(s.desk.pan_x, s.desk.pan_y)
         }
         .Wipe { to } => s.desk.wipe = std.f64.clamp(to, 0.0, 1.0)

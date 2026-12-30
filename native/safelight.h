@@ -29,6 +29,7 @@ enum {
     SL_EV_TEXT = 21,     // status: the number given to sl_text_want; sl_text_take has it
     SL_EV_REPAIR = 22,   // status: the number given to sl_repair; count: the patch's length, 0 when it failed
     SL_EV_REPAIRING = 23, // status: the same number; count: steps done, of total
+    SL_EV_PINCH = 24,    // two fingers on the trackpad. status: how much larger, in millionths; count and total: where, in points from the top left
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };

@@ -959,6 +959,8 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         s.intake.over = ev.status == 1 && s.can_import()
     } else if ev.kind >= EV_EXPORT_READY && ev.kind <= EV_EXPORT_FAILED {
         s.export_event(ev)
+    } else if ev.kind == EV_PINCH {
+        s.pinch(ev.status.to_f32() / 1000000.0, ev.count.to_f32(), ev.total.to_f32())
     } else if ev.kind == EV_DELETED {
         s.deleted(ev.status, ev.count)
     } else if ev.kind == EV_INFO {
