@@ -1,0 +1,191 @@
+namespace safelight
+
+/// The Repair tool open on a photo of 1200 by 800 whose picture is there.
+priv fn mender() -> State {
+    let s = desk_of(5)
+    s.desk.image = 77
+    s.desk.rough = false
+    s.todo.clear()
+    edit(mut s, .Mend)
+    s
+}
+
+/// Brushes from one place to another, in parts of the stage.
+priv fn brush(mut s: State, from: (f32, f32), to: (f32, f32), end: ui.DragKind) {
+    let st = s.stage()
+    let (x, y) = (from.0 * st.see.w, from.1 * st.see.h)
+    let (tx, ty) = (to.0 * st.see.w, to.1 * st.see.h)
+    edit(mut s, .Drag { kind: .Start, x, y, from_x: x, from_y: y, w: st.see.w, h: st.see.h })
+    edit(mut s, .Drag { kind: .Move, x: tx, y: ty, from_x: x, from_y: y, w: st.see.w, h: st.see.h })
+    edit(mut s, .Drag { kind: end, x: tx, y: ty, from_x: x, from_y: y, w: st.see.w, h: st.see.h })
+}
+
+/// What was handed to the model since the last time.
+priv fn asked(mut s: State) -> Vec<(u32, Vec<f32>)> {
+    let out: Vec<(u32, Vec<f32>)> = []
+    for t in std.mem.take(mut s.todo) { if t is .Repair { spots, ask, .. } { out.push((ask, spots.clone())) } }
+    out
+}
+
+test "brushing asks for a repair, which is one step, undone and removed like any other" {
+    let s = mender()
+    assert s.desk.mending && !s.comparing()
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    let got = asked(mut s)
+    assert got.len() == 1 && s.desk.fixing == got[0].0 && !s.desk.line.is_empty() && s.desk.steps.len() == 1
+    let spots = got[0].1.clone()
+    assert std.f32.abs(spots[0] - 0.25) < 0.01 && std.f32.abs(spots[1] - 0.5) < 0.01 && spots[3] == 0.0
+    assert std.f32.abs(spots[spots.len() - 4] - 0.5) < 0.01 && spots[spots.len() - 1] == 1.0
+    // One at a time.
+    brush(mut s, (0.1, 0.1), (0.2, 0.1), .End)
+    assert asked(mut s).is_empty()
+    s.repaired(got[0].0, [0.2, 0.45, 0.35, 0.1], [1, 2, 3])
+    assert s.desk.fixing == 0 && s.desk.line.is_empty() && s.last_patch == 1 && s.desk.steps[1].label == "Repair"
+    assert s.desk.edit.repairs.len() == 1 && s.desk.edit.repairs[0].x == 0.2 && s.is_edited(s.desk.key)
+    edit(mut s, .Undo)
+    assert s.desk.edit.is_plain()
+    edit(mut s, .Redo)
+    edit(mut s, .DropRepair { ix: 0 })
+    assert s.desk.edit.is_plain() && s.desk.steps[2].label == "Remove repair"
+    edit(mut s, .DropRepair { ix: 0 })
+    assert s.desk.steps.len() == 3
+}
+
+test "answers that are late or empty change nothing" {
+    let s = mender()
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    let ask = s.desk.fixing
+    s.repaired(ask, [0.0, 0.0, 0.0, 0.0], [])
+    assert s.desk.mend_failed && s.desk.fixing == 0 && s.desk.edit.is_plain()
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    let late = s.desk.fixing
+    assert late != ask && !s.desk.mend_failed
+    s.repaired(ask, [0.1, 0.1, 0.1, 0.1], [1])
+    assert s.desk.edit.is_plain() && s.desk.fixing == late
+    // Another photo was opened meanwhile.
+    s.only(4)
+    s.follow()
+    s.repaired(late, [0.1, 0.1, 0.1, 0.1], [1])
+    assert !s.desk.mending && s.desk.edit.is_plain()
+}
+
+test "a cancelled line, one beside the photo, and a rough picture ask for nothing" {
+    let s = mender()
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .Cancel)
+    brush(mut s, (-0.4, 0.5), (-0.3, 0.5), .End)
+    s.desk.rough = true
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    assert asked(mut s).is_empty() && s.desk.line.is_empty()
+    s.desk.rough = false
+    edit(mut s, .Crop)
+    assert !s.desk.mending && s.cropping()
+}
+
+test "the brush lands on the same place of a cropped, turned and zoomed photo" {
+    let s = mender()
+    brush(mut s, (0.5, 0.5), (0.5, 0.5), .End)
+    let plain = asked(mut s)[0].1.clone()
+    s.repaired(s.desk.fixing, [0.45, 0.45, 0.1, 0.1], [1])
+    s.desk.edit.crop = Crop { x: 0.5, y: 0.5, w: 0.5, h: 0.5 }
+    s.desk.edit.rot = 2
+    brush(mut s, (0.5, 0.5), (0.5, 0.5), .End)
+    let spots = asked(mut s)[0].1.clone()
+    assert std.f32.abs(spots[0] - 0.25) < 0.01 && std.f32.abs(spots[1] - 0.25) < 0.01
+    // Half the photo on the same screen: the brush covers half as much.
+    assert std.f32.abs(spots[2] * 2.0 - plain[2]) < plain[2] * 0.05
+}
+
+test "a ring counts as all inside it, rubbing back and forth doesn't" {
+    let ring: Vec<f32> = []
+    let rub: Vec<f32> = []
+    for i in 0u32..=40u32 {
+        let t = i.to_f32() / 40.0
+        for x in [0.5 + 0.2 * std.f32.cos(t * 6.2832), 0.5 + 0.2 * std.f32.sin(t * 6.2832), 0.01, if i == 0 { 0.0 } else { 1.0 }] { ring.push(x) }
+        for x in [0.3 + 0.4 * t, 0.5, 0.01, if i == 0 { 0.0 } else { 1.0 }] { rub.push(x) }
+    }
+    assert goes_around(ring, 1000.0, 1000.0) && !goes_around(rub, 1000.0, 1000.0)
+    assert !goes_around(ring[0..80], 1000.0, 1000.0) && !goes_around(ring[0..4], 1000.0, 1000.0)
+}
+
+test "the tint over a brushed line has no overlaps and the right size" {
+    let rows = covered([(50.0, 50.0), (60.0, 52.0), (150.0, 50.0), (60.0, 48.0), (50.0, 90.0), (50.0, 90.0)], 10.0, 80.0)
+    assert rows.len() == 80 && rows[20].is_empty()
+    for spans in rows { for i in 0..spans.len() { for k in 0..i { assert spans[i].1 < spans[k].0 || spans[i].0 > spans[k].1 } } }
+    // A capsule 100 long: a band and a circle.
+    let sum: f32 = 0.0
+    for spans in covered([(30.0, 40.0), (90.0, 120.0)], 10.0, 300.0) { for (a, b) in spans { sum += b - a } }
+    assert std.f32.abs(sum - 2314.2) < 12.0
+    assert covered([(30.0, -5.0)], 10.0, 0.0).is_empty()
+}
+
+/// A gray gradient with a red square in the middle, `n` pixels a side.
+priv fn spotted(n: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity(n * n * 4)
+    for y in 0..n {
+        for x in 0..n {
+            let g = (90 + 60 * x / n).to_u8()
+            if x * 20 > n * 9 && x * 20 < n * 11 && y * 20 > n * 9 && y * 20 < n * 11 { for c in [220u8, 20u8, 20u8, 255u8] { px.push(c) } }
+                else { for c in [g, g, g, 255u8] { px.push(c) } }
+        }
+    }
+    px
+}
+
+test "a real repair takes the thing away, only there, and at any size" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let n: u64 = 900
+        let image = Native.image_put(spotted(n), n.to_u32(), n.to_u32())
+        let plain = draw_at(image, Edit.new(), n.to_u32(), n.to_u32())
+        Native.repair(image, [0.5, 0.5, 0.09, 0.0], 0, 5)
+        let ev = wait_event(EV_REPAIR)
+        assert ev.status == 5 && ev.count > 0
+        let at = Vec.filled<f32>(4, 0.0)
+        let data = Vec.filled<u8>(ev.count, 0)
+        assert Native.repair_take(5, mut at, mut data) == ev.count
+        assert Native.repair_take(5, mut at, mut data) == 0
+        assert at[0] < 0.42 && at[0] > 0.38 && at[2] > 0.17 && at[2] < 0.22
+        let patch = Native.patch_put(data)
+        assert patch != 0 && Native.patch_put(data[0..data.len() - 9]) == 0 && Native.patch_put([]) == 0
+        assert Native.image_mend(image, [patch], 1) == 1
+        let e = Edit { repairs: [Repair { id: 1, x: 0.4, y: 0.4, w: 0.2, h: 0.2 }], ..Edit.new() }
+        let whole = draw_at(image, e, n.to_u32(), n.to_u32())
+        // Before stays as it was; after has no red in the middle; the corners are the same bytes.
+        assert draw_at(image, Edit.new(), n.to_u32(), n.to_u32()) == plain
+        let middle = (n / 2 * n + n / 2) * 4
+        assert plain[middle].to_i64() - plain[middle + 1].to_i64() > 150
+        for y in n * 2 / 5..n * 3 / 5 { for x in n * 2 / 5..n * 3 / 5 {
+            let i = (y * n + x) * 4
+            assert whole[i].to_i64() - whole[i + 1].to_i64() < 40
+        } }
+        assert whole[0..n * n * 4 * 38 / 100] == plain[0..n * n * 4 * 38 / 100]
+        // In place, as exports do, on a smaller copy of the photo.
+        let small = Native.image_put(spotted(300), 300, 300)
+        assert Native.image_mend(small, [patch], 0) == 1
+        let px = draw_at(small, e, 300, 300)
+        let mid: u64 = (150 * 300 + 150) * 4
+        assert px[mid].to_i64() - px[mid + 1].to_i64() < 40
+        assert std.f64.abs(px[mid].to_f64() - whole[middle].to_f64()) < 12.0
+        // And in a saved file.
+        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(998)
+        // Saving lets go of the photo.
+        for (name, photo) in [("with", small), ("bare", Native.image_put(spotted(300), 300, 300))] {
+            Native.export_save(run, photo, e.recipe(e.geometry(300, 300, false), 0), curve_table(e.curve, CURVE_STEPS), 300, 300, std.bytes.of_str(dir), std.bytes.of_str(name), 1, 1.0)
+            assert wait_event(EV_EXPORT_SAVED).total == 0
+        }
+        assert std.sys.Fs.read("$dir/with.png")? != std.sys.Fs.read("$dir/bare.png")?
+        Native.export_stop(1)
+        // None again.
+        assert Native.image_mend(image, [], 1) == 1 && draw_at(image, e, n.to_u32(), n.to_u32()) == plain
+        // Nothing to go on.
+        Native.repair(image, [], 0, 6)
+        let bad = wait_event(EV_REPAIR)
+        assert bad.status == 6 && bad.count == 0
+        Native.repair_rest()
+        Native.image_drop(image)
+        Native.image_drop(patch)
+    }
+}

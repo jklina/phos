@@ -27,6 +27,7 @@ enum {
     SL_EV_DELETED = 19,  // status: 0 done, 1 the user said no, 2 Photos doesn't allow it for some, 3 failed; count: photos
     SL_EV_SEEN = 20,     // sl_seen_next has something
     SL_EV_TEXT = 21,     // status: the number given to sl_text_want; sl_text_take has it
+    SL_EV_REPAIR = 22,   // status: the number given to sl_repair; count: the patch's length, 0 when it failed
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -109,6 +110,7 @@ typedef struct {
     float v[58];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
+    uint32_t mended;     // 1: with the patches of sl_image_mend
 } sl_recipe;
 typedef struct { uint32_t x, y, w, h; } sl_part;
 
@@ -123,6 +125,10 @@ void     sl_look_drop(uint32_t look);
 // the photo on screen; 0: for thumbnails. Exports make their own.
 enum { SL_DEPTH_NONE = 0, SL_DEPTH_COMING = 1, SL_DEPTH_READY = 2, SL_DEPTH_FIRST = 3 };  // NONE: can't be made
 uint32_t sl_depth_want(uint32_t image, uint32_t soon);      // FIRST: coming, but macOS has to get the model ready
+// Lays patches over a photo, in this order; the same ones again cost nothing. keep 1: it can still be
+// drawn without them, and get others later, which takes twice the memory.
+uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint32_t keep);
+uint32_t sl_patch_put(const uint8_t *data, uint64_t len);    // from sl_repair_take; 0 when it is damaged
 // Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);
@@ -131,6 +137,15 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                            uint32_t w, uint32_t h, const sl_part *part);
 double   sl_render_ms(void);   // time the last render took on the graphics chip
+
+// ---- removing things (repair.m) ----
+// spots: x and y in the photo (0-1), the brush's radius (1 is the long edge), and 1 when the line goes on
+// from the spot before, 0 when a new one starts. fill 1: also what a line goes around. The photo is
+// taken as last mended. ask: any number, which comes back with SL_EV_REPAIR.
+void     sl_repair(uint32_t image, const float *spots, uint64_t len, uint32_t fill, uint32_t ask);
+uint64_t sl_repair_take(uint32_t ask, float *at, uint64_t at_len, uint8_t *out, uint64_t cap);  // at: x, y, w, h, 0-1
+void     sl_repair_warm(void);  // gets the model ready, which takes seconds
+void     sl_repair_rest(void);  // lets go of it, hundreds of megabytes
 
 // ---- export ----
 // One photo at a time: open it, then save it when it is ready. Files are only ever added.

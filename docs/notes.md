@@ -22,15 +22,21 @@ In Safelight:
 - Two screenshots that differ in a few small letters, such as two receipts of the same layout, can count as copies under Duplicates.
 - Photos shows apps only the chosen frame of a camera burst, so its other frames don't appear.
 - Core ML sometimes throws "Failed to add operation to E5 stream" when the Mac is busy just after a build. Both models then try once more without the graphics chip. The cause wasn't found.
+- Repair guesses what was behind. It is good on ground, water, sky and walls, and can leave a smudge where a thing stood before a skyline or a busy scene. Undo, then brush again a little wider. What it fills in is at most 800 pixels across for the area it looks at, so large repairs are softer than the photo around them.
+- Repairs were tried on stock photos up to 2,100 pixels and a drawn 6,016-pixel picture, not on a real full-size photo. The first one after opening the tool takes about a second longer.
+- Changing a photo in Apple Photos after repairing it in Safelight leaves the patches where they were.
 - Never tried: deleting archived photos for real, photos that are only in iCloud, and a Mac that is really hot.
+
+The model that removes things, LaMa, is under the Apache License 2.0 (`native/Repair-LICENSE.txt`), which allows any use.
 
 The search model's license (`native/Search-LICENSE.txt`) allows using and passing on this version. Apple's newer ones are for research only.
 
 ## Decisions
 
+- Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
 - For the user's own Mac. No App Store, accounts, sync or cloud.
 - Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted.
-- Out of scope for now: video, masks and local adjustments, healing, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
+- Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
 
 ## Defaults the user can still change
 

@@ -122,6 +122,11 @@ pub enum Todo {
     /// Loads the photo for editing, and its history.
     OpenPhoto { key: u32 }
     ClosePhoto
+    /// Gets the model for repairs ready.
+    WarmRepair
+    /// Has the model fill in what was brushed over; see `sl_repair`.
+    Repair { image: u32, spots: Vec<f32>, fill: bool, ask: u32 }
+    SavePatch { id: u32, key: u32, data: Vec<u8> }
     DropImage { image: u32 }
     SaveEdits { rows: Vec<EditRow> }
     /// Folds the typed name into `State.named`, for `State.create_preset`.
@@ -331,6 +336,7 @@ pub struct State {
     pub out: Outbox = Outbox.new()
     /// The highest number any look has had.
     pub last_look: u32 = 0
+    pub last_patch: u32 = 0
 
     pub target: f32 = 210.0
     pub side_toggled: bool = false

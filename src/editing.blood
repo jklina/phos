@@ -28,6 +28,7 @@ pub enum Grab {
     /// The lamp, and how far from its middle it was grabbed.
     Lamp { dx: f32, dy: f32 }
     Point { ix: u64, moved: bool }
+    Brush
 }
 
 pub struct Desk {
@@ -73,6 +74,18 @@ pub struct Desk {
     /// The curve point the arrow keys move.
     pub point: Option<u64> = .None
 
+    /// The Repair tool is open, its brush across in points, and where the pointer is on the photo.
+    pub mending: bool = false
+    pub brush: f32 = 44.0
+    pub hover: Option<(f32, f32)> = .None
+    /// The line being brushed: x and y in the photo, the radius over its long edge, and 0 for the first
+    /// spot; 1 after that.
+    pub line: Vec<f32> = []
+    /// The number of the repair being worked on, 0 for none, and of the last one asked for.
+    pub fixing: u32 = 0
+    pub asks: u32 = 0
+    pub mend_failed: bool = false
+
     pub film_x: f64 = 0.0
     /// Where each shown photo starts in the filmstrip, and after the last, where it ends.
     pub film: Vec<f64> = []
@@ -98,6 +111,11 @@ pub enum EditMsg {
     Angle { to: f64 }
     Turn
     Flip
+    /// Opens and closes the Repair tool.
+    Mend
+    Brush { to: f32 }
+    Hover { at: Option<(f32, f32)> }
+    DropRepair { ix: u64 }
     Nudge { dx: f64, dy: f64 }
     /// Moves the crop's bottom right corner, by keyboard.
     Stretch { dx: f64, dy: f64 }
@@ -147,8 +165,8 @@ pub fn State.cropping(s: State) -> bool { s.desk.crop_from is .Some(_) }
 /// Where the open photo is in its history.
 pub fn State.step_at(s: State) -> u64 { if s.edits.get_view(s.desk.key) is .Some(e) { e.at } else { 0 } }
 
-pub fn State.can_undo(s: State) -> bool { !s.cropping() && s.has_step(s.step_at(), false) }
-pub fn State.can_redo(s: State) -> bool { !s.cropping() && s.has_step(s.step_at(), true) }
+pub fn State.can_undo(s: State) -> bool { !s.cropping() && s.desk.fixing == 0 && s.has_step(s.step_at(), false) }
+pub fn State.can_redo(s: State) -> bool { !s.cropping() && s.desk.fixing == 0 && s.has_step(s.step_at(), true) }
 
 priv fn State.has_step(s: State, at: u64, later: bool) -> bool {
     for st in s.desk.steps { if (later && st.at == at + 1) || (!later && st.at + 1 == at) { return true } }
@@ -207,7 +225,7 @@ priv fn State.edits_changed(mut s: State, keys: [u32]) {
 
 /// Goes to step `at` of the open photo's history.
 priv fn State.jump(mut s: State, at: u64) {
-    if s.cropping() { return }
+    if s.cropping() || s.desk.fixing != 0 { return }
     let to: Option<Edit> = .None
     for st in s.desk.steps { if st.at == at { to = .Some(st.edit.clone()) } }
     let .Some(edit) = to else { return }
@@ -242,7 +260,10 @@ pub fn State.set_steps(mut s: State, move steps: Vec<Step>) {
 pub fn State.go(mut s: State, to: Screen) {
     s.menu = .None
     if !(to is .Library) && s.active == 0 { return }
-    if s.screen is .Edit && !(to is .Edit) { s.wrap_up() }
+    if s.screen is .Edit && !(to is .Edit) {
+        s.wrap_up()
+        s.end_mend()
+    }
     if to is .Presets && !(s.screen is .Presets) {
         s.shelf.original = false
         s.screen = to
@@ -266,6 +287,7 @@ pub fn State.follow(mut s: State) {
         return
     }
     s.wrap_up()
+    s.end_mend()
     if s.desk.image != 0 { s.todo.push(.DropImage { image: s.desk.image }) }
     s.desk.image = 0
     s.desk.rough = false
@@ -419,7 +441,7 @@ pub fn State.shot(s: State, scale: f32, before: bool) -> Option<Shot> {
     .Some(Shot { image: s.desk.image, edit, whole: s.cropping(), w, h, part })
 }
 
-pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit && !s.desk.original && !s.cropping() }
+pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit && !s.desk.original && !s.cropping() && !s.desk.mending }
 
 // ---- controls ----
 
@@ -445,6 +467,7 @@ priv fn State.slide(mut s: State, ix: u64, to: f64) {
 
 priv fn State.start_crop(mut s: State) {
     if s.cropping() || s.desk.key == 0 { return }
+    s.end_mend()
     s.desk.crop_from = .Some(s.desk.edit.clone())
     s.desk.shape = .Free
     s.desk.original = false
@@ -467,7 +490,8 @@ priv fn State.norm(s: State) -> f64 {
 
 priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32, w: f32, h: f32) {
     if kind is .Start {
-        s.desk.grab = if s.cropping() { grab_crop(s.desk.edit.crop, x, y, w, h) }
+        s.desk.grab = if s.desk.mending { if s.start_line(x, y) { .Brush } else { .None } }
+            else if s.cropping() { grab_crop(s.desk.edit.crop, x, y, w, h) }
             else if s.grab_lamp(x, y) is .Some(g) { g }
             else if s.comparing() { .Divider }
             else if s.zoomed() { .Pan { x: s.desk.pan_x, y: s.desk.pan_y } } else { .None }
@@ -478,6 +502,10 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
         .Move { crop } => s.desk.edit.crop = crop.moved(dx, dy)
         .Corner { crop, left, top } => s.desk.edit.crop = crop.pulled(left, top, dx, dy, s.norm())
         .Lamp { dx: off_x, dy: off_y } => s.lamp_to(x - off_x, y - off_y)
+        .Brush => {
+            s.desk.hover = .Some((x, y))
+            s.brush_to(x, y)
+        }
         .Divider => s.desk.wipe = std.f64.clamp((x / w).to_f64(), 0.0, 1.0)
         .Pan { x: px, y: py } => {
             let st = s.stage()
@@ -487,6 +515,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
     }
     if kind is .End | .Cancel {
         if s.desk.grab is .Lamp { .. } { s.commit("Move lamp") }
+        if s.desk.grab is .Brush { if kind is .End { s.end_line() } else { s.desk.line = [] } }
         s.desk.grab = .None
     }
 }
@@ -495,7 +524,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
 
 /// Where the lamp's handle is on the visible part of the photo, in points. Shown while its section is open.
 pub fn State.lamp_spot(s: State) -> Option<(f32, f32)> {
-    if !(s.screen is .Edit) || !s.desk.folds[8] || s.cropping() || s.desk.original || s.desk.image == 0 { return .None }
+    if !(s.screen is .Edit) || !s.desk.folds[8] || s.cropping() || s.desk.mending || s.desk.original || s.desk.image == 0 { return .None }
     let .Some(a) = s.asset(s.desk.key) else { return .None }
     let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.desk.edit.p[LAMP_X] / 100.0, s.desk.edit.p[LAMP_Y] / 100.0)
     let st = s.stage()
@@ -516,6 +545,180 @@ priv fn State.lamp_to(mut s: State, x: f32, y: f32) {
     let (u, v) = s.desk.edit.geometry(a.w, a.h, false).to_photo(((x + st.see.x) / st.w).to_f64(), ((y + st.see.y) / st.h).to_f64())
     s.desk.edit.set(LAMP_X, u * 100.0)
     s.desk.edit.set(LAMP_Y, v * 100.0)
+}
+
+// ---- repairs ----
+
+/// Most repairs a photo can have.
+pub const REPAIRS_MOST: u64 = 100
+pub const BRUSH_MIN: f32 = 8.0
+pub const BRUSH_MAX: f32 = 160.0
+
+/// Whether the photo can be brushed: it is there at its full size, or won't be, and nothing is being repaired.
+pub fn State.can_brush(s: State) -> bool {
+    s.desk.mending && s.desk.image != 0 && (!s.desk.rough || s.desk.failed) && s.desk.fixing == 0 && s.desk.edit.repairs.len() < REPAIRS_MOST
+}
+
+fn State.end_mend(mut s: State) {
+    s.desk.mending = false
+    s.desk.hover = .None
+    s.desk.line = []
+    s.desk.fixing = 0
+    s.desk.mend_failed = false
+    if s.desk.grab is .Brush { s.desk.grab = .None }
+}
+
+priv fn State.start_line(mut s: State, x: f32, y: f32) -> bool {
+    if !s.can_brush() { return false }
+    s.desk.line = []
+    s.desk.mend_failed = false
+    s.brush_to(x, y)
+    true
+}
+
+/// One point on the screen in long edges of the photo. The brush keeps its size on screen, so it covers
+/// less of the photo when zoomed or cropped.
+pub fn State.brush_point(s: State) -> f64 {
+    let .Some(a) = s.asset(s.desk.key) else { return 1.0 }
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    let long = std.num.max(std.num.max(a.w, a.h), 1).to_f64()
+    std.f64.max(std.f64.hypot(g.m[0] * a.w.to_f64(), g.m[1] * a.h.to_f64()) / std.f64.max(s.stage().w.to_f64(), 1.0) / long, 0.0000001)
+}
+
+/// Goes on with the line to `(x, y)`, in points on the visible part of the photo.
+priv fn State.brush_to(mut s: State, x: f32, y: f32) {
+    let .Some(a) = s.asset(s.desk.key) else { return }
+    let st = s.stage()
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    let (u, v) = g.to_photo(((x + st.see.x) / st.w).to_f64(), ((y + st.see.y) / st.h).to_f64())
+    let long = std.num.max(std.num.max(a.w, a.h), 1).to_f64()
+    let r = std.f64.clamp((s.desk.brush / 2.0).to_f64() * s.brush_point(), 0.0005, 0.5)
+    let n = s.desk.line.len()
+    if n > 0 {
+        let dx = (u - s.desk.line[n - 4].to_f64()) * a.w.to_f64() / long
+        let dy = (v - s.desk.line[n - 3].to_f64()) * a.h.to_f64() / long
+        if std.f64.hypot(dx, dy) < r / 4.0 || n >= 8000 { return }
+    }
+    for k in [std.f64.clamp(u, -1.0, 2.0), std.f64.clamp(v, -1.0, 2.0), r, if n > 0 { 1.0 } else { 0.0 }] { s.desk.line.push(k.to_f32()) }
+}
+
+/// How far spots `i` and `j` of a line are apart, over the long edge.
+priv fn spots_apart(line: [f32], i: u64, j: u64, w: f32, h: f32) -> f32 {
+    let long = std.f32.max(w, h)
+    std.f32.hypot((line[i * 4] - line[j * 4]) * w / long, (line[i * 4 + 1] - line[j * 4 + 1]) * h / long)
+}
+
+/// Whether the line went around something and came back to where it started: then all inside goes too.
+pub fn goes_around(line: [f32], w: f32, h: f32) -> bool {
+    let n = line.len() / 4
+    if n < 6 { return false }
+    let r = line[2]
+    let way: f32 = 0.0
+    let most: f32 = 0.0
+    for i in 1..n {
+        way += spots_apart(line, i, i - 1, w, h)
+        most = std.f32.max(most, spots_apart(line, i, 0, w, h))
+    }
+    // Rubbing back and forth covers everything it goes around anyway.
+    spots_apart(line, n - 1, 0, w, h) < std.f32.max(3.0 * r, way * 0.1) && most > 3.0 * r && way > 2.2 * most
+}
+
+/// What a line of round spots `r` wide each way covers, as spans (x from, x to) for every row of one
+/// point from the top to `h`, none touching another: strokes over each other would show where they overlap.
+pub fn covered(pts: [(f32, f32)], r: f32, h: f32) -> Vec<Vec<(f32, f32)>> {
+    let rows: Vec<Vec<(f32, f32)>> = [[] for _ in 0u64..std.f32.ceil(std.f32.max(h, 0.0)).to_u64()]
+    for i in 0..pts.len() {
+        let (bx, by) = pts[i]
+        let (ax, ay) = if i > 0 { pts[i - 1] } else { pts[i] }
+        let len = std.f32.hypot(bx - ax, by - ay)
+        let from = std.f32.clamp(std.f32.floor(std.f32.min(ay, by) - r), 0.0, h).to_u64()
+        let to = std.num.min(std.f32.clamp(std.f32.ceil(std.f32.max(ay, by) + r), 0.0, h).to_u64(), rows.len())
+        for row in from..to {
+            let y = row.to_f32() + 0.5
+            // Two circles and what is between them have no dents, so a row meets them in one span.
+            let lo: f32 = 1000000.0
+            let hi: f32 = -1000000.0
+            for (x, cy) in [(ax, ay), (bx, by)] {
+                let left = r * r - (y - cy) * (y - cy)
+                if left > 0.0 {
+                    lo = std.f32.min(lo, x - std.f32.sqrt(left))
+                    hi = std.f32.max(hi, x + std.f32.sqrt(left))
+                }
+            }
+            if std.f32.abs(by - ay) > 0.001 {
+                for side in [r / len, -r / len] {
+                    let t = (y - ay - (bx - ax) * side) / (by - ay)
+                    if t >= 0.0 && t <= 1.0 {
+                        let x = ax + (bx - ax) * t - (by - ay) * side
+                        lo = std.f32.min(lo, x)
+                        hi = std.f32.max(hi, x)
+                    }
+                }
+            }
+            if hi <= lo { continue }
+            let kept: Vec<(f32, f32)> = []
+            for (a, b) in rows[row] {
+                if b < lo || a > hi { kept.push((a, b)) } else {
+                    lo = std.f32.min(lo, a)
+                    hi = std.f32.max(hi, b)
+                }
+            }
+            kept.push((lo, hi))
+            rows[row] = kept
+        }
+    }
+    rows
+}
+
+/// Hands the finished line to the model. It stays on screen until the answer.
+priv fn State.end_line(mut s: State) {
+    let .Some(a) = s.asset(s.desk.key) else { return }
+    if !s.can_brush() || s.desk.line.is_empty() { return }
+    let spots = s.desk.line.clone()
+    // Outside the photo there is nothing to repair.
+    let inside = false
+    for i in 0..spots.len() / 4 {
+        let r = spots[i * 4 + 2]
+        if spots[i * 4] > -r && spots[i * 4] < 1.0 + r && spots[i * 4 + 1] > -r && spots[i * 4 + 1] < 1.0 + r { inside = true }
+    }
+    if !inside {
+        s.desk.line = []
+        return
+    }
+    s.desk.asks += 1
+    s.desk.fixing = s.desk.asks
+    s.desk.original = false
+    let fill = goes_around(spots, a.w.to_f32(), a.h.to_f32())
+    s.todo.push(.Repair { image: s.desk.image, spots: move spots, fill, ask: s.desk.fixing })
+}
+
+/// The model's answer to `ask`: a patch and where it goes, or no data when it couldn't be done.
+pub fn State.repaired(mut s: State, ask: u32, at: [f32], move data: Vec<u8>) {
+    if ask == 0 || ask != s.desk.fixing { return }
+    s.desk.fixing = 0
+    s.desk.line = []
+    if data.is_empty() || at.len() < 4 {
+        s.desk.mend_failed = true
+        return
+    }
+    s.last_patch += 1
+    s.todo.push(.SavePatch { id: s.last_patch, key: s.desk.key, data: move data })
+    let to: Vec<f64> = [std.f64.round(x.to_f64() * 100000.0) / 100000.0 for x in at]
+    s.desk.edit.repairs.push(Repair { id: s.last_patch, x: to[0], y: to[1], w: to[2], h: to[3] })
+    s.commit("Repair")
+}
+
+/// The middle of each repair on the visible part of the photo, in points.
+pub fn State.repair_spots(s: State) -> Vec<(f32, f32)> {
+    let .Some(a) = s.asset(s.desk.key) else { return [] }
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    let st = s.stage()
+    let out: Vec<(f32, f32)> = []
+    for r in s.desk.edit.repairs {
+        let (x, y) = g.from_photo(r.x + r.w / 2.0, r.y + r.h / 2.0)
+        out.push((x.to_f32() * st.w - st.see.x, y.to_f32() * st.h - st.see.y))
+    }
+    out
 }
 
 /// Corners can be grabbed within 28 by 28 points, starting 7 outside; anywhere else inside moves the crop.
@@ -767,6 +970,28 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.desk.edit.crop = s.desk.edit.crop.shaped(s.norm())
         }
         .Flip => if s.cropping() { s.desk.edit.mirror() }
+        .Mend => {
+            if s.cropping() { return }
+            if s.desk.mending { s.end_mend()
+                return }
+            if !(s.screen is .Edit) {
+                s.go(.Edit)
+                s.follow()
+            }
+            if s.desk.key == 0 { return }
+            s.menu = .None
+            s.desk.mending = true
+            s.desk.original = false
+            s.desk.point = .None
+            s.todo.push(.WarmRepair)
+        }
+        .Brush { to } => s.desk.brush = std.f32.clamp(to, BRUSH_MIN, BRUSH_MAX)
+        .Hover { at } => s.desk.hover = at
+        .DropRepair { ix } => {
+            if ix >= s.desk.edit.repairs.len() || s.desk.fixing != 0 || s.cropping() { return }
+            s.desk.edit.repairs = [s.desk.edit.repairs[i] for i in 0..s.desk.edit.repairs.len() if i != ix]
+            s.commit("Remove repair")
+        }
         .Nudge { dx, dy } => if s.cropping() { s.desk.edit.crop = s.desk.edit.crop.moved(dx, dy) }
         .Stretch { dx, dy } => if s.cropping() {
             let norm = s.norm()

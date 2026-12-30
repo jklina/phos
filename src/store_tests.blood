@@ -136,3 +136,21 @@ test "a change that couldn't be saved is saved with the next one" {
         assert got.len() == 2 && got[0].title == "First"
     }
 }
+
+priv fn repaired_by(ids: [u32]) -> str { Edit { repairs: [Repair { id, x: 0.1, y: 0.1, w: 0.2, h: 0.2 } for id in ids], ..Edit.new() }.to_text() }
+
+test "patches stay for as long as a photo or a history step uses them" {
+    provide { std.sys.SystemFs } {
+        let s = Store.in_memory()?
+        defer s.close()
+        assert s.last_patch()? == 0 && s.patch(1)?.is_empty()
+        for i in 1u32..=12u32 { s.add_patch(i, "A", [i.to_u8(), 0, 255])? }
+        s.set_edits([SavedEdit { photo: "A", at: 1, label: "Repair", edit: repaired_by([2]) }])?
+        s.set_edits([SavedEdit { photo: "A", at: 2, label: "Repair", edit: repaired_by([2, 12]) }])?
+        s.set_edits([SavedEdit { photo: "A", at: 1, edit: repaired_by([2]) }])?
+        s.tidy_patches()?
+        // 12 can still be redone. 1 is not taken for it.
+        for i in 1u32..=12u32 { assert s.patch(i)?.is_empty() == (i != 2 && i != 12) }
+        assert s.patch(12)?[0] == 12 && s.last_patch()? == 12
+    }
+}

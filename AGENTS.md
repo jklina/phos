@@ -16,6 +16,7 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `docs/import.md` | `.cube` and Lightroom `.xmp` rules | Before changing imports |
 | `fixtures/` | Sample files and expected results; see its README | With either of those |
 | `native/search-model/` | The search model, not in git; `scripts/get-search-model.sh` gets it | When building on another Mac |
+| `native/repair-model/` | The model of the Repair tool, not in git; `scripts/get-repair-model.sh` gets it | When building on another Mac |
 | `mockups/index.html` | The clickable mockup; opens in Safari, no server needed | Whenever behaviour is unclear |
 
 If two sources disagree: the app and `docs/` win over the mockup, except for image math, where `mockups/js/engine.js` wins.

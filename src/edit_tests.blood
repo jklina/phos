@@ -12,6 +12,7 @@ priv fn busy_edit() -> Edit {
     e.preset = "My \"warm\" ☀"
     e.strength = 80.0
     e.look = .Some(Look { id: "a/b", name: "Tëal", amount: 45.0 })
+    e.repairs = [Repair { id: 7, x: 0.1, y: 0.25, w: 0.05, h: 0.125 }, Repair { id: 12, x: 0.0, y: 0.5, w: 1.0, h: 0.5 }]
     e
 }
 
@@ -36,12 +37,15 @@ test "numbers are short" {
     assert setting_title(MIXER + 16) == "Blue saturation" && setting_label(MIXER + 16) == "Saturation"
 }
 
-test "pasting leaves the crop alone" {
+test "pasting leaves the crop and repairs alone" {
     let e = Edit.new()
     e.crop = Crop { x: 0.1, y: 0.1, w: 0.3, h: 0.3 }
     e.angle = 2.0
+    e.repairs = [Repair { id: 3, x: 0.2, y: 0.2, w: 0.1, h: 0.1 }]
     let to = e.with_looks(busy_edit())
     assert to.crop == e.crop && to.angle == 2.0 && to.rot == 0 && !to.flip && to.p == busy_edit().p && to.preset == busy_edit().preset
+    assert to.repairs == e.repairs && Edit.new().with_looks(busy_edit()).repairs.is_empty()
+    assert to.shape_only().repairs.is_empty() && !Edit { repairs: e.repairs.clone(), ..Edit.new() }.is_plain()
     assert to.shape_only().p == Edit.new().p && to.shape_only().crop == e.crop
 }
 

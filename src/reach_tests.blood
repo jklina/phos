@@ -183,8 +183,8 @@ test "sliders say their value and move with the arrow keys" {
 test "menu items work when their controls do" {
     let s = some_photos(30)
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    for i in [3u32, 4, 7, 8, 15, 22, 23, 33, 34, 35, 36, 37] { assert s.menu_msg(i) is .Some(_) }
-    for i in [0u32, 9, 24, 27, 28, 30, 31, 32, 38] { assert s.menu_msg(i) is .None }
+    for i in [3u32, 4, 7, 8, 15, 22, 23, 33, 34, 35, 36, 37, 38] { assert s.menu_msg(i) is .Some(_) }
+    for i in [0u32, 9, 24, 27, 28, 30, 31, 32, 39] { assert s.menu_msg(i) is .None }
     if s.menu_msg(15) is .Some(rate) { on(mut s, rate.clone(), mut cmds) }
     assert s.mark(s.active).rating == 3
     s.presets.push(Preset { id: 1, name: "Mine", fold: "mine", edit: Edit.new() })

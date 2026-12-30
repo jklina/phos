@@ -35,6 +35,7 @@ struct Job {
     float fog, fog_start, lamp, lamp_warm, spread, lamp_depth, lamp_x, lamp_y;
     float look_amount;
     uint look;
+    uint mended;
     float look_min[3], look_max[3];
     float look_n;
     uint w, h, x, y;
@@ -282,17 +283,33 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     out.write(float4(clamp(c, 0., 1.), 1), gid);
 }
 
-// The whole photo at the size of out, whatever its shape.
+// The part of the photo at `at` (x, y, w, h, 0-1) at the size of out, whatever its shape.
 kernel void shrink(texture2d<float> img [[texture(0)]],
                    texture2d<float, access::write> out [[texture(1)]],
+                   constant float4 &at [[buffer(0)]],
                    uint2 gid [[thread_position_in_grid]]) {
     float2 to = float2(out.get_width(), out.get_height());
-    float2 step = float2(img.get_width(), img.get_height()) / to / 4;
+    float2 step = float2(img.get_width(), img.get_height()) * at.zw / to / 4;
     float lod = max(0., log2(max(min(step.x, step.y), 1e-3)));
     float3 sum = 0;
     for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)
-        sum += img.sample(smp, (float2(gid) + (float2(x, y) + .5) / 4) / to, level(lod)).rgb;
+        sum += img.sample(smp, at.xy + at.zw * (float2(gid) + (float2(x, y) + .5) / 4) / to, level(lod)).rgb;
     out.write(float4(sum / 16, 1), gid);
+}
+
+// Lays a patch over the photo at `at`. gid counts from `from`.
+kernel void mend(texture2d<float> patch [[texture(0)]],
+                 texture2d<float, access::read_write> img [[texture(1)]],
+                 constant float4 &at [[buffer(0)]],
+                 constant uint2 &from [[buffer(1)]],
+                 uint2 gid [[thread_position_in_grid]]) {
+    float2 size = float2(img.get_width(), img.get_height());
+    uint2 p = gid + from;
+    float2 q = ((float2(p) + .5) / size - at.xy) / at.zw;
+    if (any(q < 0) || any(q > 1)) return;
+    float2 step = float2(patch.get_width(), patch.get_height()) / (at.zw * size);
+    float4 c = patch.sample(smp, q, level(max(0., log2(max(step.x, step.y)))));
+    img.write(float4(mix(img.read(p).rgb, c.rgb, c.a), 1), p);
 }
 )MSL";
 
@@ -312,19 +329,26 @@ kernel void shrink(texture2d<float> img [[texture(0)]],
 
 // A photo, the depth its file came with, and what was made of it once something needed it.
 enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
-@interface SLPhoto : NSObject { @public id<MTLTexture> tex; float *given; SLDepth *map; int depth; }
+// fixed: with its patches, or nil when there are none or they are in tex itself. turn: counts the changes of those.
+@interface SLPhoto : NSObject { @public id<MTLTexture> tex, fixed; NSArray<NSNumber *> *patches; int turn; float *given; SLDepth *map; int depth; }
 @end
 @implementation SLPhoto
 - (void)dealloc { free(given); }
 @end
 
+@interface SLPatch : NSObject { @public id<MTLTexture> tex; uint8_t *mask; uint32_t w, h; float at[4]; }
+@end
+@implementation SLPatch
+- (void)dealloc { free(mask); }
+@end
+
 static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_queue;
-static id<MTLComputePipelineState> g_pso, g_shrink;
+static id<MTLComputePipelineState> g_pso, g_shrink, g_mend;
 static id<MTLTexture> g_no_look;
 static id<MTLBuffer> g_no_line;
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
-static NSMutableDictionary<NSNumber *, id> *g_held;  // photos (SLPhoto) and looks (SLLook)
+static NSMutableDictionary<NSNumber *, id> *g_held;  // photos (SLPhoto), looks (SLLook) and patches (SLPatch)
 static uint32_t g_last;
 static _Atomic double g_ms;
 
@@ -348,6 +372,8 @@ static BOOL ready(void) {
         if (fn) g_pso = [g_dev newComputePipelineStateWithFunction:fn error:&e];
         id<MTLFunction> small = [lib newFunctionWithName:@"shrink"];
         if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
+        id<MTLFunction> lay = [lib newFunctionWithName:@"mend"];
+        if (lay) g_mend = [g_dev newComputePipelineStateWithFunction:lay error:&e];
         if (!g_pso) { fprintf(stderr, "image engine: %s\n", e.localizedDescription.UTF8String ?: "no Metal device"); return; }
         g_queue = [g_dev newCommandQueue];
         g_no_look = cube_texture(1);
@@ -382,12 +408,14 @@ static void drop(uint32_t n) {
 static id<MTLTexture> photo_texture(size_t w, size_t h) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                                  width:w height:h mipmapped:YES];
-    d.usage = MTLTextureUsageShaderRead;
+    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     return [g_dev newTextureWithDescriptor:d];
 }
 
-// Fills in the smaller sizes and keeps the photo.
-static uint32_t finish(id<MTLTexture> t) {
+static BOOL can_hold(uint32_t w, uint32_t h) { return w && h && w <= MAX_SIDE && h <= MAX_SIDE && ready(); }
+
+// Fills in the smaller sizes.
+static BOOL shrink_into(id<MTLTexture> t) {
     if (t.mipmapLevelCount > 1) {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
@@ -395,8 +423,13 @@ static uint32_t finish(id<MTLTexture> t) {
         [b endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+        if (cb.status != MTLCommandBufferStatusCompleted) return NO;
     }
+    return YES;
+}
+
+static uint32_t finish(id<MTLTexture> t) {
+    if (!shrink_into(t)) return 0;
     SLPhoto *p = [SLPhoto new];
     p->tex = t;
     return hold(p);
@@ -502,6 +535,83 @@ uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, 
 
 void sl_look_drop(uint32_t look) { if (g_held) drop(look); }
 
+// ---- patches ----
+
+uint32_t sl_patch_hold(const uint8_t *rgba, uint32_t w, uint32_t h, const float at[4]) {
+    if (!can_hold(w, h)) return 0;
+    @autoreleasepool {
+        SLPatch *a = [SLPatch new];
+        size_t n = (size_t)w * h;
+        a->tex = photo_texture(w, h);
+        a->mask = malloc(n);
+        __fp16 *px = malloc(n * 8);
+        if (!a->tex || !a->mask || !px) { free(px); return 0; }
+        for (size_t i = 0; i < n * 4; i++) px[i] = rgba[i] / 255.f;
+        for (size_t i = 0; i < n; i++) a->mask[i] = rgba[i * 4 + 3];
+        [a->tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)w * 8];
+        free(px);
+        a->w = w; a->h = h;
+        memcpy(a->at, at, sizeof a->at);
+        return shrink_into(a->tex) ? hold(a) : 0;
+    }
+}
+
+uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint32_t keep) {
+    SLPhoto *p = ready() && g_mend ? held(image, SLPhoto.class) : nil;
+    if (!p) return 0;
+    @autoreleasepool {
+        NSMutableArray<NSNumber *> *list = [NSMutableArray new];
+        for (uint64_t i = 0; i < n; i++) [list addObject:@(patches[i])];
+        if ([list isEqualToArray:p->patches ?: @[]]) return 1;
+        if (p->patches.count && !p->fixed) return 0;  // they are in the photo itself
+        id<MTLTexture> to = nil;
+        if (n) {
+            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+            to = keep ? photo_texture(p->tex.width, p->tex.height) : p->tex;
+            if (!to) return 0;
+            if (keep) {
+                id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+                [b copyFromTexture:p->tex sourceSlice:0 sourceLevel:0 toTexture:to destinationSlice:0 destinationLevel:0 sliceCount:1 levelCount:1];
+                [b endEncoding];
+            }
+            for (NSNumber *k in list) {
+                SLPatch *a = held(k.unsignedIntValue, SLPatch.class);
+                if (!a) continue;
+                uint32_t x = MAX(0, floorf(a->at[0] * to.width)), y = MAX(0, floorf(a->at[1] * to.height));
+                uint32_t r = MIN(to.width, ceilf((a->at[0] + a->at[2]) * to.width)), b = MIN(to.height, ceilf((a->at[1] + a->at[3]) * to.height));
+                if (r <= x || b <= y) continue;
+                uint32_t from[2] = {x, y};
+                id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                [e setComputePipelineState:g_mend];
+                [e setTexture:a->tex atIndex:0];
+                [e setTexture:to atIndex:1];
+                [e setBytes:a->at length:16 atIndex:0];
+                [e setBytes:from length:8 atIndex:1];
+                NSUInteger tw = g_mend.threadExecutionWidth;
+                [e dispatchThreads:MTLSizeMake(r - x, b - y, 1) threadsPerThreadgroup:MTLSizeMake(tw, g_mend.maxTotalThreadsPerThreadgroup / tw, 1)];
+                [e endEncoding];
+            }
+            [cb commit];
+            [cb waitUntilCompleted];
+            if (cb.status != MTLCommandBufferStatusCompleted || !shrink_into(to)) return 0;
+        }
+        os_unfair_lock_lock(&g_mu);
+        p->fixed = keep ? to : nil;
+        p->patches = list;
+        p->turn++;
+        p->depth = DEPTH_NONE;  // the old map stays until the new one is there
+        os_unfair_lock_unlock(&g_mu);
+        return 1;
+    }
+}
+
+id sl_image_texture(uint32_t image, uint32_t *w, uint32_t *h) {
+    SLPhoto *p = ready() ? held(image, SLPhoto.class) : nil;
+    if (!p) return nil;
+    *w = (uint32_t)p->tex.width; *h = (uint32_t)p->tex.height;
+    return p->fixed ?: p->tex;
+}
+
 // ---- depth ----
 
 static BOOL wants_depth(const sl_recipe *r) {
@@ -509,7 +619,7 @@ static BOOL wants_depth(const sl_recipe *r) {
     return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0;
 }
 
-static float *shrunk(id<MTLTexture> img, uint32_t w, uint32_t h) {
+static float *shrunk(id<MTLTexture> img, const float at[4], uint32_t w, uint32_t h) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
                                                                                  width:w height:h mipmapped:NO];
     d.usage = MTLTextureUsageShaderWrite;
@@ -521,6 +631,7 @@ static float *shrunk(id<MTLTexture> img, uint32_t w, uint32_t h) {
     [e setComputePipelineState:g_shrink];
     [e setTexture:img atIndex:0];
     [e setTexture:to atIndex:1];
+    [e setBytes:at length:16 atIndex:0];
     NSUInteger tw = g_shrink.threadExecutionWidth;
     [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(tw, g_shrink.maxTotalThreadsPerThreadgroup / tw, 1)];
     [e endEncoding];
@@ -531,15 +642,50 @@ static float *shrunk(id<MTLTexture> img, uint32_t w, uint32_t h) {
     return px;
 }
 
+// The depth the camera saved, without what the patches took away: there it runs on from the sides.
+static float *smoothed(const float *given, NSArray<NSNumber *> *patches) {
+    float *d = malloc(DEPTH_W * DEPTH_H * sizeof *d);
+    uint8_t *hole = calloc(DEPTH_W * DEPTH_H, 1);
+    if (!d || !hole) { free(d); free(hole); return NULL; }
+    memcpy(d, given, DEPTH_W * DEPTH_H * sizeof *d);
+    for (NSNumber *n in patches) {
+        SLPatch *a = held(n.unsignedIntValue, SLPatch.class);
+        if (!a) continue;
+        int l = MAX(1, a->at[0] * DEPTH_W - 3), r = MIN(DEPTH_W - 2, (a->at[0] + a->at[2]) * DEPTH_W + 3);
+        int t = MAX(1, a->at[1] * DEPTH_H - 3), b = MIN(DEPTH_H - 2, (a->at[1] + a->at[3]) * DEPTH_H + 3);
+        float edge = 0; int count = 0;
+        for (int y = t; y <= b; y++) for (int x = l; x <= r; x++) {
+            hole[y * DEPTH_W + x] = 0;
+            for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {  // camera depth is blurry at outlines
+                float u = ((x + i + .5f) / DEPTH_W - a->at[0]) / a->at[2], v = ((y + j + .5f) / DEPTH_H - a->at[1]) / a->at[3];
+                if (u >= 0 && v >= 0 && u < 1 && v < 1 && a->mask[(size_t)(v * a->h) * a->w + (size_t)(u * a->w)] > 127) hole[y * DEPTH_W + x] = 1;
+            }
+            if (!hole[y * DEPTH_W + x]) { edge += d[y * DEPTH_W + x]; count++; }
+        }
+        for (int y = t; count && y <= b; y++) for (int x = l; x <= r; x++) if (hole[y * DEPTH_W + x]) d[y * DEPTH_W + x] = edge / count;
+        for (int k = 0; k < 400; k++) for (int y = t; y <= b; y++) for (int x = l; x <= r; x++) {
+            float *p = d + y * DEPTH_W + x;
+            if (hole[y * DEPTH_W + x]) *p += 1.8f * ((p[-1] + p[1] + p[-DEPTH_W] + p[DEPTH_W]) / 4 - *p);
+        }
+    }
+    free(hole);
+    return d;
+}
+
 // The depth map of a photo. 1024 pixels are enough at any size, as it only holds formulas.
 static SLDepth *depth_map(SLPhoto *p) {
-    id<MTLTexture> img = p->tex;
+    static const float all[4] = {0, 0, 1, 1};
+    os_unfair_lock_lock(&g_mu);
+    id<MTLTexture> img = p->fixed ?: p->tex;
+    NSArray<NSNumber *> *patches = p->patches;
+    os_unfair_lock_unlock(&g_mu);
+    float *given = p->given ? smoothed(p->given, patches) : NULL;
     double k = MIN(1, 1024. / MAX(img.width, img.height));
     uint32_t w = MAX(1, lround(img.width * k)), h = MAX(1, lround(img.height * k));
-    float *small = p->given ? NULL : shrunk(img, DEPTH_W, DEPTH_H), *guide = shrunk(img, w, h);
+    float *small = given ? NULL : shrunk(img, all, DEPTH_W, DEPTH_H), *guide = shrunk(img, all, w, h);
     __fp16 *px = malloc((size_t)w * h * 8), *shape = malloc((size_t)w * h * 8);
     SLDepth *out = [SLDepth new];
-    BOOL ok = (small || p->given) && guide && px && shape && sl_depth_fit(small, p->given, guide, w, h, px, shape, out->air);
+    BOOL ok = (small || given) && guide && px && shape && sl_depth_fit(small, given, guide, w, h, px, shape, out->air);
     if (ok) {
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                                      width:w height:h mipmapped:NO];
@@ -549,8 +695,14 @@ static SLDepth *depth_map(SLPhoto *p) {
         [out->map replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)w * 8];
         [out->shape replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:shape bytesPerRow:(NSUInteger)w * 8];
     }
-    free(small); free(guide); free(px); free(shape);
+    free(given); free(small); free(guide); free(px); free(shape);
     return ok && out->map && out->shape ? out : nil;
+}
+
+float *sl_texture_part(id texture, CGRect part, uint32_t w, uint32_t h) {
+    id<MTLTexture> img = texture;
+    float at[4] = {part.origin.x / img.width, part.origin.y / img.height, part.size.width / img.width, part.size.height / img.height};
+    return shrunk(img, at, w, h);
 }
 
 static SLDepth *map_of(SLPhoto *p) {
@@ -570,7 +722,7 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
     SLPhoto *p = ready() ? held(image, SLPhoto.class) : nil;
     if (!p) return SL_DEPTH_NONE;
     os_unfair_lock_lock(&g_mu);
-    int was = p->depth;
+    int was = p->depth, turn = p->turn;
     if (was == DEPTH_NONE) p->depth = DEPTH_COMING;
     os_unfair_lock_unlock(&g_mu);
     if (was == DEPTH_READY) return SL_DEPTH_READY;
@@ -580,16 +732,21 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
             if (!held(image, SLPhoto.class)) return;  // dropped while it waited
             SLDepth *map = depth_map(p);
             os_unfair_lock_lock(&g_mu);
-            p->map = map;
-            p->depth = map ? DEPTH_READY : DEPTH_FAILED;
+            BOOL old = p->turn != turn;  // it was mended meanwhile, and another map is or will be asked for
+            if (!old) {
+                p->map = map;
+                p->depth = map ? DEPTH_READY : DEPTH_FAILED;
+            }
             os_unfair_lock_unlock(&g_mu);
-            sl_push_event((sl_event){.kind = SL_EV_DEPTH, .status = map != nil, .count = image});
+            if (!old) sl_push_event((sl_event){.kind = SL_EV_DEPTH, .status = map != nil, .count = image});
         }
     });
     return sl_depth_model() == 1 && !p->given ? SL_DEPTH_FIRST : SL_DEPTH_COMING;
 }
 
 // ---- rendering ----
+
+static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->mended && p->fixed ? p->fixed : p->tex; }
 
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
@@ -635,7 +792,7 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:d] : nil;
         if (!to) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img->tex, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, to);
+        encode(cb, picture_of(img, r), map_of(img), look_of(r), r, curve, w, h, part->x, part->y, to);
         [cb commit];
         [cb waitUntilCompleted];
         if (cb.status != MTLCommandBufferStatusCompleted) return 0;
@@ -681,7 +838,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
         for (int k = 1; k <= 3 && ix < 0; k++) if (!IOSurfaceIsInUse(s->surf[(s->last + k) % 3])) ix = (s->last + k) % 3;
         if (ix < 0) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img->tex, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
+        encode(cb, picture_of(img, r), map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
         [cb commit];
         [cb waitUntilCompleted];  // the window reads this from another queue
         if (cb.status != MTLCommandBufferStatusCompleted) return 0;
@@ -738,7 +895,7 @@ void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint6
     dispatch_async(q, ^{
         @autoreleasepool {
             SLDepth *map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: depth_map(img) : nil;
-            CGImageRef out = img && fits ? draw_strips(img->tex, map, l, &recipe, steps.bytes, w, h, stopped) : NULL;
+            CGImageRef out = img && fits ? draw_strips(picture_of(img, &recipe), map, l, &recipe, steps.bytes, w, h, stopped) : NULL;
             img = nil;  // hundreds of megabytes, not needed while the file is made
             done(out, !map && wants_depth(&recipe));
             if (out) CGImageRelease(out);

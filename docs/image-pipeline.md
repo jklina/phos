@@ -13,11 +13,12 @@ An edit is a small record. The photo itself is never changed.
   "crop": { "x": 0, "y": 0, "w": 1, "h": 1 },
   "angle": 0, "rot": 0, "flip": false,
   "preset": "Golden Hour", "strength": 100,
-  "look": { "id": "…", "name": "teal", "amount": 100 }
+  "look": { "id": "…", "name": "teal", "amount": 100 },
+  "repairs": [{ "patch": 7, "x": 0.2, "y": 0.4, "w": 0.1, "h": 0.1 }]
 }
 ```
 
-`crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `look` can be null. Store a version number with each saved edit so formulas can change later without altering old photos.
+`crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `look` can be null, and `repairs` is left out when there are none; `patch` is a number in the database's `patch` table, the rest is where it lies on the photo before turning and cropping. Store a version number with each saved edit so formulas can change later without altering old photos.
 
 | Setting | Range | Default |
 |---|---|---|
@@ -57,6 +58,17 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 17. **Look.** Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
 19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.
+
+## Repairs
+
+They come before everything else, so all adjustments, thumbnails, exports and the depth map see the repaired photo. Not in the mockup. `native/repair.m` makes a patch once, when the user lets go of the brush; `native/render.m` (`sl_image_mend`) lays saved patches over the photo.
+
+1. The model, LaMa, sees a square around the brushed area: 2.2 times its longer side, at least 800 photo pixels, squeezed to 800 × 800. A line that comes back to its start counts as all inside it.
+2. Along the edge, the difference between photo and fill is averaged per 4 × 4 pixels and spread over the inside (a Laplace equation), so no line shows in skies. Differences above 0.1 are taken for real edges and left alone.
+3. Grain: the median difference of a pixel to its 4 neighbors, around the hole and in the fill; what is missing is added as noise, at most 0.03.
+4. A patch is a JPEG of the box around the brush, at most 1600 pixels long, and a PNG mask with a soft edge. Patches are laid on in the order they were made: `c = mix(c, patch, mask)`.
+
+The model is in `native/repair-model/`, not in git. Its source and license are in `native/Repair-LICENSE.txt`.
 
 ## Depth: light, fog and lamp
 
@@ -103,4 +115,4 @@ A preset has settings and a curve, a look, or both. Applying one at strength `s`
 - **With a look:** it replaces the photo's look, at `amount × s`.
 - **With only a look:** existing settings and curve stay. The look sits on top.
 - **Without a look:** an existing look stays.
-- **Crop, straighten, rotate and flip never change.**
+- **Crop, straighten, rotate, flip and repairs never change.**

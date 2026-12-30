@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS title(photo TEXT PRIMARY KEY NOT NULL, title TEXT NOT
 CREATE TABLE IF NOT EXISTS act(n INTEGER PRIMARY KEY, at INTEGER NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, undone INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS act_change(act INTEGER NOT NULL, seq INTEGER NOT NULL, what INTEGER NOT NULL, photo TEXT NOT NULL, id INTEGER NOT NULL, was TEXT NOT NULL, now TEXT NOT NULL, PRIMARY KEY(act, seq)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS seen(photo TEXT NOT NULL, model TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(photo, model)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS patch(id INTEGER PRIMARY KEY, photo TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
 
@@ -321,4 +322,46 @@ pub fn Store.tidy_looks(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error
         }
         if !used { let _ = s.db.exec_params("DELETE FROM look WHERE id = ?", [.Int(id)])? }
     }
+}
+
+// ---- patches ----
+
+/// Saves what the Repair tool made; edits name it by `id`.
+pub fn Store.add_patch(mut s: Store, id: u32, photo: str, data: [u8]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("INSERT OR REPLACE INTO patch(id, photo, data) VALUES(?, ?, ?)", [.Int(id.to_i64()), bsqlite.OwnedVal.text(photo), .Blob(data.to_vec())])?
+}
+
+/// Empty when there is none.
+pub fn Store.patch(mut s: Store, id: u32) -> Vec<u8> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params("SELECT data FROM patch WHERE id = ?", [.Int(id.to_i64())])?
+    if !rows.is_empty() && rows.rows[0].vals[0] is .Blob(b) { return b.clone() }
+    []
+}
+
+/// The highest number a patch has.
+pub fn Store.last_patch(mut s: Store) -> u32 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT id FROM patch ORDER BY id DESC LIMIT 1")?
+    if rows.is_empty() { 0 } else { int_at(rows.rows[0], 0).to_u32() }
+}
+
+/// Removes patches that no photo, history step or act of an AI app uses any more.
+pub fn Store.tidy_patches(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let ids = s.db.query("SELECT id FROM patch")?
+    if ids.is_empty() { return }
+    let used: Set<i64> = Set.new()
+    let mark = "\"patch\":"
+    for (table, column) in [("edit", "edit"), ("step", "edit"), ("act_change", "was"), ("act_change", "now")] {
+        let rows = s.db.query_params("SELECT $column FROM $table WHERE instr($column, ?) > 0", [bsqlite.OwnedVal.text(mark)])?
+        for r in rows.rows {
+            let first = true
+            for part in std.text.split(text_at(r, 0), mark) {
+                if !first { for number in std.text.split(part, ",") {
+                    let _ = used.insert(std.num.parse_i64(number) ?? 0)
+                    break
+                } }
+                first = false
+            }
+        }
+    }
+    for r in ids.rows { if !used.contains(int_at(r, 0)) { let _ = s.db.exec_params("DELETE FROM patch WHERE id = ?", [.Int(int_at(r, 0))])? } }
 }

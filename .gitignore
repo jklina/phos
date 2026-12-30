@@ -3,3 +3,4 @@ build/
 *.app/
 .blood/
 native/search-model/
+native/repair-model/

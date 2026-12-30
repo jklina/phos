@@ -305,7 +305,7 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
 
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 19] = [
+    let rows: [(str, str); 20] = [
         ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Library: select more photos")
@@ -313,6 +313,7 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("P / X / U", "Pick, reject, unflag")
         ("A", "Archive, or move out of the archive")
         ("R", "Crop. Return keeps it, Esc cancels")
+        ("Q", "Repair. [ and ] size the brush")
         ("\\", "Show the original")
         ("⌘Z / ⇧⌘Z", "Undo, redo")
         ("⌘C / ⌘V", "Copy and paste edits")

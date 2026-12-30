@@ -102,7 +102,7 @@ pub fn State.news(s: State, mut was: Said) -> str {
 // ---- the menu bar ----
 
 /// Items are numbered from 1, the same as in `sl_menu_bar` in `native/safelight.m`.
-pub const MENU_ITEMS: u32 = 37
+pub const MENU_ITEMS: u32 = 38
 
 /// What a menu item does right now, or none when it's grayed out.
 pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
@@ -143,6 +143,7 @@ pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
         32 => (own, .Preset { do: .Delete { id: s.shelf.chosen } })
         34 => (some && !s.cropping(), .Archive)
         35 => (s.active != 0 && (s.screen is .Edit || s.picked.len() == 1), .Ask { dialog: .Title })
+        38 => (s.active != 0 && !s.cropping(), .Edit { do: .Mend })
         36 => (some, .Ask { dialog: .Tags })
         _ => (false, .Noop)
     }
@@ -159,6 +160,7 @@ pub fn State.menu_bits(s: State) -> (u64, u64) {
         if s.desk.original { marks |= 1u64 << 9 }
         if s.desk.compare { marks |= 1u64 << 10 }
         if s.desk.zoom { marks |= 1u64 << 11 }
+        if s.desk.mending { marks |= 1u64 << 38 }
     }
     (on, marks)
 }

@@ -98,6 +98,8 @@ priv fn recall_edits(mut s: State, mut st: Store) needs { Native, std.sys.Fs } f
 
 priv fn recall_presets(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
     st.tidy_looks()?
+    st.tidy_patches()?
+    s.last_patch = st.last_patch()?
     s.last_look = st.last_look()?
     for p in st.presets()? {
         try {
@@ -188,6 +190,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_edits(edits)?
         }
         .SavePreset { id, name, kind, text, look, table } => st.add_preset(SavedPreset { id, name: name.clone(), kind, edit: text.clone() }, look, table)?
+        .SavePatch { id, key, data } => st.add_patch(id, id_of(key), data)?
         .RenamePreset { id, name } => st.rename_preset(id, name)?
         .DropPreset { id } => st.drop_preset(id)?
         .SaveAlbum { id, title, kind } => st.add_album(id, title, kind)?
@@ -392,7 +395,7 @@ priv fn export_save(mut s: State, mut d: Disk, mut l: Looks, image: u32, w: u32,
     let edit = if s.saved(s.out.keys[s.out.at]) is .Some(e) { e.edit.clone() } else { Edit.new() }
     let g = edit.geometry(w, h, false)
     let (pw, ph) = g.export_size(EDGES[s.out.edge])
-    let look = l.find(mut d, edit)
+    let look = l.ready(mut d, image, edit, false)
     if look == 0 && edit.look is .Some(_) { s.out.note = "Its look is missing, so it was left out." }
     let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
     Native.export_save(s.out.run, image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), pw, ph,
@@ -562,7 +565,19 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                     d.keep(.Some(st))
                 }
             }
-            .ClosePhoto => Native.photo_close()
+            .ClosePhoto => {
+                Native.photo_close()
+                Native.repair_rest()
+            }
+            .WarmRepair => Native.repair_warm()
+            .Repair { image, spots, fill, ask } => {
+                l.mend(mut d, image, s.desk.edit, true)
+                Native.repair(image, spots, if fill { 1 } else { 0 }, ask)
+            }
+            .SavePatch { id, data, .. } => {
+                l.add_patch(id, Native.patch_put(data), data.len())
+                d.save(mut s, t.clone())
+            }
             .DropImage { image } => Native.image_drop(image)
             _ => d.save(mut s, t.clone())
         }
@@ -571,7 +586,9 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
 
 /// Color tables on the graphics chip, read from the database when first needed.
 priv struct LookSlot { id: str, handle: u32, bytes: u64, turn: u64 }
-struct Looks { slots: Vec<LookSlot> = [], turn: u64 = 0 }
+@derive(Copy)
+priv struct PatchSlot { id: u32, handle: u32, bytes: u64, turn: u64 }
+struct Looks { slots: Vec<LookSlot> = [], patches: Vec<PatchSlot> = [], turn: u64 = 0 }
 
 priv const LOOK_BYTES_MAX: u64 = 256_000_000
 
@@ -610,6 +627,62 @@ fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, std.sys
         l.slots.retain { x => x.turn != gone }
     }
     handle
+}
+
+/// Room for patches on the graphics chip, counted by their size in the database, where they are about
+/// a tenth as large.
+priv const PATCH_BYTES_MAX: u64 = 20_000_000
+
+fn Looks.add_patch(mut l: Looks, id: u32, handle: u32, bytes: u64) needs { Native } {
+    l.turn += 1
+    for x in l.patches { if x.id == id { Native.image_drop(x.handle) } }
+    l.patches.retain { x => x.id != id }
+    l.patches.push(PatchSlot { id, handle, bytes, turn: l.turn })
+}
+
+/// Lays `e`'s repairs over `image`. `keep` when it is also drawn without them.
+fn Looks.mend(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) needs { Native, std.sys.Fs } {
+    let handles: Vec<u32> = []
+    let start = l.turn
+    for r in e.repairs {
+        let at = l.patches.len()
+        for i in 0..l.patches.len() { if l.patches[i].id == r.id { at = i } }
+        if at == l.patches.len() {
+            let data: Vec<u8> = []
+            if d.store.take() is .Some(got) {
+                let st = got
+                try { data = st.patch(r.id)? } catch { why => log("patch: $why") }
+                d.keep(.Some(st))
+            }
+            let handle = if data.is_empty() { 0 } else { Native.patch_put(data) }
+            if handle == 0 { log("no patch for a repair") }
+            l.add_patch(r.id, handle, data.len())
+            at = l.patches.len() - 1
+        }
+        l.turn += 1
+        l.patches[at].turn = l.turn
+        if l.patches[at].handle != 0 { handles.push(l.patches[at].handle) }
+    }
+    let _ = Native.image_mend(image, handles, if keep { 1 } else { 0 })
+    let sum: u64 = 0
+    for x in l.patches { sum += x.bytes }
+    while sum > PATCH_BYTES_MAX {
+        // The oldest goes, but none that this photo uses.
+        let old = l.patches.len()
+        for i in 0..l.patches.len() { if l.patches[i].turn <= start && (old == l.patches.len() || l.patches[i].turn < l.patches[old].turn) { old = i } }
+        if old == l.patches.len() { break }
+        sum -= l.patches[old].bytes
+        Native.image_drop(l.patches[old].handle)
+        let gone = l.patches[old].id
+        l.patches.retain { x => x.id != gone }
+    }
+}
+
+/// Gets everything there for drawing `e` on `image`: its repairs, and the table of its look, which it returns.
+fn Looks.ready(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) -> u32 needs { Native, std.sys.Fs } {
+    // Without repairs the photo itself is drawn, whatever lies over it. Only its depth map has to match.
+    if !e.repairs.is_empty() || (keep && e.wants_depth()) { l.mend(mut d, image, e, keep) }
+    l.find(mut d, e)
 }
 
 /// The three pictures of the Edit screen, and what each last showed.
@@ -654,6 +727,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     let shot = s.shot(scale, false)
     let left = s.shot(scale, true)
     let depth = DEPTH_READY
+    let look = if shot is .Some(x) { l.ready(mut d, x.image, x.edit, true) } else { 0 }
     if shot is .Some(x) {
         // Opening the section already asks for the map, so the first drag finds it there.
         let wants = x.edit.wants_depth()
@@ -669,7 +743,6 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
         s.desk.depth = depth
         r.invalidate(ui.app.MAIN)
     }
-    let look = if shot is .Some(x) { l.find(mut d, x.edit) } else { 0 }
     let again = paint(mut r, e.after, 0, shot, mut e.after_of, mut s.desk.after, a, look)
     // The left side of Compare has no adjustments, so no look either.
     if paint(mut r, e.before, 1, left, mut e.before_of, mut s.desk.before, a, 0) { again = true }
@@ -728,6 +801,7 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
         let w = (s.tile_w() * scale).to_u32()
         let h = std.num.max((s.shelf.tile_h * scale).to_u32(), 1)
         let edit = s.tile_edit(ix)
+        let look = l.ready(mut d, s.desk.image, edit, true)
         let depth = deep(s.desk.image, edit, true)
         let shot = Shot { image: s.desk.image, edit, whole: false, w, h, part: Tile { w, h }, depth }
         if slots[at].of is .Some(was) && was == shot { continue }
@@ -736,7 +810,6 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
             break
         }
         let g = shot.edit.geometry(a.w, a.h, false)
-        let look = l.find(mut d, shot.edit)
         let px = develop(shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), w, h, shot.part)
         let ok = false
         if !px.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut win => ok = win.upload_external(slots[at].slot, px, w.to_u64(), h.to_u64(), .Rgba8) } }
@@ -797,7 +870,7 @@ priv fn draw_thumb(s: State, mut l: Looks, mut d: Disk, key: u32, image: u32, w:
     let long = std.f64.clamp(std.f64.ceil(std.f64.max(g.w, g.h) * k), 1.0, 2048.0).to_u32()
     let (tw, th) = g.fit(long)
     let table = curve_table(e.edit.curve, CURVE_STEPS)
-    let look = l.find(mut d, e.edit)
+    let look = l.ready(mut d, image, e.edit, false)
     let out = develop(image, e.edit.recipe(g, look), table, tw, th, Tile { x: 0, y: 0, w: tw, h: th })
     if out.is_empty() { .None } else { .Some((out, tw, th)) }
 }
@@ -826,6 +899,12 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
             let v = Vec.filled<f32>(SIGHT_N, 0.0)
             if Native.text_take(ev.status, mut v) == 0 { v.clear() }
             s.heard(ev.status, move v)
+        }
+        if ev.kind == EV_REPAIR {
+            let at = Vec.filled<f32>(4, 0.0)
+            let data = Vec.filled<u8>(ev.count, 0)
+            if ev.count == 0 || Native.repair_take(ev.status, mut at, mut data) == 0 { data.clear() }
+            s.repaired(ev.status, at, move data)
         }
         if ev.kind == EV_PEEK { link.peeked(ev) }
         if ev.kind == EV_INFO {
@@ -1093,11 +1172,15 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             r.invalidate(ui.app.MAIN)
             r.wake_now()
             if settled == 5 { stage_later(mut s, scene) }
+            if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
-            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("editdepth") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
-                let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(shot) }
-                return 0
+            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
+                let done = false
+                // There may be no finished frame to take right now.
+                if s.desk.fixing == 0 { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
+                if done { return 0 }
+                settled -= 1
             }
         }
     }
@@ -1184,6 +1267,23 @@ priv fn step(mut s: State, move m: EditMsg) {
 }
 
 /// The lake photo in Edit, as in `docs/screens` 07 to 10, and with everything in use.
+/// A ring around the left cup, still being drawn in "editrepairing" and finished in "editrepaired".
+priv fn stage_repair(mut s: State, scene: str) {
+    let see = s.stage().see
+    let ring: [(f32, f32); 5] = [(0.42, 0.62), (0.61, 0.62), (0.61, 0.75), (0.42, 0.75), (0.42, 0.63)]
+    let (from_x, from_y) = (ring[0].0 * see.w, ring[0].1 * see.h)
+    step(mut s, .Drag { kind: .Start, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h })
+    for i in 1u64..if scene == "editrepaired" { 5u64 } else { 4u64 } {
+        for k in 1u32..=20u32 {
+            let t = k.to_f32() / 20.0
+            let x = (ring[i - 1].0 + (ring[i].0 - ring[i - 1].0) * t) * see.w
+            let y = (ring[i - 1].1 + (ring[i].1 - ring[i - 1].1) * t) * see.h
+            step(mut s, .Drag { kind: .Move, x, y, from_x, from_y, w: see.w, h: see.h })
+        }
+    }
+    if scene == "editrepaired" { step(mut s, .Drag { kind: .End, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h }) }
+}
+
 priv fn stage_edit(mut s: State, scene: str) {
     s.only(s.shown[16])
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
@@ -1231,6 +1331,14 @@ priv fn stage_edit(mut s: State, scene: str) {
             step(mut s, .Paste)
             s.only(s.shown[16])
         }
+        return
+    }
+    if scene.starts_with("editrepair") {
+        // Two coffees; `stage_repair` goes on when the photo is there.
+        s.only(21)
+        s.follow()
+        s.desk.brush = 60.0
+        step(mut s, .Mend)
         return
     }
     // "editall", "editzoom", "editlibrary": cropped, turned and adjusted.

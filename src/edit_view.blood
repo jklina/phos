@@ -9,7 +9,7 @@ fn edit_screen(s: State, mut v: ui.View<Msg>) {
     v.row("edit", ui.Box.fill()) { mut v =>
         v.col("left", ui.Box { w: pt(s.film_w()), h: .Fill }) { mut v =>
             stage_view(s, mut v)
-            if s.cropping() { crop_tools(s, mut v) } else { tools(s, mut v) }
+            if s.cropping() { crop_tools(s, mut v) } else if s.desk.mending { mend_tools(s, mut v) } else { tools(s, mut v) }
             film(s, mut v)
         }
         panel(s, mut v)
@@ -34,6 +34,16 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Down, more, act(.Stretch { dx: 0.0, dy: 0.01 }))
         return
     }
+    if s.desk.mending {
+        for k in [ui.KeyIn.Enter, ui.KeyIn.Escape] { v.key(k, ui.Mods {}, act(.Mend)) }
+        v.key(.Char { ch: 'q' }, ui.Mods {}, act(.Mend))
+        v.key(.Char { ch: '[' }, ui.Mods {}, act(.Brush { to: s.desk.brush / 1.25 }))
+        v.key(.Char { ch: ']' }, ui.Mods {}, act(.Brush { to: s.desk.brush * 1.25 }))
+        v.key(.Char { ch: 'r' }, ui.Mods {}, act(.Crop))
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, act(.Undo))
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, act(.Redo))
+        return
+    }
     if s.desk.point is .Some(_) {
         v.key(.Left, ui.Mods {}, act(.PointMove { dx: -0.02, dy: 0.0 }))
         v.key(.Right, ui.Mods {}, act(.PointMove { dx: 0.02, dy: 0.0 }))
@@ -54,6 +64,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Down, far, act(.Pan { dx: 0.0, dy: 80.0 }))
     }
     v.key(.Char { ch: 'r' }, ui.Mods {}, act(.Crop))
+    v.key(.Char { ch: 'q' }, ui.Mods {}, act(.Mend))
     v.key(.Char { ch: 92 }, ui.Mods {}, act(.Original))
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, act(.Undo))
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, act(.Redo))
@@ -74,8 +85,12 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
                 v.stack("photo", ui.Box { style: ring(mut v, v.scope_id().child("photo")), ..fixed(st.see.w, st.see.h) }) { mut v => photo_view(s, mut v, st) }
                 v.on_drag { ev => .Some(act(.Drag { kind: ev.kind, x: ev.x - ev.rect.x, y: ev.y - ev.rect.y, from_x: ev.start_x - ev.rect.x, from_y: ev.start_y - ev.rect.y, w: ev.rect.w, h: ev.rect.h })) }
                 // Zoomed in, the photo fills its place, so nothing next to it needs the wheel.
-                v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+                let mask = ui.InputMask.of(.Wheel)
+                if s.desk.mending { mask = mask.with(.Move).with(.Leave) }
+                v.on_input_masked(mask) { move ev =>
                     match ev.kind {
+                        .Move if s.desk.mending => .Send(act(.Hover { at: .Some((ev.x, ev.y)) }))
+                        .Leave if s.desk.mending => .Send(act(.Hover { at: .None }))
                         .Wheel { dx, dy, .. } if s.zoomed() => .Send(act(.Pan { dx, dy }))
                         _ => .Pass
                     }
@@ -94,6 +109,10 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
         } else if s.desk.failed && s.desk.image != 0 {
             v.row("loading", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", "The original couldn’t be downloaded. This is a smaller version.")
+            }
+        } else if s.desk.mending && (s.desk.fixing != 0 || s.desk.mend_failed || (s.desk.rough && !s.desk.failed)) {
+            v.row("loading", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
+                tag(mut v, "t", if s.desk.fixing != 0 { "Repairing…" } else if s.desk.mend_failed { "That couldn’t be repaired. Try again." } else { "Opening the full photo…" })
             }
         } else if s.desk.depth == DEPTH_FIRST || s.desk.depth == DEPTH_NONE {
             v.row("loading", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
@@ -134,6 +153,7 @@ priv fn photo_view(s: State, mut v: ui.View<Msg>, st: Stage) {
         }
     }
     if s.cropping() { crop_box(s.desk.edit.crop, mut v, w, h) }
+    if s.desk.mending { brush_marks(s, mut v, st) }
     if s.lamp_spot() is .Some((x, y)) {
         let on = s.desk.edit.p[LAMP] > 0.0
         v.canvas("lamp", ui.Size { w, h }) { mut g, _now =>
@@ -143,6 +163,49 @@ priv fn photo_view(s: State, mut v: ui.View<Msg>, st: Stage) {
             dot(mut g, at(x, y), 5.0, if on { 0xffc860 } else { 0xffffff })
         }
         v.decorative()
+    }
+}
+
+/// The line being brushed, the brush itself, and the repairs' numbers while the pointer is elsewhere.
+priv fn brush_marks(s: State, mut v: ui.View<Msg>, st: Stage) {
+    let w = st.see.w
+    let h = st.see.h
+    let n = s.desk.line.len() / 4
+    if n > 0 && s.asset(s.desk.key) is .Some(a) {
+        let g = s.desk.edit.geometry(a.w, a.h, false)
+        let pts: Vec<(f32, f32)> = []
+        for i in 0..n {
+            let (x, y) = g.from_photo(s.desk.line[i * 4].to_f64(), s.desk.line[i * 4 + 1].to_f64())
+            pts.push((x.to_f32() * st.w - st.see.x, y.to_f32() * st.h - st.see.y))
+        }
+        let ink = ui.Color.from_rgb(0xff4d3d, if s.desk.fixing != 0 { 0.3 } else { 0.5 })
+        v.stack("line", ui.Box { style: v.style(ui.Style { clip_children: true }), ..fixed(w, h) }) { mut v =>
+            let rows = covered(pts, (s.desk.line[2].to_f64() / s.brush_point()).to_f32(), h)
+            let row: u64 = 0
+            for spans in rows {
+                for (from, to) in spans {
+                    let left = std.f32.max(from, 0.0)
+                    if to > left && left < w { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, row.to_f32(), std.f32.min(to, w) - left, 1.0), fill: ink }) }
+                }
+                row += 1
+            }
+        }
+    }
+    if s.desk.hover is .Some((x, y)) {
+        if s.desk.fixing == 0 {
+            v.canvas("brush", ui.Size { w, h }) { mut g, _now =>
+                g.arc(at(x, y), s.desk.brush / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.5, ink: ui.Color.from_rgb(DIM, 0.5) })
+                g.arc(at(x, y), s.desk.brush / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.5, ink: rgb(0xffffff) })
+            }
+            v.decorative()
+        }
+        return
+    }
+    let spots = s.repair_spots()
+    for i in 0..spots.len() {
+        let (x, y) = spots[i]
+        if x < 0.0 || y < 0.0 || x > w || y > h { continue }
+        v.row("n$i", ui.Box { pad: ui.Insets { left: std.num.clamp(x - 12.0, 0.0, std.num.max(w - 28.0, 0.0)), top: std.num.clamp(y - 11.0, 0.0, std.num.max(h - 22.0, 0.0)), specified: true }, ..ui.Box.fill() }) { mut v => tag(mut v, "t", "${i + 1}") }
     }
 }
 
@@ -195,19 +258,51 @@ priv fn bar(mut v: ui.View<Msg>) -> ui.Box {
 
 priv fn tools(s: State, mut v: ui.View<Msg>) {
     v.row("tools", bar(mut v)) { mut v =>
-        let bare = s.film_w() < 700.0
+        let bare = s.film_w() < 800.0
+        let tight = s.film_w() < 660.0
         button(mut v, "undo", "Undo", ButtonLook { symbol: "arrow.uturn.backward", off: !s.can_undo(), bare }, act(.Undo))
         button(mut v, "redo", "Redo", ButtonLook { symbol: "arrow.uturn.forward", off: !s.can_redo(), bare }, act(.Redo))
         v.space()
-        button(mut v, "crop", "Crop", ButtonLook { symbol: "crop" }, act(.Crop))
+        button(mut v, "crop", "Crop", ButtonLook { symbol: "crop", bare: tight }, act(.Crop))
+        button(mut v, "mend", "Repair", ButtonLook { symbol: "bandage", bare: tight }, act(.Mend))
         button(mut v, "original", "Original", ButtonLook { symbol: "photo", lit: s.desk.original }, act(.Original))
         button(mut v, "compare", "Compare", ButtonLook { symbol: "square.split.2x1", lit: s.desk.compare }, act(.Compare))
         button(mut v, "zoom", "Zoom 2×", ButtonLook { symbol: "plus.magnifyingglass", lit: s.desk.zoom }, act(.Zoom))
         // In a narrow window the divider is dragged on the photo only.
-        let room = std.num.min(270.0, s.film_w() - 690.0)
+        let room = std.num.min(270.0, s.film_w() - 785.0)
         if s.desk.compare && room >= 80.0 {
             words(mut v, "Divider", 13.0, ui.FACE_REGULAR, TEXT)
             slider(mut v, "divider", "Divider", (s.desk.wipe * 100.0).to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w: room, zero: (s.desk.wipe * 100.0).to_f32(), unit: "%" }) { x, _last => act(.Wipe { to: x.to_f64() / 100.0 }) }
+        }
+    }
+}
+
+priv fn mend_tools(s: State, mut v: ui.View<Msg>) {
+    v.row("tools", bar(mut v)) { mut v =>
+        let bare = s.film_w() < 800.0
+        button(mut v, "undo", "Undo", ButtonLook { symbol: "arrow.uturn.backward", off: !s.can_undo(), bare }, act(.Undo))
+        button(mut v, "redo", "Redo", ButtonLook { symbol: "arrow.uturn.forward", off: !s.can_redo(), bare }, act(.Redo))
+        words(mut v, "Brush size", 13.0, ui.FACE_REGULAR, TEXT)
+        slider(mut v, "brush", "Brush size", s.desk.brush, Track { min: BRUSH_MIN, max: BRUSH_MAX, step: 1.0, w: std.num.clamp(s.film_w() - 520.0, 80.0, 200.0), zero: BRUSH_MIN, unit: "" }) { x, _last => act(.Brush { to: x }) }
+        v.space()
+        button(mut v, "zoom", "Zoom 2×", ButtonLook { symbol: "plus.magnifyingglass", lit: s.desk.zoom, bare }, act(.Zoom))
+        button(mut v, "done", "Done", ButtonLook { primary: true }, act(.Mend))
+    }
+}
+
+/// The panel while the Repair tool is open: what to do, and the repairs so far.
+priv fn repairs(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("repairs", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        words(mut v, "Repair", 13.0, ui.FACE_SEMIBOLD, TEXT)
+        for (key, line) in [("a", "Brush over something to remove it."), ("b", "Cover all of it, and its shadow."), ("c", "For large things, draw a ring around them.")] {
+            v.row(key, ui.Box { w: pt(w), h: .Hug }) { mut v => words(mut v, line, 13.0, ui.FACE_REGULAR, MUTED) }
+        }
+        for i in 0..s.desk.edit.repairs.len() {
+            v.row_ix(i, ui.Box { w: pt(w), h: pt(32.0), align: .Center }) { mut v =>
+                words(mut v, "Repair ${i + 1}", 13.0, ui.FACE_REGULAR, TEXT)
+                v.space()
+                button(mut v, "drop", "Remove", ButtonLook { h: 28.0, off: s.desk.fixing != 0 }, act(.DropRepair { ix: i }))
+            }
         }
     }
 }
@@ -292,7 +387,7 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
             if !s.desk.histogram.is_none() { v.image("image", ui.Size { w, h: HIST_H }, s.desk.histogram) }
             v.describe_image("Histogram")
         }
-        v.scroll("sections", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v => sections(s, mut v, w - 32.0) }
+        v.scroll("sections", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v => if s.desk.mending { repairs(s, mut v, w - 32.0) } else { sections(s, mut v, w - 32.0) } }
         v.rect("edge", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(0x111111)) }) })
         v.col("ends", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
             let busy = s.cropping()

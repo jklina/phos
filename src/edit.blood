@@ -104,6 +104,11 @@ pub struct Crop { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 1.0, pub h: f
 @derive(Eq, Show)
 pub struct Look { pub id: str, pub name: str, pub amount: f64 = 100.0 }
 
+/// Something taken out of the photo: the number of its patch in the database, and where it lies, 0-1
+/// across the photo as it was before turning and cropping.
+@derive(Copy, Eq, Show)
+pub struct Repair { pub id: u32, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
 @derive(Eq)
 pub struct Edit {
     pub p: Vec<f64>
@@ -117,6 +122,8 @@ pub struct Edit {
     pub preset: str = ""
     pub strength: f64 = 100.0
     pub look: Option<Look> = .None
+    /// In the order they were made. They belong to this photo, like its crop.
+    pub repairs: Vec<Repair> = []
 }
 
 pub fn Edit.new() -> Edit {
@@ -136,7 +143,7 @@ pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
 pub fn Edit.is_plain(e: Edit) -> bool {
     let plain = Edit.new()
     e.p == plain.p && e.curve == plain.curve && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip
-        && e.look is .None
+        && e.look is .None && e.repairs.is_empty()
 }
 
 /// Whether drawing it takes a depth map.
@@ -242,7 +249,7 @@ pub fn curve_table(pts: [CurvePoint], steps: u64) -> Vec<f32> {
 /// What the shader needs to draw `e` on a `w` by `h` photo. `look` is a table given to
 /// `Native.look_put`, or 0.
 pub fn Edit.recipe(e: Edit, g: Geometry, look: u32) -> Recipe {
-    let r = Recipe { look }
+    let r = Recipe { look, mended: if e.repairs.is_empty() { 0 } else { 1 } }
     for i in 0..6 { r.geo[i] = g.m[i].to_f32() }
     for ix in 0..SETTINGS {
         r.v[ix] = (if ix == EXPOSURE || is_hue(ix) { e.p[ix] } else { e.p[ix] / 100.0 }).to_f32()
@@ -314,8 +321,13 @@ pub fn Edit.to_text(e: Edit) -> str {
     }
     let look = "null"
     if e.look is .Some(l) { look = "{\"id\":${std.json.encode(l.id)},\"name\":${std.json.encode(l.name)},\"amount\":${l.amount}}" }
+    let repairs = ""
+    for r in e.repairs {
+        if !repairs.is_empty() { repairs.push(",") }
+        repairs.push("{\"patch\":${r.id},\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}")
+    }
     let crop = "{\"x\":${e.crop.x},\"y\":${e.crop.y},\"w\":${e.crop.w},\"h\":${e.crop.h}}"
-    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip},\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look}"
+    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip},\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}}"
 }
 
 /// Reads `to_text` back. Unknown settings are skipped and values are held to their ranges.
@@ -341,18 +353,24 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
     if doc.opt_field("look")? is .Some(l) && !(l.kind()? is .Null) {
         e.look = .Some(Look { id: l.field("id")?.as_str()?, name: l.field("name")?.as_str()?, amount: l.field("amount")?.as_f64()? })
     }
+    if doc.opt_field("repairs")? is .Some(list) {
+        let all = list
+        while all.next_elem()? is .Some(r) {
+            e.repairs.push(Repair { id: r.field("patch")?.as_u64()?.to_u32(), x: r.field("x")?.as_f64()?, y: r.field("y")?.as_f64()?, w: r.field("w")?.as_f64()?, h: r.field("h")?.as_f64()? })
+        }
+    }
     e
 }
 
 // ---- parts that go together ----
 
-/// `e` with everything but crop, straighten, rotate and flip taken from `from`.
+/// `e` with everything but crop, straighten, rotate, flip and repairs taken from `from`.
 pub fn Edit.with_looks(e: Edit, from: Edit) -> Edit {
-    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, ..from.clone() }
+    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, repairs: e.repairs.clone(), ..from.clone() }
 }
 
-/// Only the crop, straighten, rotate and flip of `e`: the photo without adjustments.
-pub fn Edit.shape_only(e: Edit) -> Edit { e.with_looks(Edit.new()) }
+/// Only the crop, straighten, rotate and flip of `e`: the photo without adjustments and repairs.
+pub fn Edit.shape_only(e: Edit) -> Edit { Edit { repairs: [], ..e.with_looks(Edit.new()) } }
 
 /// "None", "Custom", a preset's name, or "Golden Hour + teal" when there is a look.
 pub fn Edit.summary(e: Edit) -> str {

@@ -277,6 +277,7 @@ priv fn Link.draw(mut l: Link, mut s: State, mut looks: Looks, mut d: Disk) need
         }
         l.calls[0].line("T", std.json.encode("$name: Photos has no picture of it on this Mac right now."))
     } else {
+        let look = looks.ready(mut d, j.image, edit, false)
         if edit.wants_depth() {
             let is = Native.depth_want(j.image, 1)
             if is != DEPTH_READY && is != DEPTH_NONE && now - j.since < WAIT_NS {
@@ -286,7 +287,7 @@ priv fn Link.draw(mut l: Link, mut s: State, mut looks: Looks, mut d: Disk) need
         }
         let most = std.f64.min(j.edge.to_f64(), if j.small { 480.0 } else { long })
         let (w, h) = g.fit(std.num.max(most.to_u32(), 1))
-        let px = develop(j.image, edit.recipe(g, looks.find(mut d, edit)), curve_table(edit.curve, CURVE_STEPS), w, h, Tile { w, h })
+        let px = develop(j.image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), w, h, Tile { w, h })
         Native.image_drop(j.image)
         let jpeg: Vec<u8> = if px.is_empty() { [] } else { image.jpeg_encode_420(image.Image { w, h, pixels: move px }, 82) ?? [] }
         if jpeg.is_empty() { l.calls[0].line("T", std.json.encode("$name: Safelight couldn’t draw it.")) } else {
