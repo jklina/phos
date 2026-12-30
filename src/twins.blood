@@ -114,7 +114,7 @@ pub fn Prints.sets(p: Prints, ratio: [f32]) -> Vec<Vec<u32>> {
 pub fn State.twins_due(s: State) -> bool {
     let n = s.sight.prints.keys.len()
     if !s.open || n == 0 || (s.twins_of == n && !s.twins_old) { return false }
-    s.sight.flying == 0 || (s.source is .Duplicates && (s.twins_old || n >= s.twins_of + 1000))
+    s.sight.flying == 0 || (s.source is .Duplicates | .Similar && (s.twins_old || n >= s.twins_of + 1000))
 }
 
 /// The user did something with this photo that a copy of it wouldn't have.
@@ -155,24 +155,28 @@ pub fn State.find_twins(mut s: State) {
     if s.source is .Duplicates { s.refresh() }
 }
 
-/// Copies besides the one to keep in each set, for the sidebar.
-pub fn State.count_extras(s: State) -> u64 {
-    let out: u64 = 0
-    for set in s.twins {
+/// Photos in sets, and sets, without what is gone or archived.
+pub fn State.count_sets(s: State, sets: [Vec<u32>]) -> (u64, u64) {
+    let all: u64 = 0
+    let some: u64 = 0
+    for set in sets {
         let n: u64 = 0
         for k in set { if s.asset(k) is .Some(_) && !s.archived(k) { n += 1 } }
-        if n > 1 { out += n - 1 }
+        if n > 1 {
+            all += n
+            some += 1
+        }
     }
-    out
+    (all, some)
 }
 
 /// `keys` set by set, without those that are alone, and where each set starts.
-pub fn State.in_sets(s: State, keys: [u32]) -> (Vec<u32>, Vec<u64>) {
+pub fn State.in_sets(s: State, sets: [Vec<u32>], keys: [u32]) -> (Vec<u32>, Vec<u64>) {
     let in = Vec.filled<bool>(s.at.len(), false)
     for k in keys { in[k.to_u64()] = true }
     let out: Vec<u32> = []
     let starts: Vec<u64> = []
-    for set in s.twins {
+    for set in sets {
         let here: Vec<u32> = [k for k in set if k.to_u64() < in.len() && in[k.to_u64()]]
         if here.len() < 2 { continue }
         starts.push(out.len())
@@ -205,4 +209,79 @@ pub fn State.pick_extras(mut s: State) -> str {
     s.only(first)
     s.picked = move picked
     if left == 0 { "${photos_text(n)} selected. Press A to archive." } else { "${photos_text(n)} selected. ${grouped(left)} with your stars, tags, album or edits left out." }
+}
+
+// ---- similar shots ----
+
+/// Seconds between one shot and the next.
+priv const SHOTS_APART: f64 = 60.0
+/// How alike a shot has to be to the one before, and to the first of its set. On the stock photos,
+/// moved and closer versions of a scene score 0.87 and more, different scenes up to 0.79.
+priv const SHOT_NEXT: f32 = 0.88
+priv const SHOT_FIRST: f32 = 0.82
+/// Two people or scenes may take turns, so this many sets stay open.
+priv const SHOTS_OPEN: u64 = 3
+
+/// Finds sets of similar shots, newest set first, each in the order it was taken. `when` has the time by
+/// key, 0 when unknown. Of copies only the best takes part. Call it after `find_twins`.
+pub fn State.find_shots(mut s: State, when: [f64]) {
+    let extra = Vec.filled<bool>(s.at.len(), false)
+    for set in s.twins { for i in 1..set.len() { if set[i].to_u64() < extra.len() { extra[set[i].to_u64()] = true } } }
+    let sets: Vec<Vec<u32>> = []
+    for a in s.assets {
+        let k = a.key.to_u64()
+        if k >= when.len() || when[k] == 0.0 || extra[k] || !s.sight.has(a.key) { continue }
+        let home: Option<u64> = .None
+        let near: f32 = 0.0
+        for i in sets.len() - std.num.min(sets.len(), SHOTS_OPEN)..sets.len() {
+            let last = sets[i][sets[i].len() - 1]
+            if when[k] - when[last.to_u64()] > SHOTS_APART { continue }
+            let fit = s.sight.alike(last, a.key)
+            if fit >= SHOT_NEXT && fit > near && s.sight.alike(sets[i][0], a.key) >= SHOT_FIRST {
+                near = fit
+                home = .Some(i)
+            }
+        }
+        if home is .Some(i) { sets[i].push(a.key) } else { sets.push([a.key]) }
+    }
+    let shots: Vec<Vec<u32>> = [x.clone() for x in sets if x.len() > 1]
+    shots.reverse()
+    s.shots = move shots
+    s.recount()
+    if s.source is .Similar { s.refresh() }
+}
+
+/// The photos that share a set in the grid with a selected one and aren't selected themselves.
+pub fn State.others(s: State) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !(s.source is .Similar) { return out }
+    for i in 0..s.starts.len() {
+        let end = if i + 1 < s.starts.len() { s.starts[i + 1] } else { s.shown.len() }
+        let any = false
+        for k in s.shown[s.starts[i]..end] { if s.picked.contains(k) { any = true } }
+        if !any { continue }
+        for k in s.shown[s.starts[i]..end] { if !s.picked.contains(k) { out.push(k) } }
+    }
+    out
+}
+
+/// Archives `others`, so that the selected photos are what is left of their sets.
+pub fn State.keep_picked(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let keys = s.others()
+    if keys.is_empty() { return }
+    let next = std.u64.MAX
+    for k in s.picked.items_view() { next = std.num.min(next, s.index(k) ?? std.u64.MAX) }
+    let done = s.change_all([s.to_be(.Archived, k, 0, "1") for k in keys], false, "")
+    // On to the set that took its place.
+    if s.index(s.active) is .None {
+        s.picked.clear()
+        if s.shown.is_empty() { s.active = 0 } else {
+            let at: u64 = 0
+            for i in s.starts { if i <= next { at = i } }
+            s.only(s.shown[at])
+        }
+    }
+    if done.is_empty() { return }
+    s.say("Archived ${photos_text(done.len())}", mut cmds)
+    s.undo_changes = done
 }

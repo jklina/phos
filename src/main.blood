@@ -1014,7 +1014,10 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         if s.recalled && s.twins_due() {
             let start = std.perf.now_ns()
             s.find_twins()
-            log("${s.twins.len()} sets of copies in ${(std.perf.now_ns() - start) / 1_000_000} ms")
+            let when = Vec.filled<f64>(s.at.len(), 0.0)
+            for a in s.assets { when[a.key.to_u64()] = Native.when(a.key) }
+            s.find_shots(when)
+            log("${s.twins.len()} sets of copies and ${s.shots.len()} of similar shots in ${(std.perf.now_ns() - start) / 1_000_000} ms")
             r.invalidate(ui.app.MAIN)
         }
         // As a message, so that what it says goes away again after a while.
@@ -1092,7 +1095,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == 5 { stage_later(mut s, scene) }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
-            if settled == if scene == "twins" || scene.starts_with("editdepth") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
+            if settled == if scene == "twins" || scene == "similar" || scene.starts_with("editdepth") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
                 let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(shot) }
                 return 0
             }
@@ -1313,8 +1316,8 @@ priv fn stage_scene(mut s: State, scene: str) {
         s.pick(s.shown[1], .Toggle)
         s.pick(s.shown[row.end - 1], .Toggle)
         s.scroll_to(row.y - 4.0)
-    } else if scene == "twins" {
-        s.source = .Duplicates
+    } else if scene == "twins" || scene == "similar" {
+        s.source = if scene == "twins" { .Duplicates } else { .Similar }
         s.refresh()
     } else if scene == "sort" {
         s.menu = .Sort

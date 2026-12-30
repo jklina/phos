@@ -392,6 +392,13 @@ uint64_t sl_taken(uint32_t key, uint8_t *out, uint64_t cap) {
     }
 }
 
+double sl_when(uint32_t key) {
+    @autoreleasepool {
+        SLItem *it = sl_item(key);
+        return it && it->date ? it->date.timeIntervalSince1970 : 0;
+    }
+}
+
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         NSString *s = [string_of(text, len) stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch

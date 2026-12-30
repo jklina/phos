@@ -64,6 +64,7 @@ pub extern service Native {
     fn id_of(key: u32, mut out: [u8]) -> u64 = "sl_id_of"
     fn photo_name(key: u32, mut out: [u8]) -> u64 = "sl_photo_name"
     fn taken(key: u32, mut out: [u8]) -> u64 = "sl_taken"
+    fn when(key: u32) -> f64 = "sl_when"
     fn fold(text: [u8], mut out: [u8]) -> u64 = "sl_fold"
     fn name_put(key: u32, name: [u8]) = "sl_name_put"
     fn names_load() = "sl_names_load"

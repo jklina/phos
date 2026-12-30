@@ -37,6 +37,8 @@ pub enum Source {
     Archived
     /// Pictures that are there more than once.
     Duplicates
+    /// Shots of the same scene, taken one after the other.
+    Similar
     /// An album in Photos, which Safelight can only show.
     Album { id: u32 }
     /// An album made in Safelight.
@@ -159,6 +161,8 @@ pub enum Msg {
     SeeSwitch
     /// Selects all but the best of each set of copies.
     PickExtras
+    /// Archives the photos next to the selected ones in their sets.
+    KeepPicked
     /// Rates one photo; its current rating again clears it.
     Star { key: u32, n: u8 }
     /// Rates the selection.
@@ -255,6 +259,9 @@ pub struct State {
     pub twins_of: u64 = 0
     pub twins_old: bool = false
     pub extras: u64 = 0
+    /// Similar shots, found along with the copies, and how many photos that is.
+    pub shots: Vec<Vec<u32>> = []
+    pub similar: u64 = 0
     /// Where each set starts in `shown`, when it is grouped.
     pub starts: Vec<u64> = []
 
@@ -360,6 +367,7 @@ pub fn State.grid_h(s: State) -> f32 {
 pub fn State.note(s: State) -> str {
     if s.source is .Archived { "Hidden everywhere else in Safelight, still in Apple Photos. Deleted ones stay in Recently Deleted there for about 30 days." }
         else if s.source is .Duplicates { if s.shown.is_empty() { "" } else { "The same picture more than once. The one to keep comes first." } }
+        else if s.source is .Similar { if s.shown.is_empty() { "" } else { "Taken close together. Select the ones to keep in a row." } }
         else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
 }
 
@@ -406,6 +414,7 @@ pub fn State.title(s: State) -> str {
         .Rejected => "Rejected"
         .Archived => "Archived"
         .Duplicates => "Duplicates"
+        .Similar => "Similar shots"
         .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
         .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
@@ -453,7 +462,7 @@ fn State.refilter(mut s: State) {
         let key = if by_name { s.name_order[i] } else if s.sort is .Oldest { s.assets[i].key } else { s.assets[n - 1 - i].key }
         let .Some(a) = s.asset(key) else { continue }
         let keep = match s.source {
-            .All | .Archived | .Duplicates => true
+            .All | .Archived | .Duplicates | .Similar => true
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
@@ -484,8 +493,8 @@ fn State.refilter(mut s: State) {
         for k in by_fit(alike, ranks) { keys.push(k) }
     }
     s.starts.clear()
-    if s.source is .Duplicates {
-        let (sets, starts) = s.in_sets(keys)
+    if s.source is .Duplicates | .Similar {
+        let (sets, starts) = s.in_sets(if s.source is .Similar { s.shots } else { s.twins }, keys)
         keys = move sets
         s.starts = move starts
     }
@@ -529,7 +538,9 @@ fn State.recount(mut s: State) {
     s.picks = picks
     s.rejected = rejected
     s.archive = archive
-    s.extras = s.count_extras()
+    let (all, sets) = s.count_sets(s.twins)
+    s.extras = all - sets
+    s.similar = s.count_sets(s.shots).0
     for i in 0..s.albums.len() { s.albums[i].hidden = s.hidden_in(s.albums[i].keys) }
     for i in 0..s.own.len() { s.own[i].hidden = s.hidden_in(s.own[i].keys) }
     for i in 0..s.tags.len() { s.tags[i].hidden = s.hidden_in(s.tags[i].keys) }
@@ -981,6 +992,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let news = s.pick_extras()
             s.say(news, mut cmds)
         }
+        .KeepPicked => s.keep_picked(mut cmds)
         .SeeSwitch => {
             s.sight.off = !s.sight.off
             s.todo.push(.SavePrefs)

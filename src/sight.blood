@@ -109,6 +109,18 @@ pub fn Sight.landed(mut g: Sight) {
     if g.left > 0 { g.left -= 1 }
 }
 
+/// How alike two photos are, up to 1; 0 when one of them hasn't been looked at.
+pub fn Sight.alike(g: Sight, a: u32, b: u32) -> f32 {
+    if !g.placed(a) || !g.placed(b) { return 0.0 }
+    let i = g.row_at[a.to_u64()].to_u64() - 1
+    let j = g.row_at[b.to_u64()].to_u64() - 1
+    let one = g.rows[i * SIGHT_N..(i + 1) * SIGHT_N]
+    let two = g.rows[j * SIGHT_N..(j + 1) * SIGHT_N]
+    let sum: i32 = 0
+    for k in 0..SIGHT_N { sum += (one[k].to_i32() - 128) * (two[k].to_i32() - 128) }
+    sum.to_f32() / (g.long[i] * g.long[j])
+}
+
 // ---- descriptions ----
 
 pub fn Sight.knows(g: Sight, text: str) -> bool {

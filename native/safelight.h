@@ -62,6 +62,7 @@ uint32_t sl_key_of(const uint8_t *id, uint64_t len);        // 0 when Photos has
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap);   // its localIdentifier
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap);   // its original filename
 uint64_t sl_taken(uint32_t key, uint8_t *out, uint64_t cap);  // "2026-12-29 14:05", or nothing
+double   sl_when(uint32_t key);                              // when it was taken, seconds since 1970; 0 if unknown
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap);  // no case, no accents
 void     sl_name_put(uint32_t key, const uint8_t *name, uint64_t len);  // a name read in an earlier run
 void     sl_names_load(void);                               // reads the names not known yet

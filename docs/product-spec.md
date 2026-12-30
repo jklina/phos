@@ -34,7 +34,7 @@ Name, a Library / Edit / Presets switch in the center, then search (Library only
 
 ## Library (`04`–`06`)
 
-**Sidebar.** Library: All photos, Favorites, Edited, Picks, Rejected, Duplicates, Archived. Albums: each with its count, then New album. Tags: each with its count, once there are any. Add a heading or icon that separates Photos albums from Safelight albums.
+**Sidebar.** Library: All photos, Favorites, Edited, Picks, Rejected, Duplicates, Similar shots, Archived. Albums: each with its count, then New album. Tags: each with its count, once there are any. Add a heading or icon that separates Photos albums from Safelight albums.
 
 **New album.** Asks "Album name". Empty: "Enter a name to save it." Taken, ignoring case: "You already have an album with that name." The new album opens.
 
@@ -53,6 +53,8 @@ Name, a Library / Edit / Presets switch in the center, then search (Library only
 **Archive.** `A`, a button, or the Photo menu. Archived photos show only under Archived and are in no other count. The next photo is selected, and the message has Undo. Nothing changes in Photos.
 
 **Duplicates.** The same picture saved more than once, also when a copy is smaller, was saved again or has another file type. Each set gets its own row, newest set first. The one to keep comes first: the largest, then one with the user's stars, tags, album or edits, then one in an Apple Photos album, then the oldest. "Select extras" selects the others, except any with the user's stars, Pick, favorite, title, tags, album or edits; it changes nothing until they are archived. Burst shots and cropped or adjusted versions aren't duplicates. The number in the sidebar is how many extras there are.
+
+**Similar shots.** The same scene taken again within a minute, each set on its own row in the order taken, newest set first. The user selects the ones to keep, in one row or several; "Archive the others" archives the rest of those rows and goes on to the next, with Undo. Rows without a selected photo are left alone. Exact copies are only under Duplicates. The number in the sidebar is how many photos are in sets.
 
 **Delete from Photos.** Only in Archived, for the selected photos. macOS asks each time, then Photos keeps them in Recently Deleted for about 30 days, on every device that shares the iCloud library. Safelight keeps its record of them in case they are recovered. AI apps can't do this.
 

@@ -233,6 +233,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         source(s, mut v, "picks", .Picks, "flag", "Picks", s.picks)
         source(s, mut v, "rejected", .Rejected, "xmark", "Rejected", s.rejected)
         source(s, mut v, "duplicates", .Duplicates, "square.on.square", "Duplicates", s.extras)
+        source(s, mut v, "similar", .Similar, "photo.stack", "Similar shots", s.similar)
         source(s, mut v, "archived", .Archived, "archivebox", "Archived", s.archive)
         looking(s, mut v)
         if !s.albums.is_empty() {
@@ -328,6 +329,7 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
         v.row("limited", ui.Box { h: pt(NOTE_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
             words(mut v, s.note(), 13.0, ui.FACE_REGULAR, MUTED)
             if s.source is .Duplicates { button(mut v, "extras", "Select extras", ButtonLook { h: 28.0 }, .PickExtras) }
+            else if s.source is .Similar { button(mut v, "others", "Archive the others", ButtonLook { h: 28.0, off: s.others().is_empty() }, .KeepPicked) }
             else if !(s.source is .Archived) { button(mut v, "more", "Open System Settings", ButtonLook { h: 28.0 }, .Settings) }
         }
     }
@@ -363,6 +365,7 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
                 .Own { .. } => "Select photos in your library, then choose Add to album."
                 .Album { .. } => "This album has no photos in it."
                 .Duplicates => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No picture is in your library more than once." }
+                .Similar => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No shots of the same scene were taken within a minute of each other." }
                 .Archived => "Select photos and press A to archive them."
                 .Tag { .. } => "No photo has this tag now."
                 _ => "Photos show up here as you flag, favorite or edit them."
