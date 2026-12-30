@@ -18,6 +18,7 @@
 @interface SLAlbum : NSObject {
 @public
     uint32_t aid;
+    BOOL shared;
     NSString *title;
     NSData *keys;
 }
@@ -85,6 +86,25 @@ static PHFetchOptions *images_by_date(void) {
     return fo;
 }
 
+static SLItem *item_of(PHAsset *a) {
+    SLItem *it = [SLItem new];
+    it->lid = a.localIdentifier;
+    it->key = id_for(g_key_of, it->lid);
+    it->asset = a;
+    it->date = a.creationDate;
+    it->w = (uint32_t)a.pixelWidth;
+    it->h = (uint32_t)a.pixelHeight;
+    it->favorite = a.favorite;
+    it->shot = (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) != 0;
+    return it;
+}
+
+static void sort_by_date(NSMutableArray<SLItem *> *items) {
+    [items sortWithOptions:NSSortStable usingComparator:^(SLItem *a, SLItem *b) {
+        return [a->date ?: NSDate.distantPast compare:b->date ?: NSDate.distantPast];
+    }];
+}
+
 // Runs on g_lib_q, the only place that writes the snapshot and the id tables.
 static void read_library(void) {
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
@@ -95,15 +115,7 @@ static void read_library(void) {
     NSMutableArray<SLItem *> *items = [NSMutableArray arrayWithCapacity:g_all.count];
     NSMutableDictionary<NSNumber *, SLItem *> *by = [NSMutableDictionary dictionaryWithCapacity:g_all.count];
     [g_all enumerateObjectsUsingBlock:^(PHAsset *a, NSUInteger i, BOOL *stop) {
-        SLItem *it = [SLItem new];
-        it->lid = a.localIdentifier;
-        it->key = id_for(g_key_of, it->lid);
-        it->asset = a;
-        it->date = a.creationDate;
-        it->w = (uint32_t)a.pixelWidth;
-        it->h = (uint32_t)a.pixelHeight;
-        it->favorite = a.favorite;
-        it->shot = (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) != 0;
+        SLItem *it = item_of(a);
         [items addObject:it];
         by[@(it->key)] = it;
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -117,25 +129,36 @@ static void read_library(void) {
 
     NSMutableArray<SLAlbum *> *albums = [NSMutableArray new];
     NSMutableArray *members = [NSMutableArray new];
+    NSUInteger shared = 0;
     for (PHAssetCollection *c in g_colls) {
         PHFetchResult<PHAsset *> *in = [PHAsset fetchAssetsInAssetCollection:c options:images_by_date()];
         [members addObject:in];
         NSMutableData *keys = [NSMutableData dataWithCapacity:in.count * 4];
+        SLAlbum *al = [SLAlbum new];
+        al->shared = c.assetCollectionSubtype == PHAssetCollectionSubtypeAlbumCloudShared;
         for (PHAsset *a in in) {
             NSNumber *k;
             LOCKED(k = g_key_of[a.localIdentifier]);
+            if (al->shared && !by[k ?: @0]) {  // the library itself leaves these out
+                SLItem *it = item_of(a);
+                it->shared = YES;
+                k = @(it->key);
+                by[k] = it;
+                [items addObject:it];
+                shared++;
+            }
             if (k) { uint32_t v = k.unsignedIntValue; [keys appendBytes:&v length:4]; }
         }
-        SLAlbum *al = [SLAlbum new];
         al->aid = id_for(g_album_id, c.localIdentifier);
         al->title = c.localizedTitle ?: @"Untitled";
         al->keys = keys;
         [albums addObject:al];
     }
     [albums sortUsingComparator:^(SLAlbum *a, SLAlbum *b) { return [a->title localizedStandardCompare:b->title]; }];
+    if (shared) sort_by_date(items);
     g_members = members;
     LOCKED(g_items = items; g_by_key = by; g_albums = albums);
-    printf("library: %lu photos in %.0f ms, %lu albums, %.0f ms in all\n", items.count, photos_ms, albums.count,
+    printf("library: %lu photos in %.0f ms, %lu more in shared albums, %lu albums, %.0f ms in all\n", items.count - shared, photos_ms, shared, albums.count,
            (CFAbsoluteTimeGetCurrent() - t0) * 1000);
     fflush(stdout);
     sl_push_event((sl_event){.kind = SL_EV_LIBRARY, .count = items.count});
@@ -251,6 +274,26 @@ static BOOL read_stock(void) {
         al->keys = keys;
         [albums addObject:al];
     }
+    // Three more that are only in a shared album.
+    SLAlbum *al = [SLAlbum new];
+    al->aid = (uint32_t)albums.count + 1;
+    al->title = @"Family";
+    al->shared = YES;
+    NSMutableData *keys = [NSMutableData new];
+    for (NSUInteger i = 0; i < MIN(3, base.count); i++) {
+        SLItem *b = base[i], *it = [SLItem new];
+        it->path = b->path; it->date = b->date; it->name = b->name; it->w = b->w; it->h = b->h;
+        it->shared = YES;
+        it->lid = [NSString stringWithFormat:@"stock/shared/%lu", i];
+        it->key = id_for(g_key_of, it->lid);
+        [items addObject:it];
+        by[@(it->key)] = it;
+        [keys appendBytes:&it->key length:4];
+    }
+    al->keys = keys;
+    [albums addObject:al];
+    sort_by_date(items);
+    n = items.count;
     LOCKED(g_items = items; g_by_key = by; g_albums = albums);
     sl_push_event((sl_event){.kind = SL_EV_LIBRARY, .count = n});
     return YES;
@@ -276,7 +319,7 @@ uint64_t sl_library_copy(sl_asset *out, uint64_t cap) {
     uint64_t i = 0;
     for (SLItem *it in items) {
         if (i >= cap) break;
-        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite, it->shot};
+        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite, it->shot, it->shared};
     }
     return items.count;
 }
@@ -304,7 +347,7 @@ static SLAlbum *album_at(uint32_t ix) {
 uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap) {
     SLAlbum *a = album_at(ix);
     if (!a) return 0;
-    *out = (sl_album){a->aid, (uint32_t)(a->keys.length / 4), (uint32_t)copy_text(a->title, title, cap)};
+    *out = (sl_album){a->aid, (uint32_t)(a->keys.length / 4), (uint32_t)copy_text(a->title, title, cap), a->shared};
     return 1;
 }
 
@@ -736,7 +779,8 @@ void sl_delete_photos(const uint32_t *keys, uint64_t n) {
         NSMutableArray<PHAsset *> *assets = [NSMutableArray new];
         for (uint64_t i = 0; i < n; i++) {
             SLItem *it = sl_item(keys[i]);
-            if (!it || !it->asset || ![it->asset canPerformEditOperation:PHAssetEditOperationDelete]) {
+            // What is in a shared album would go for everyone.
+            if (!it || !it->asset || it->shared || ![it->asset canPerformEditOperation:PHAssetEditOperationDelete]) {
                 sl_push_event((sl_event){.kind = SL_EV_DELETED, .status = 2, .count = n});
                 return;
             }

@@ -223,7 +223,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.scroll("side", ui.Box { w: pt(SIDE_W), h: .Fill, gap: 0.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
         heading(mut v, "Library")
-        source(s, mut v, "all", .All, "photo", "All photos", s.assets.len() - std.num.min(s.archive, s.assets.len()))
+        source(s, mut v, "all", .All, "photo", "All photos", s.mine - std.num.min(s.archive, s.mine))
         source(s, mut v, "fav", .Favorites, "heart", "Favorites", s.favorites)
         source(s, mut v, "edited", .Edited, "slider.horizontal.3", "Edited", s.edited)
         source(s, mut v, "picks", .Picks, "flag", "Picks", s.picks)
@@ -233,10 +233,11 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         source(s, mut v, "screenshots", .Screenshots, "camera.viewfinder", "Screenshots", s.screenshots)
         source(s, mut v, "archived", .Archived, "archivebox", "Archived", s.archive)
         looking(s, mut v)
-        if !s.albums.is_empty() {
-            v.spacer("gap", .Fill, pt(12.0))
-            heading(mut v, "Albums in Photos")
-            for a in s.albums { source(s, mut v, "album${a.id}", .Album { id: a.id }, "rectangle.stack", a.title, a.keys.len() - a.hidden) }
+        for (shared, name) in [(false, "Albums in Photos"), (true, "Shared albums in Photos")] {
+            if !(s.albums.any { a => a.shared == shared }) { continue }
+            v.spacer("gap$name", .Fill, pt(12.0))
+            heading(mut v, name)
+            for a in s.albums { if a.shared == shared { source(s, mut v, "album${a.id}", .Album { id: a.id }, "rectangle.stack", a.title, a.keys.len() - a.hidden) } }
         }
         v.spacer("gap2", .Fill, pt(12.0))
         heading(mut v, "Albums")
@@ -264,7 +265,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
 /// How far looking at the photos for search has come. A few new photos aren't worth a line.
 priv fn looking(s: State, mut v: ui.View<Msg>) {
     if s.sight.broken || s.sight.left == 0 || (s.sight.left < 50 && !s.sight.off) { return }
-    let n = s.assets.len()
+    let n = s.mine
     v.row("looking", ui.Box { h: pt(44.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
             words(mut v, if s.sight.off { "Search is paused" } else { "Preparing search" }, 12.0, ui.FACE_REGULAR, MUTED)

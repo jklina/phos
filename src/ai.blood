@@ -81,7 +81,7 @@ priv fn date_in(v: std.json.Value, name: str) -> str fails { Bad } {
 
 priv fn State.photo_with(s: State, id: str) -> u32 needs { Native } fails { Bad } {
     let k = Native.key_of(std.bytes.of_str(id).view_of())
-    if k == 0 || s.asset(k) is .None { fail Bad.Because { why: "There is no photo with the id \"$id\". Ids come from find_photos." } }
+    if k == 0 || s.asset(k) is .None || s.is_shared(k) { fail Bad.Because { why: "There is no photo with the id \"$id\". Ids come from find_photos." } }
     k
 }
 
@@ -143,6 +143,7 @@ priv fn State.photo_json(s: State, key: u32) -> str needs { Native } {
 priv fn albums_json(albums: [Album]) -> str {
     let out = ""
     for a in albums {
+        if a.shared { continue }
         if !out.is_empty() { out.push(",") }
         out.push("{\"name\":${quoted(a.title)},\"photos\":${a.keys.len() - a.hidden}}")
     }
@@ -184,9 +185,10 @@ pub fn State.answer(mut s: State, app: str, tool: str, args: std.json.Value, at:
 }
 
 priv fn State.overview(s: State) -> str needs { Native } {
-    let n = s.assets.len()
-    let from = if n == 0 { "" } else { taken(s.assets[0].key) }
-    let to = if n == 0 { "" } else { taken(s.assets[n - 1].key) }
+    let n = s.mine
+    let mine: Vec<u32> = [a.key for a in s.assets if a.shared == 0]
+    let from = if n == 0 { "" } else { taken(mine[0]) }
+    let to = if n == 0 { "" } else { taken(mine[mine.len() - 1]) }
     let tags: Vec<Album> = []
     for t in s.tags { if !t.keys.is_empty() { tags.push(Album { id: t.id, title: t.title.clone(), keys: t.keys.clone(), hidden: t.hidden }) } }
     "{\"photos\":${n - std.num.min(s.archive, n)},\"archived\":${s.archive},\"oldest\":${quoted(from)},\"newest\":${quoted(to)},\"favorites\":${s.favorites},\"edited\":${s.edited},\"picks\":${s.picks},\"rejected\":${s.rejected},\"tags\":${albums_json(tags)},\"safelight_albums\":${albums_json(s.own)},\"apple_photos_albums_read_only\":${albums_json(s.albums)}}"
@@ -199,7 +201,7 @@ priv fn State.album_keys(s: State, name: str) -> Vec<u32> needs { Native } fails
     let found = false
     for list in [s.own.view_of(), s.albums.view_of()] {
         for a in list {
-            if a.fold != want { continue }
+            if a.fold != want || a.shared { continue }
             found = true
             for k in a.keys { out.push(k) }
         }
@@ -255,7 +257,7 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         let key = s.assets[if sort == "oldest" { i } else { n - 1 - i }].key
         let k = key.to_u64()
         let m = s.mark(key)
-        if m.archived != archived || m.rating < lo || m.rating > hi { continue }
+        if s.is_shared(key) || m.archived != archived || m.rating < lo || m.rating > hi { continue }
         if !flag.is_empty() && flag != flag_word(m.flag) { continue }
         if member is .Some(in) && !in[k] { continue }
         if tagged is .Some(in) && !in[k] { continue }

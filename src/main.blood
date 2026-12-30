@@ -23,7 +23,7 @@ priv fn read_library(mut s: State) needs { Native } {
         keys.truncate(have)
         let name = text_of(title, head.title_len.to_u64())
         let folded = fold(name)
-        albums.push(Album { id: head.id, title: name, keys, fold: folded })
+        albums.push(Album { id: head.id, title: name, keys, fold: folded, shared: head.shared == 1 })
     }
     s.set_library(move assets, move albums)
 }

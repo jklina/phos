@@ -11,6 +11,7 @@
     NSDate *date;
     uint32_t w, h;
     BOOL favorite, shot;    // shot: a screenshot
+    BOOL shared;            // only in a shared album, often someone else's
 }
 @end
 

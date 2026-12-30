@@ -207,3 +207,48 @@ test "titles, the archive and what AI apps did are kept, and older databases gai
         assert s.albums()?.len() == 1
     }
 }
+
+test "photos of a shared album show there and where they are put, and stay out of everything else" {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800, shot: 1, shared: if i == 2 { 1 } else { 0 } } for i in 0u32..4], [Album { id: 7, title: "Family", keys: [3], shared: true }])
+    assert s.shown.len() == 3 && s.mine == 3 && s.screenshots == 3 && !s.shown.contains(3)
+    s.source = .Screenshots
+    s.refresh()
+    assert s.shown.len() == 3
+    s.source = .Album { id: 7 }
+    s.refresh()
+    assert s.shown.len() == 1 && s.shown[0] == 3
+    s.only(3)
+    tell(mut s, .Rate { n: 5 })
+    tell(mut s, .SetFlag { flag: .Pick })
+    s.source = .Picks
+    s.refresh()
+    assert s.mark(3).rating == 5 && s.picks == 1 && s.shown.contains(3)
+    // Neither the user nor an undo can archive it, so nothing can delete it.
+    tell(mut s, .Archive)
+    assert !s.archived(3) && s.toast == "Photos in shared albums can’t be archived"
+    assert s.change_all([s.to_be(.Archived, 3, 0, "1")], false, "").is_empty()
+    // With others, only those go.
+    s.source = .All
+    s.refresh()
+    s.only(1)
+    let _ = s.picked.insert(3)
+    tell(mut s, .Archive)
+    assert s.archived(1) && !s.archived(3) && s.toast == "Archived 1 photo"
+    // Even if one were marked as archived, it isn't deleted.
+    s.marks[3] = Mark { archived: true }
+    s.source = .Archived
+    s.refresh()
+    s.picked.clear()
+    for k in [1u32, 3] { let _ = s.picked.insert(k) }
+    s.todo = []
+    tell(mut s, .DeletePhotos)
+    assert s.todo.len() == 1 && s.todo[0] == .DeletePhotos { keys: [1] }
+}
+
+test "photos of shared albums aren't looked at for search" {
+    let g = Sight {}
+    let assets = [Asset { key: i + 1, shared: if i < 3 { 1 } else { 0 } } for i in 0u32..5]
+    g.recount(assets)
+    assert g.left == 2 && g.more(assets) == [5u32, 4].to_vec()
+}

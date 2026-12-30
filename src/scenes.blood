@@ -26,6 +26,12 @@ fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
     if scene.starts_with("edit") { stage_edit(mut s, scene) }
     if scene.starts_with("preset") { stage_presets(mut s, scene) }
     if scene.starts_with("export") { stage_export(mut s, scene) }
+    if scene == "shared" {
+        s.source = .Album { id: 5 }
+        s.refresh()
+        s.only(s.shown[0])
+        on(mut s, .Archive, mut cmds)
+    }
     // Only joins the developer library.
     if scene == "drop" { s.take_files(["mockups/assets/stock/bikes.jpg", "mockups/assets/stock/alley.jpg"]) }
     if scene == "droplist" { s.take_files(["mockups/assets/stock/bikes.jpg", "fixtures/README.md", "fixtures/luts/invert-1d.cube", "fixtures"]) }

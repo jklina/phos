@@ -39,6 +39,8 @@ pub const TITLE_MAX: u64 = 200
 
 // ---- lookups ----
 
+pub fn State.is_shared(s: State, key: u32) -> bool { s.asset(key) is .Some(a) && a.shared == 1 }
+
 pub fn State.archived(s: State, key: u32) -> bool { s.mark(key).archived }
 
 /// The title given in Safelight, or empty.
@@ -128,6 +130,7 @@ pub fn State.change_all(mut s: State, changes: [Change], back: bool, label: str)
         // Backwards when taking back: an album goes after the photos in it.
         let c = changes[if back { changes.len() - 1 - step } else { step }].clone()
         if !(c.what is .Made) && s.asset(c.key) is .None { continue }
+        if c.what is .Archived && s.is_shared(c.key) { continue }
         let now = s.value(c.what, c.key, c.id)
         let to = if back { c.was.clone() } else { c.now.clone() }
         if now == to || (back && now != c.now) { continue }
@@ -242,8 +245,13 @@ fn State.select_near(mut s: State, at: u64) {
 
 /// Moves the chosen photos into the archive, or out when all are in it, and goes on to the next photo.
 pub fn State.archive(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    let keys = s.chosen()
-    if keys.is_empty() || s.cropping() { return }
+    let all = s.chosen()
+    if all.is_empty() || s.cropping() { return }
+    let keys: Vec<u32> = [k for k in all if !s.is_shared(k)]
+    if keys.is_empty() {
+        s.say("Photos in shared albums can’t be archived", mut cmds)
+        return
+    }
     let inside = false
     for k in keys { if !s.archived(k) { inside = true } }
     let next = std.u64.MAX
@@ -261,7 +269,7 @@ pub fn State.archive(mut s: State, mut cmds: ui.Cmds<Msg>) {
 pub fn State.delete_photos(mut s: State) {
     if s.deleting || !s.all_archived() || !(s.source is .Archived) { return }
     // Not the ones a filter hides: nobody sees that they would go too.
-    let keys: Vec<u32> = [k for k in s.chosen() if !(s.index(k) is .None)]
+    let keys: Vec<u32> = [k for k in s.chosen() if !(s.index(k) is .None) && !s.is_shared(k)]
     if keys.is_empty() { return }
     s.deleting = true
     s.todo.push(.DeletePhotos { keys })

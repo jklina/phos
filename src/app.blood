@@ -233,8 +233,8 @@ pub enum Msg {
 }
 
 /// `fold` is the title without case or accents, for searching and comparing. `hidden` of its photos
-/// are archived. A tag is kept like an album.
-pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "", pub hidden: u64 = 0 }
+/// are archived. A tag is kept like an album. `shared` is for shared albums of Photos.
+pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "", pub hidden: u64 = 0, pub shared: bool = false }
 
 pub struct State {
     pub access: Access = .NotAsked
@@ -251,8 +251,10 @@ pub struct State {
     /// Screen pixels per point.
     pub scale: f32 = 2.0
 
-    /// Every photo, oldest first.
+    /// Every photo, oldest first. Those only in a shared album are shown there and wherever the user put
+    /// them, but aren't searched by content, compared, archived, deleted or given to AI apps. `mine` are the others.
     pub assets: Vec<Asset> = []
+    pub mine: u64 = 0
     /// Where each key is in `assets`, plus 1; 0 when it's gone.
     pub at: Vec<u32> = []
     pub albums: Vec<Album> = []
@@ -500,8 +502,8 @@ fn State.refilter(mut s: State) {
         let key = if by_name { s.name_order[i] } else if s.sort is .Oldest { s.assets[i].key } else { s.assets[n - 1 - i].key }
         let .Some(a) = s.asset(key) else { continue }
         let keep = match s.source {
-            .All | .Archived | .Duplicates | .Similar => true
-            .Screenshots => a.shot == 1
+            .All | .Archived | .Duplicates | .Similar => a.shared == 0
+            .Screenshots => a.shot == 1 && a.shared == 0
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
@@ -572,17 +574,20 @@ fn State.recount(mut s: State) {
     let rejected: u64 = 0
     let archive: u64 = 0
     let shots: u64 = 0
+    let shared: u64 = 0
     for a in s.assets {
+        shared += a.shared.to_u64()
         if s.archived(a.key) {
             archive += 1
             continue
         }
         if s.favorite(a.key) { fav += 1 }
-        if a.shot == 1 { shots += 1 }
+        if a.shot == 1 && a.shared == 0 { shots += 1 }
         match s.mark(a.key).flag { .Pick => picks += 1, .Reject => rejected += 1, .None => {} }
     }
     s.favorites = fav
     s.screenshots = shots
+    s.mine = s.assets.len() - shared
     s.picks = picks
     s.rejected = rejected
     s.archive = archive

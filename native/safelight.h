@@ -52,8 +52,8 @@ void     sl_photos_open_settings(void);
 // ---- the library ----
 // A photo is known by its key, 1 and up, which stays the same until the app quits.
 
-typedef struct { uint32_t key, w, h, favorite, shot; } sl_asset;
-typedef struct { uint32_t id, count, title_len; } sl_album;
+typedef struct { uint32_t key, w, h, favorite, shot, shared; } sl_asset;  // shared: only in a shared album
+typedef struct { uint32_t id, count, title_len, shared; } sl_album;
 typedef struct { uint32_t key, w, h, rough; } sl_thumb;   // rough: a sharper one follows
 
 void     sl_library_open(void);                             // reads now, and again when Photos changes

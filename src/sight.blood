@@ -87,7 +87,7 @@ pub fn Sight.recount(mut g: Sight, assets: [Asset]) {
     g.next = 0
     // Photos without a picture were asked for, and won't be again before the next launch.
     g.left = g.flying
-    for a in assets { if !g.has(a.key) && !(a.key.to_u64() < g.asked.len() && g.asked[a.key.to_u64()]) { g.left += 1 } }
+    for a in assets { if a.shared == 0 && !g.has(a.key) && !(a.key.to_u64() < g.asked.len() && g.asked[a.key.to_u64()]) { g.left += 1 } }
 }
 
 /// Which photos to look at now, newest first.
@@ -95,8 +95,10 @@ pub fn Sight.more(mut g: Sight, assets: [Asset]) -> Vec<u32> {
     let out: Vec<u32> = []
     if g.off || g.broken || g.flying > FLYING_LOW { return out }
     while g.next < assets.len() && g.flying < FLYING_MOST {
-        let key = assets[assets.len() - 1 - g.next].key
+        let a = assets[assets.len() - 1 - g.next]
+        let key = a.key
         g.next += 1
+        if a.shared == 1 { continue }
         while g.asked.len() <= key.to_u64() { g.asked.push(false) }
         if g.has(key) || g.asked[key.to_u64()] { continue }
         g.asked[key.to_u64()] = true
