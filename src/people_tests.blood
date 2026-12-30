@@ -40,7 +40,7 @@ priv fn tell_people(mut s: State, move m: Msg) {
 
 test "faces that are alike become one person, shown once they are in three photos" {
     let s = crowd()
-    assert s.people.shown.len() == 2 && s.people.faces.len() == 10
+    assert s.people.shown.len() == 2 && s.people.finds.faces.len() == 10
     let one = s.people.shown[0]
     s.visit(.People)
     assert s.shown == [PERSON_KEY + one, PERSON_KEY + s.people.shown[1]].to_vec() && s.picked.is_empty() && s.active == 0
@@ -98,11 +98,11 @@ test "photos of someone else are taken away and stay away" {
     tell_people(mut s, .NotPerson)
     assert s.shown == [8u32, 4, 1].to_vec() && s.toast == "Took 2 photos away from Unnamed person"
     // They are alike, so they become someone together, who isn't joined up again however alike.
-    let other = s.people.faces[s.people.faces_of(2)[0]].who
-    assert other != a && other != 0 && s.people.faces[s.people.faces_of(3)[0]].who == other && s.people.faces[s.people.faces_of(3)[0]].sure
+    let other = s.people.finds.faces[s.people.finds.faces_of(2)[0]].who
+    assert other != a && other != 0 && s.people.finds.faces[s.people.finds.faces_of(3)[0]].who == other && s.people.finds.faces[s.people.finds.faces_of(3)[0]].sure
     s.people.moved = [a, other]
     while s.people.work(1_000_000_000) {}
-    assert s.people.faces[s.people.faces_of(2)[0]].who == other
+    assert s.people.finds.faces[s.people.finds.faces_of(2)[0]].who == other
 }
 
 test "hidden people leave the page and the search until shown again" {
@@ -129,18 +129,18 @@ test "faces too small or blurred don't start a person, and nobody is in a photo 
     p.learn(2, small)
     p.learn(3, found([2, 2], 3))
     while p.work(1_000_000_000) {}
-    assert p.faces[0].who == 0 && p.faces[1].who == 0 && p.faces[2].who != p.faces[3].who && p.faces[3].who != 0
+    assert p.finds.faces[0].who == 0 && p.finds.faces[1].who == 0 && p.finds.faces[2].who != p.finds.faces[3].who && p.finds.faces[3].who != 0
 }
 
 test "photos are looked at for faces once, newest first, without shared ones" {
     let p = People {}
     let assets = [Asset { key: i + 1, shared: if i == 3 { 1 } else { 0 } } for i in 0u32..5]
     p.learn(2, [])
-    p.recount(assets)
-    assert p.left == 3 && p.more(assets) == [5u32, 3, 1] && p.more(assets).is_empty()
-    for _i in 0..3 { p.landed() }
-    p.recount(assets)
-    assert p.left == 0 && p.more(assets).is_empty()
+    p.finds.recount(assets)
+    assert p.finds.left == 3 && p.finds.more(assets) == [5u32, 3, 1] && p.finds.more(assets).is_empty()
+    for _i in 0..3 { p.finds.landed() }
+    p.finds.recount(assets)
+    assert p.finds.left == 0 && p.finds.more(assets).is_empty()
 }
 
 test "people come back as they were saved" {
@@ -151,7 +151,7 @@ test "people come back as they were saved" {
         let a = s.people.shown[0]
         s.visit(.Person { id: a })
         s.name_person("Ada", "ada")
-        let rows: Vec<SavedFace> = [SavedFace { photo: "${f.photo}", nth: f.nth, person: f.who, sure: f.sure } for f in s.people.faces]
+        let rows: Vec<SavedFace> = [SavedFace { photo: "${f.photo}", nth: f.nth, person: f.who, sure: f.sure } for f in s.people.finds.faces]
         st.set_people(rows, [SavedPerson { id: a, name: "Ada", hidden: false }, SavedPerson { id: 99, name: "", hidden: false }], [(1, 2)])?
         let names = st.people()?
         assert names.len() == 1 && names[0].name == "Ada" && st.apart()? == [(1u32, 2u32)].to_vec()
@@ -160,7 +160,7 @@ test "people come back as they were saved" {
         for f in st.faces()? { p.recall(std.num.parse_u32(f.photo) ?? 0, f.nth, f.person, f.sure) }
         p.recalled()
         assert !p.work(1_000_000_000)
-        for i in 0..p.faces.len() { assert p.faces[i].who == s.people.faces[i].who }
+        for i in 0..p.finds.faces.len() { assert p.finds.faces[i].who == s.people.finds.faces[i].who }
     }
 }
 

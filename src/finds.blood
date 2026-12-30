@@ -1,0 +1,121 @@
+/// The faces, or the cats and dogs, that native/faces.m finds in photos, each with numbers that point the same
+/// way for the same one.
+namespace safelight
+
+pub const FACE_N: u64 = 512
+pub const FACE_SIZE: u64 = 522
+
+/// Photos looked at at once, and when to add more.
+priv const FINDS_MOST: u64 = 48
+priv const FINDS_LOW: u64 = 24
+
+/// One face or animal in photo `photo`, the `nth` there. `who` is the person or pet, 0 for nobody. For an
+/// animal `good` says what it is, `DOG` or a cat. `sure`: the user said so.
+@derive(Copy)
+pub struct Face { pub photo: u32, pub nth: u32, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub good: u8, pub wide: u32, pub who: u32 = 0, pub sure: bool = false }
+
+pub struct Finds {
+    /// The model can't be used.
+    pub broken: bool = false
+    pub faces: Vec<Face> = []
+    /// `FACE_N` bytes for each, 128 being zero.
+    rows: Vec<u8> = []
+    /// Where each photo's start, plus 1, and how many it has, by key; looked at when `seen`.
+    at: Vec<u32> = []
+    many: Vec<u8> = []
+    seen: Vec<bool> = []
+    next: u64 = 0
+    /// Photos being looked at, and those still to do.
+    pub flying: u64 = 0
+    pub left: u64 = 0
+}
+
+/// How far two rows point the same way: the sum of their products, each number taken from 128.
+priv fn along(a: [u8], b: [u8]) -> i32 {
+    let zero = std.simd.i8x16.splat(-128)
+    let sum = std.simd.i32x4.splat(0)
+    for i in 0..FACE_N / 16 {
+        let x = std.simd.i8x16.wrapping_sub(std.simd.i8x16.load(a, i * 16), zero)
+        let y = std.simd.i8x16.wrapping_sub(std.simd.i8x16.load(b, i * 16), zero)
+        sum = std.simd.i8x16.sdot(sum, x, y)
+    }
+    std.simd.i32x4.reduce_add(sum)
+}
+
+priv fn length(row: [u8]) -> f32 { std.f32.sqrt(along(row, row).to_f32()) }
+
+fn Finds.row(p: Finds, face: u64) -> [u8] { p.rows[face * FACE_N..(face + 1) * FACE_N] }
+
+/// Those in a photo.
+pub fn Finds.faces_of(p: Finds, key: u32) -> Vec<u64> {
+    let k = key.to_u64()
+    if k >= p.at.len() || p.at[k] == 0 { return [] }
+    let from = p.at[k].to_u64() - 1
+    [i for i in from..from + p.many[k].to_u64()]
+}
+
+/// The one saved as the `nth` of a photo.
+fn Finds.nth(p: Finds, key: u32, nth: u32) -> Option<u64> {
+    let k = key.to_u64()
+    if k >= p.at.len() || p.at[k] == 0 || nth >= p.many[k].to_u32() { .None } else { .Some(p.at[k].to_u64() - 1 + nth.to_u64()) }
+}
+
+priv fn part(d: [u8], at: u64) -> f32 { (d[at].to_u32() + d[at + 1].to_u32() * 256).to_f32() / 65535.0 }
+
+priv fn Finds.room(mut p: Finds, k: u64) {
+    while p.at.len() <= k {
+        p.at.push(0)
+        p.many.push(0)
+        p.seen.push(false)
+    }
+}
+
+/// Takes in what was found in a photo. Returns the new ones.
+pub fn Finds.learn(mut p: Finds, key: u32, data: [u8]) -> Vec<u64> {
+    let k = key.to_u64()
+    p.room(k)
+    let out: Vec<u64> = []
+    if p.at[k] != 0 || data.len() % FACE_SIZE != 0 { return out }
+    p.seen[k] = true
+    let n = data.len() / FACE_SIZE
+    if n == 0 { return out }
+    p.at[k] = p.faces.len().to_u32() + 1
+    p.many[k] = n.to_u8()
+    for i in 0..n {
+        let d = data[i * FACE_SIZE..(i + 1) * FACE_SIZE]
+        out.push(p.faces.len())
+        p.faces.push(Face { photo: key, nth: i.to_u32(), x: part(d, 0), y: part(d, 2), w: part(d, 4), h: part(d, 6), good: d[8], wide: d[9].to_u32() * 2 })
+        for b in d[10..FACE_SIZE] { p.rows.push(b) }
+    }
+    out
+}
+
+priv fn Finds.has_seen(p: Finds, key: u32) -> bool { key.to_u64() < p.seen.len() && p.seen[key.to_u64()] }
+
+pub fn Finds.recount(mut p: Finds, assets: [Asset]) {
+    p.next = 0
+    p.left = p.flying
+    for a in assets { if a.shared == 0 && !p.has_seen(a.key) { p.left += 1 } }
+}
+
+/// Which photos to look at now, newest first.
+pub fn Finds.more(mut p: Finds, assets: [Asset]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if p.broken || p.flying > FINDS_LOW { return out }
+    while p.next < assets.len() && p.flying < FINDS_MOST {
+        let a = assets[assets.len() - 1 - p.next]
+        p.next += 1
+        if a.shared == 1 || p.has_seen(a.key) { continue }
+        p.room(a.key.to_u64())
+        // Also when there is no picture of it: then it's asked for again at the next launch.
+        p.seen[a.key.to_u64()] = true
+        p.flying += 1
+        out.push(a.key)
+    }
+    out
+}
+
+pub fn Finds.landed(mut p: Finds) {
+    if p.flying > 0 { p.flying -= 1 }
+    if p.left > 0 { p.left -= 1 }
+}

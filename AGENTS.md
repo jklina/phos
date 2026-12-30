@@ -18,6 +18,7 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `native/search-model/` | The search model, not in git; `scripts/get-search-model.sh` gets it | When building on another Mac |
 | `native/repair-model/` | The small model of the Repair tool (Quick), not in git; `scripts/get-repair-model.sh` gets it | When building on another Mac |
 | `native/face-model/` | The model that tells people apart, not in git; `scripts/get-face-model.sh` gets it | When building on another Mac |
+| `native/pet-model/`, `scripts/pet-model/` | The model that tells pets apart, in git, and how it was made: `get_cats.py`, `get_dogs.py`, `crop.m`, `train.py`, `convert.py`; `Pet-LICENSE.txt` has the sources | When changing how pets work |
 | `native/fill/`, `scripts/build-fill.sh`, `scripts/get-fill-model.sh` | `safelight-fill`, a Swift program that runs the Repair tool's large model (Generate) with MLX. `run.sh` builds it; its 7.9 GB model goes to Safelight's folder in Application Support with the last script, run once | When changing how Generate works, or building on another Mac |
 | `native/depth-model/` | The model behind depth light, fog and lamp, in git | When changing how depth works |
 | `scripts/check-mcp.py` | Checks AI access with the built app and stock photos; its first lines say how | After changing `src/ai.blood`, `src/link.blood` or `src/helper.blood` |

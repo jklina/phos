@@ -28,6 +28,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .Title => rename_photo(s, mut v)
                     .Tags => tag_photos(s, mut v)
                     .NamePerson => ask_name(s, mut v, "Name this person", "Name", "Save", .PersonName)
+                    .NamePet => ask_name(s, mut v, if s.pet() != 0 { "Rename pet" } else { "Name this pet" }, "Name", "Save", .PetName)
                     .Ai => ai_access(s, mut v)
                     .None => {}
                 }

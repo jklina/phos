@@ -1,0 +1,136 @@
+namespace safelight
+
+/// What native/faces.m would say about a photo of these animals; those from 5 on are dogs.
+priv fn animals_found(who: [u64], i: u64) -> Vec<u8> {
+    let out = found(who, i)
+    for n in 0..who.len() { out[n * FACE_SIZE + 8] = if who[n] >= 5 { DOG } else { 0 } }
+    out
+}
+
+priv fn animals_in(key: u32) -> Vec<u64> {
+    if key <= 5 { [1] } else if key == 6 { [2, 1] } else if key <= 9 { [2] } else if key == 10 { [] } else { [5] }
+}
+
+/// Photos 1 to 5 show cat 1, 6 both cats, 7 to 9 cat 2, 10 nothing, 11 and 12 a dog.
+priv fn zoo() -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..12], [])
+    for k in 1u32..13 { let _ = s.pets.finds.learn(k, animals_found(animals_in(k), k.to_u64())) }
+    s.count_pets()
+    s
+}
+
+priv fn tell_pets(mut s: State, move m: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, move m, mut cmds)
+}
+
+priv fn pick_all(mut s: State, keys: [u32]) {
+    s.picked.clear()
+    for k in keys { let _ = s.picked.insert(k) }
+    s.active = keys[0]
+}
+
+/// The zoo with cat 1 named Miso, in photos 1 and 2.
+priv fn miso() -> State {
+    let s = zoo()
+    s.visit(.Animals)
+    pick_all(mut s, [1, 2])
+    s.name_pet("Miso", "miso")
+    s
+}
+
+test "naming a pet in a few photos brings up others that show it" {
+    let s = zoo()
+    s.visit(.Animals)
+    assert s.shown == [12u32, 11, 9, 8, 7, 6, 5, 4, 3, 2, 1].to_vec()
+    pick_all(mut s, [1, 2])
+    s.name_pet("", "")
+    assert s.pets.list.is_empty() && s.album_error == "Enter a name to save it."
+    s.name_pet("Miso", "miso")
+    let id = s.pets.shown[0]
+    assert s.source == .Pet { id } && s.shown == [2u32, 1].to_vec() && s.title() == "Miso" && s.picked.is_empty()
+    // Photo 6 has both cats: only the right one of them is meant.
+    s.visit(.Guesses { id })
+    assert s.shown.len() == 4 && s.shown.contains(3) && s.shown.contains(6) && !s.shown.contains(7) && !s.shown.contains(11)
+    pick_all(mut s, [6, 3])
+    tell_pets(mut s, .PetIs { yes: true })
+    assert s.source == .Guesses { id } && s.shown.len() == 2 && s.picked.is_empty() && s.toast == "Added 2 photos to Miso"
+    assert s.pets.finds.faces[s.pets.finds.faces_of(6)[0]].who == 0 && s.pets.finds.faces[s.pets.finds.faces_of(6)[1]].who == id
+    // The last answers lead back to the pet.
+    pick_all(mut s, [4, 5])
+    tell_pets(mut s, .PetIs { yes: true })
+    assert s.source == .Pet { id } && s.shown.len() == 6 && s.pets.names_in(6) == ["Miso"].to_vec()
+}
+
+test "a wrong suggestion doesn't come back, and a photo can be taken away" {
+    let s = miso()
+    let id = s.pets.shown[0]
+    s.visit(.Guesses { id })
+    pick_all(mut s, [4])
+    tell_pets(mut s, .PetIs { yes: false })
+    assert !s.shown.contains(4) && s.toast == "1 photo won’t be suggested for Miso again"
+    s.visit(.Pet { id })
+    pick_all(mut s, [2])
+    tell_pets(mut s, .PetIs { yes: false })
+    assert s.shown == [1u32].to_vec() && !(s.pets.guesses.any { i => s.pets.finds.faces[i].photo == 2 })
+    pick_all(mut s, [1])
+    tell_pets(mut s, .PetIs { yes: false })
+    assert s.source is .Pets && s.shown.is_empty()
+}
+
+test "the same name adds to a pet, and joins two pets when asked twice" {
+    let s = miso()
+    let id = s.pets.shown[0]
+    s.visit(.Animals)
+    pick_all(mut s, [6])
+    s.name_pet("miso", "miso")
+    // The cat in it that looks like Miso, not the larger one.
+    assert s.pets.list.len() == 1 && s.shown == [6u32, 2, 1].to_vec() && s.pets.finds.faces[s.pets.finds.faces_of(6)[1]].who == id
+    s.visit(.Animals)
+    pick_all(mut s, [7, 8])
+    s.name_pet("Tofu", "tofu")
+    let other = s.pet()
+    assert other != id && s.pets.shown.len() == 2
+    s.dialog = .NamePet
+    s.name_pet("Miso", "miso")
+    assert s.dialog is .NamePet && s.album_error == "You already have Miso. Save again to make them one."
+    s.name_pet("Miso", "miso")
+    assert s.dialog is .None && s.source == .Pet { id } && s.shown.len() == 5 && s.pets.list.len() == 1
+}
+
+test "pets are found by name, but not by AI apps" {
+    provide { Native } {
+        let s = miso()
+        assert s.answer("Test", "find_photos", std.json.decode<std.json.Value>("{\"pet\":\"miso\"}")?, 0) is .Bad { .. }
+        let got = s.answer("Test", "find_photos", std.json.decode<std.json.Value>("{\"text\":\"miso\"}")?, 0)
+        assert if got is .Say { text } { text.starts_with("{\"total\":0,") } else { false }
+        s.query = "mis"
+        s.query_fold = "mis"
+        s.visit(.All)
+        assert s.shown == [2u32, 1].to_vec()
+    }
+}
+
+test "nothing on the Pets page can be selected or changed by a key" {
+    let s = miso()
+    s.visit(.Pets)
+    assert s.shown == [PET_KEY + 1].to_vec() && (s.person_face(PET_KEY + 1) is .Some(_))
+    for m in [Msg.All, .Move { way: .Right, extend: false }, .Rate { n: 5 }, .Archive] { tell_pets(mut s, m.clone()) }
+    assert s.picked.is_empty() && s.active == 0 && s.archive == 0
+}
+
+priv fn told_row(photo: str, pet: u32, yes: bool) -> SavedFace { SavedFace { photo: photo.clone(), nth: 0, person: pet, sure: yes } }
+
+test "pets come back as they were saved" {
+    provide { std.sys.SystemFs } {
+        let st = Store.in_memory()?
+        defer st.close()
+        st.set_pets([told_row("a", 1, true), told_row("b", 1, false), told_row("c", 1, true)], [(1, "Miso")], .None)?
+        st.set_pets([told_row("b", 2, true), told_row("c", 2, false), told_row("d", 2, true)], [(2, "Tofu")], .None)?
+        st.set_pets([], [], .Some((2, 1)))?
+        assert st.pets()? == [(1u32, "Miso")].to_vec()
+        let yes: Vec<str> = [x.photo.clone() for x in st.animals()? if x.sure && x.person == 1]
+        assert yes == ["a", "b", "c", "d"].to_vec() && st.animals()?.len() == 4
+    }
+}

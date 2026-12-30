@@ -109,8 +109,9 @@ uint32_t sl_seen_workers(uint32_t cores, uint32_t heat, uint32_t saving);
 // 0 to 255; half its width in pixels, at most 255; and SL_FACE_N numbers, 128 being zero, that point the same
 // way for the same person.
 enum { SL_FACE_N = 512, SL_FACE_SIZE = 522 };
-void     sl_face_look(uint32_t key);
-uint32_t sl_faces_next(uint32_t *key, uint32_t *how, uint8_t *out, uint64_t cap, uint64_t *len);  // 1 per photo, in any order
+// With `pets` it looks for cats and dogs instead, and the byte for how good a picture it is says 1 for a dog.
+void     sl_face_look(uint32_t pets, uint32_t key);
+uint32_t sl_faces_next(uint32_t pets, uint32_t *key, uint32_t *how, uint8_t *out, uint64_t cap, uint64_t *len);  // 1 per photo, in any order
 // Like sl_thumb_request, for a square around a face in photo key. It comes as the thumbnail of `as`.
 void     sl_face_thumb(uint32_t as, uint32_t key, float x, float y, float w, float h, uint32_t side);
 

@@ -200,8 +200,23 @@ priv fn recall_people(mut s: State, mut st: Store) needs { Native, std.sys.Fs } 
         if k != 0 { s.people.recall(k, x.nth, x.person, x.sure) }
     }
     s.people.recalled()
-    s.people.recount(s.assets)
-    if !s.people.faces.is_empty() { log("people: ${s.people.faces.len()} faces read in ${(std.perf.now_ns() - start) / 1_000_000} ms") }
+    s.people.finds.recount(s.assets)
+    if !s.people.finds.faces.is_empty() { log("people: ${s.people.finds.faces.len()} faces read in ${(std.perf.now_ns() - start) / 1_000_000} ms") }
+}
+
+/// The cats and dogs found in earlier runs, and what the user said about them.
+priv fn recall_pets(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    for x in st.seen(PET_MODEL)? {
+        let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
+        if k != 0 { let _ = s.pets.finds.learn(k, x.data) }
+    }
+    for (id, name) in st.pets()? { s.pets.list.push(Pet { id, name: name.clone(), fold: fold(name) }) }
+    for x in st.animals()? {
+        let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
+        if k != 0 { s.pets.recall(k, x.nth, x.person, x.sure) }
+    }
+    s.pets.finds.recount(s.assets)
+    s.pets.old = true
 }
 
 priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -251,13 +266,22 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
         .KeepPeople { faces, ids } => {
             let rows: Vec<SavedFace> = []
             for i in faces {
-                let f = s.people.faces[i]
+                let f = s.people.finds.faces[i]
                 rows.push(SavedFace { photo: id_of(f.photo), nth: f.nth, person: f.who, sure: f.sure })
             }
             let people: Vec<SavedPerson> = []
             for id in ids { if s.people.person(id) is .Some(i) { people.push(SavedPerson { id, name: s.people.list[i].name.clone(), hidden: s.people.list[i].hidden }) } }
             let apart: Vec<(u32, u32)> = if ids.is_empty() { [] } else { s.people.apart.items_view().to_vec() }
             st.set_people(rows, people, apart)?
+        }
+        .KeepPets { told, names, merged } => {
+            let rows: Vec<SavedFace> = []
+            for x in told {
+                let f = s.pets.finds.faces[x.face]
+                rows.push(SavedFace { photo: id_of(f.photo), nth: f.nth, person: x.pet, sure: x.yes })
+            }
+            let called: Vec<(u32, str)> = [(id, s.pets.name(id)) for id in names]
+            st.set_pets(rows, called, merged)?
         }
         .SaveMembers { id, keys, inside } => {
             let ids: Vec<str> = []
@@ -360,6 +384,7 @@ fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
             recall_names(mut s, mut st)?
             recall_seen(mut s, mut st)?
             recall_people(mut s, mut st)?
+            recall_pets(mut s, mut st)?
         }
     } catch { e => log("database: $e") } }
     d.read = d.read || done
@@ -550,7 +575,7 @@ priv fn read_text(mut s: State, mut words: Option<Words>, text: str) needs { Nat
 }
 
 /// What was made of photos and isn't saved yet.
-priv struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [], faces: Vec<SavedSeen> = [] }
+priv struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [], faces: Vec<SavedSeen> = [], pets: Vec<SavedSeen> = [] }
 
 /// Saves what the model made of photos. Losing it only means looking at them again.
 priv fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
@@ -566,43 +591,61 @@ priv fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
 /// Time spent finding out who is who between two frames.
 priv const WHO_NS: u64 = 5_000_000
 
-/// Takes in the faces that were found.
+/// Takes in the faces, cats and dogs that were found.
 priv fn take_faces(mut s: State, mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
     let key: u32 = 0
     let how: u32 = 0
     let len: u64 = 0
     let buf = Vec.filled<u8>(40 * FACE_SIZE, 0)
-    while Native.faces_next(mut key, mut how, mut buf, mut len) == 1 {
-        s.people.landed()
-        if how == SEEN_NO_MODEL { s.people.broken = true }
+    while Native.faces_next(1, mut key, mut how, mut buf, mut len) == 1 {
+        s.pets.finds.landed()
+        if how == SEEN_NO_MODEL { s.pets.finds.broken = true }
+        if how != SEEN_OK { continue }
+        let data = buf[0..len].to_vec()
+        if !s.pets.finds.learn(key, data).is_empty() { s.pets.old = true }
+        fresh.pets.push(SavedSeen { photo: id_of(key), data })
+    }
+    while Native.faces_next(0, mut key, mut how, mut buf, mut len) == 1 {
+        s.people.finds.landed()
+        if how == SEEN_NO_MODEL { s.people.finds.broken = true }
         if how != SEEN_OK { continue }
         let data = buf[0..len].to_vec()
         s.people.learn(key, data)
         fresh.faces.push(SavedSeen { photo: id_of(key), data })
     }
-    if fresh.faces.len() >= 500 || s.people.flying == 0 { keep_faces(mut d, mut fresh) }
+    if fresh.faces.len() + fresh.pets.len() >= 500 || s.people.finds.flying + s.pets.finds.flying == 0 { keep_faces(mut d, mut fresh) }
 }
 
-/// Saves the faces found. Losing them only means looking again.
+/// Saves what was found. Losing them only means looking again.
 priv fn keep_faces(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
-    if fresh.faces.is_empty() { return }
-    d.with { mut st => try { st.add_seen(FACE_MODEL, fresh.faces)? } catch { e => log("faces: $e") } }
+    if fresh.faces.is_empty() && fresh.pets.is_empty() { return }
+    d.with { mut st => try {
+        st.add_seen(FACE_MODEL, fresh.faces)?
+        st.add_seen(PET_MODEL, fresh.pets)?
+    } catch { e => log("faces: $e") } }
     fresh.faces.clear()
+    fresh.pets.clear()
 }
 
-/// Has more photos looked at for faces once search is ready, and finds out whose they are. True when there
-/// is more to do right away. `counted` is when people were last counted.
+/// Has more photos looked at for faces once search is ready, then for pets, and finds out whose the faces are.
+/// True when there is more to do right away, and when counts changed. `counted` is when they last did.
 priv fn meet(mut s: State, mut counted: u64) -> (bool, bool) needs { Native } {
     if !s.open || !s.recalled { return (false, false) }
-    if !s.sight.off && (s.sight.broken || s.sight.left == 0) { for key in s.people.more(s.assets) { Native.face_look(key) } }
+    if !s.sight.off && (s.sight.broken || s.sight.left == 0) {
+        for key in s.people.finds.more(s.assets) { Native.face_look(0, key) }
+        if s.people.finds.broken || s.people.finds.left == 0 { for key in s.pets.finds.more(s.assets) { Native.face_look(1, key) } }
+    }
     let more = s.people.work(WHO_NS)
     let now = std.perf.now_ns()
-    let idle = !more && s.people.flying == 0
+    let idle = !more && s.people.finds.flying + s.pets.finds.flying == 0
     if s.people.owed.len() >= 1000 || (idle && !(s.people.owed.is_empty() && s.people.owed_people.is_empty())) { s.todo.push(.SavePeople) }
-    if !s.people.old || (!idle && now - counted < 1_000_000_000) { return (more, false) }
+    if !(s.people.old || s.pets.old) || (!idle && now - counted < 1_000_000_000) { return (more, false) }
     counted = now
-    s.count_people()
-    if s.source is .People | .Person { .. } || !s.query_fold.is_empty() { s.refresh() }
+    if s.people.old { s.count_people() }
+    // New suggestions would move the ones being answered.
+    if s.pets.old && !(s.source is .Guesses { .. }) { s.count_pets() }
+    s.pets.old = false
+    if s.source is .People | .Person { .. } | .Pets | .Pet { .. } | .Animals || !s.query_fold.is_empty() { s.refresh() }
     (more, true)
 }
 
@@ -670,6 +713,11 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 let name = tidy(s.album_name)
                 let folded = fold(name)
                 s.name_person(name, folded)
+            }
+            .NamePet => {
+                let name = tidy(s.album_name)
+                let folded = fold(name)
+                s.name_pet(name, folded)
             }
             .SavePeople => {
                 let faces = std.mem.take(mut s.people.owed)
@@ -1305,11 +1353,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         if !shot.is_empty() && (s.open || settled > 0) {
             if settled == 0 { stage_scene(mut s, scene) }
             // Faces are looked for after everything else.
-            if !(settled == 399 && scene.starts_with("pe") && s.people.left > 0) { settled += 1 }
+            if !(settled == 399 && scene.starts_with("pe") && s.people.finds.left + s.pets.finds.left > 0) { settled += 1 }
             r.invalidate(ui.app.MAIN)
             r.wake_now()
             if settled == 5 { stage_later(mut s, scene) }
-            if settled == 400 && scene.starts_with("pe") { stage_people(mut s, scene) }
+            if settled == 400 && scene.starts_with("pe") { if scene.starts_with("pet") { stage_pets(mut s, scene) } else { stage_people(mut s, scene) } }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.

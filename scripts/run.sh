@@ -32,6 +32,7 @@ cp -R native/depth-model/ "$app/Contents/Resources/"
 cp -R native/search-model/ "$app/Contents/Resources/"
 cp -R native/repair-model/ "$app/Contents/Resources/"
 cp -R native/face-model/ "$app/Contents/Resources/"
+cp -R native/pet-model/ "$app/Contents/Resources/"
 if [ -f build/fill/Resources/Fill-LICENSES.txt ]; then   # written last
     cp -R build/fill/MacOS/ "$app/Contents/MacOS/"
     cp -R build/fill/Resources/ "$app/Contents/Resources/"

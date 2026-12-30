@@ -15,7 +15,8 @@ In Safelight:
 - Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
 - Search by content guesses. It can miss things or show wrong matches, and reads text in photos poorly. A photo changed in Apple Photos isn't looked at again.
-- People: about 1 face in 170 went to the wrong person in a test with public pictures, mostly of adults facing the camera. Expect more mistakes with children, relatives, and faces turned away. One person can also show up as two; giving both the same name joins them. Safelight can't read the names given in Apple Photos. Pets aren't recognized.
+- People: about 1 face in 170 went to the wrong person in a test with public pictures, mostly of adults facing the camera. Expect more mistakes with children, relatives, and faces turned away. One person can also show up as two; giving both the same name joins them. Safelight can't read the names given in Apple Photos.
+- Pets: in a test with public pictures, naming 3 photos of a cat brought up 92% of its others, and 1 in 4 suggestions was wrong; for dogs 69% and 1 in 30. The photos of one animal were often taken on the same day, so expect less. Only cats and dogs are found. Animals found while suggestions are open are suggested after the next answer.
 - Place names aren't shown. Looking them up would send locations off the Mac.
 - Safelight albums can't be renamed or deleted. Undo removes an album an AI app made.
 - Edits can't be moved to another Mac, and there is no backup besides that of the Mac itself.
@@ -44,7 +45,8 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 
 ## Decisions
 
-- Faces and the names of people stay in Safelight's own data. AI apps get neither, and can't search by them.
+- Pets are named by hand and suggested, never grouped unasked: telling them apart is much less sure than people.
+- Faces and the names of people and pets stay in Safelight's own data. AI apps get neither, and can't search by them.
 - Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
 - For the user's own Mac. No App Store, accounts, sync or cloud.
 - Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted, and add photos by dropping them on the window.

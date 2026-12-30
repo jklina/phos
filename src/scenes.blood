@@ -236,8 +236,8 @@ priv fn stage_export(mut s: State, scene: str) {
 /// The People page once faces were found, and one of them: "people", "person", "personname".
 fn stage_people(mut s: State, scene: str) needs { Native } {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    log("people: ${s.people.faces.len()} faces found in the stock photos")
-    if s.people.faces.len() > s.assets.len() / 2 {
+    log("people: ${s.people.finds.faces.len()} faces found in the stock photos")
+    if s.people.finds.faces.len() > s.assets.len() / 2 {
         s.visit(.People)
         if scene == "person" && !s.people.shown.is_empty() { s.visit(.Person { id: s.people.shown[0] }) }
         return
@@ -245,7 +245,7 @@ fn stage_people(mut s: State, scene: str) needs { Native } {
     // The stock photos show hardly anyone, so the middle of others stands in for faces.
     for i in 0..s.assets.len() {
         let key = s.assets[i].key
-        if !s.people.faces_of(key).is_empty() { continue }
+        if !s.people.finds.faces_of(key).is_empty() { continue }
         let data: Vec<u8> = [0, 0x60, 0, 0x50, 0, 0x40, 0, 0x60, 200, 90]
         for k in 0..FACE_N { data.push(if k == i / 4 { 250 } else { 128 }) }
         s.people.learn(key, data)
@@ -262,6 +262,26 @@ fn stage_people(mut s: State, scene: str) needs { Native } {
         s.album_name = "ADA"
         s.name_person("ADA", "ada")
     }
+}
+
+/// Pets once the cats and dogs were found: "pets", "petguess", "petadd".
+fn stage_pets(mut s: State, scene: str) needs { Native } {
+    log("pets: ${s.pets.finds.faces.len()} cats and dogs found in the stock photos")
+    s.visit(.Animals)
+    if s.shown.len() < 2 { return }
+    if scene == "petadd" {
+        s.only(s.shown[0])
+        s.dialog = .NamePet
+        s.album_name = "Miso"
+        return
+    }
+    s.only(s.shown[0])
+    // In a library of pets with filenames that say which, three of the same.
+    let name = s.names[s.shown[0].to_u64()].clone()
+    for k in s.shown { if s.picked.len() < 3 && s.names[k.to_u64()] == name { let _ = s.picked.insert(k) } }
+    s.name_pet("Miso", "miso")
+    log("${s.pets.guesses.len()} suggestions for $name: ${joined([s.names[s.pets.finds.faces[i].photo.to_u64()].clone() for i in s.pets.guesses])}")
+    if scene == "petguess" { s.visit(.Guesses { id: s.pet() }) } else if scene == "pets" { s.visit(.Pets) }
 }
 
 /// Developer scenes for `-snapshot`, matching `docs/screens`.

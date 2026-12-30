@@ -49,6 +49,11 @@ pub enum Source {
     /// Everyone in the photos, and the photos of one of them.
     People
     Person { id: u32 }
+    /// The named pets, the photos of one, those that may show it too, and photos with a cat or dog without a name.
+    Pets
+    Pet { id: u32 }
+    Guesses { id: u32 }
+    Animals
 }
 
 @derive(Copy, Eq, Show)
@@ -75,7 +80,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -126,6 +131,10 @@ pub enum Todo {
     /// Saves what `State.people` owes, as `KeepPeople`.
     SavePeople
     KeepPeople { faces: Vec<u64>, ids: Vec<u32> }
+    /// Folds the typed name, then calls `State.name_pet`.
+    NamePet
+    /// Saves what the user said about pets, names by id, and that the first of two pets became part of the second.
+    KeepPets { told: Vec<Told>, names: Vec<u32>, merged: Option<(u32, u32)> }
     SavePrefs
     /// Loads the photo for editing, and its history.
     OpenPhoto { key: u32 }
@@ -204,6 +213,9 @@ pub enum Msg {
     HiddenPeople
     /// Takes the selected photos away from the person looked at.
     NotPerson
+    PetName
+    /// The selected photos show the pet looked at, or don't.
+    PetIs { yes: bool }
     /// Lets AI apps in, or keeps them out.
     AiSwitch
     AiCopy
@@ -306,6 +318,7 @@ pub struct State {
     pub own: Vec<Album> = []
     pub tags: Vec<Album> = []
     pub people: People = People {}
+    pub pets: Pets = Pets {}
     /// Titles by key, and folded.
     pub titles: Vec<str> = []
     pub title_folds: Vec<str> = []
@@ -409,6 +422,10 @@ pub fn State.note(s: State) -> str {
         else if s.source is .Similar { if s.shown.is_empty() { "" } else { "Taken close together. Select the ones to keep in a row." } }
         else if s.source is .Screenshots { s.stray_note() }
         else if s.source is .Person { .. } { "Someone else in a photo? Select it, then choose Not this person." }
+        else if s.source is .Pets { "To add a pet, select a few photos of it and give it a name." }
+        else if s.source is .Animals { "Select a few photos of one pet, the more different the better." }
+        else if s.source is .Pet { .. } { if s.pets.guesses.is_empty() { "No other photos look like this pet." } else { "Other photos may show this pet too." } }
+        else if s.source is .Guesses { .. } { "Best guesses first. Select the right ones, or the wrong ones, and say so." }
         else if s.source is .People && s.people.hidden > 0 { if s.people.hiding { "These are hidden." } else if s.people.hidden == 1 { "1 person is hidden." } else { "${grouped(s.people.hidden)} people are hidden." } }
         else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
 }
@@ -467,6 +484,10 @@ pub fn State.title(s: State) -> str {
         .Screenshots => "Screenshots"
         .People => "People"
         .Person { id } => s.people.name(id)
+        .Pets => "Pets"
+        .Pet { id } => s.pets.name(id)
+        .Guesses { id } => "Is this ${s.pets.name(id)}?"
+        .Animals => "Cats and dogs"
         .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
         .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
@@ -509,10 +530,16 @@ fn State.refilter(mut s: State) {
         s.shown = [PERSON_KEY + id for id in s.people.shown if s.query_fold.is_empty() || std.text.contains(s.people.list[s.people.person(id) ?? 0].fold, s.query_fold)]
         return
     }
+    if s.source is .Pets {
+        s.starts.clear()
+        s.place = []
+        s.shown = [PET_KEY + id for id in s.pets.shown if s.query_fold.is_empty() || std.text.contains(s.pets.list[s.pets.pet(id) ?? 0].fold, s.query_fold)]
+        return
+    }
     let with: Vec<bool> = []
-    if s.source is .Person { id } {
+    if s.source is .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals {
         with = Vec.filled<bool>(s.at.len(), false)
-        s.people.mark(id, mut with)
+        if s.source is .Person { id } { s.people.mark(id, mut with) } else { s.pets.mark_for(s.source, mut with) }
     }
     let keys: Vec<u32> = []
     let n = s.assets.len()
@@ -534,8 +561,8 @@ fn State.refilter(mut s: State) {
         let keep = match s.source {
             .All | .Archived | .Duplicates | .Similar => a.shared == 0
             .Screenshots => a.shot == 1 && a.shared == 0
-            .People => false
-            .Person { .. } => with[key.to_u64()]
+            .People | .Pets => false
+            .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals => with[key.to_u64()]
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
@@ -560,6 +587,7 @@ fn State.refilter(mut s: State) {
         keys = move named
         for k in by_fit(alike, ranks) { keys.push(k) }
     }
+    if s.source is .Guesses { .. } && !searching { keys = s.pets.by_guess(keys) }
     s.starts.clear()
     s.strays = 0
     if s.source is .Screenshots && !keys.is_empty() {
@@ -581,7 +609,7 @@ fn State.refilter(mut s: State) {
     s.shown = move keys
 }
 
-/// Which keys the search matches, by name or by the title of an album or the name of someone they show.
+/// Which keys the search matches, by name or by the title of an album or the name of a person or pet they show.
 priv fn State.search(s: State) -> Vec<bool> {
     if s.query_fold.is_empty() { return [] }
     let out = Vec.filled<bool>(s.at.len(), false)
@@ -591,6 +619,7 @@ priv fn State.search(s: State) -> Vec<bool> {
     s.search_albums(s.tags, mut out)
     s.search_albums(s.own, mut out)
     s.people.search(s.query_fold, mut out)
+    s.pets.search(s.query_fold, mut out)
     out
 }
 
@@ -634,6 +663,7 @@ fn State.recount(mut s: State) {
     for key in s.edits.keys_view() { if s.is_edited(key) && s.asset(key) is .Some(_) && !s.archived(key) { edited += 1 } }
     s.edited = edited
     s.count_people()
+    s.count_pets()
 }
 
 priv fn State.hidden_in(s: State, keys: [u32]) -> u64 {
@@ -673,25 +703,36 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         }
         ratios.push(r)
     }
-    s.grid = Grid.sets(move ratios, s.grid_w(), if s.source is .People { person_w(s.grid_w()) } else { s.target }, s.starts)
+    s.grid = Grid.sets(move ratios, s.grid_w(), if s.on_tiles() { person_w(s.grid_w()) } else { s.target }, s.starts)
     s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
         let row = s.grid.rows[s.grid.row_of(i)]
         to = row.y + part * (row.h + UNDER_H + ROW_GAP).to_f64()
-    } else if hold >= PERSON_KEY && s.source is .People { to = s.scroll }
+    } else if hold >= PERSON_KEY && s.on_tiles() { to = s.scroll }
     s.scroll = std.num.clamp(to, 0.0, s.grid.max_scroll(s.grid_h().to_f64()))
 }
 
-/// Goes to another list. On the People page no photo is selected, so that no key changes one unseen.
+/// The People or Pets page: pictures of them in place of photos.
+pub fn State.on_tiles(s: State) -> bool { s.source is .People | .Pets }
+
+/// Goes to another list. On the pages of people and pets no photo is selected, so that no key changes one unseen.
 fn State.visit(mut s: State, source: Source) {
     s.source = source
     s.menu = .None
-    if source is .People {
+    if s.on_tiles() {
         s.picked.clear()
         s.active = 0
+    }
+    if source is .People {
         s.people.hiding = false
         s.count_people()
+    }
+    // A selection made elsewhere would be named or answered for unseen.
+    if source is .Pets | .Pet { .. } | .Guesses { .. } | .Animals {
+        s.picked.clear()
+        s.active = 0
+        s.count_pets()
     }
     s.start_over()
 }
@@ -734,7 +775,10 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
     s.refilter()
     s.relayout_at(top, part)
     s.sight.recount(s.assets)
-    s.people.recount(s.assets)
+    s.people.finds.recount(s.assets)
+    s.people.old = true
+    s.pets.finds.recount(s.assets)
+    s.pets.old = true
     s.twins_old = true
     s.open = true
     s.reading = 0
@@ -744,7 +788,7 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
     s.picked = move kept
     if s.asset(s.active) is .None {
         s.active = 0
-        if !s.shown.is_empty() && !(s.source is .People) {
+        if !s.shown.is_empty() && !s.on_tiles() {
             s.active = s.shown[std.num.min(was, s.shown.len() - 1)]
             let _ = s.picked.insert(s.active)
         }
@@ -812,7 +856,7 @@ priv fn State.reveal(mut s: State, i: u64) {
 
 priv fn State.move_to(mut s: State, way: Way, extend: bool) {
     let n = s.shown.len()
-    if n == 0 || s.source is .People { return }
+    if n == 0 || s.on_tiles() { return }
     let to: u64 = 0
     if s.index(s.active) is .Some(i) {
         to = match way {
@@ -898,8 +942,8 @@ fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
     s.album_back = dialog is .NewAlbum && s.dialog is .Albums
     if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
     s.dialog = dialog
-    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } | .Title | .Tags | .NamePerson {
-        s.album_name = if dialog is .Title { s.titled(s.active) } else if dialog is .Tags { joined(s.shared_tags(s.chosen())) } else if dialog is .NamePerson && s.people.person(s.who()) is .Some(i) { s.people.list[i].name.clone() } else { "" }
+    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } | .Title | .Tags | .NamePerson | .NamePet {
+        s.album_name = if dialog is .Title { s.titled(s.active) } else if dialog is .Tags { joined(s.shared_tags(s.chosen())) } else if dialog is .NamePerson && s.people.person(s.who()) is .Some(i) { s.people.list[i].name.clone() } else if dialog is .NamePet && s.pet() != 0 { s.pets.name(s.pet()) } else { "" }
         s.album_error = ""
         cmds.focus(name_field())
     }
@@ -1153,6 +1197,8 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.start_over()
         }
         .NotPerson => s.not_person(mut cmds)
+        .PetName => s.todo.push(.NamePet)
+        .PetIs { yes } => s.pet_is(yes, mut cmds)
         .AiSwitch => {
             s.ai = !s.ai
             s.ai_trouble = ""
@@ -1230,7 +1276,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let by = s.grid_h().to_f64() * 0.9
             s.scroll_to(s.scroll + if down { by } else { -by })
         }
-        .All => if !(s.source is .People && s.screen is .Library) {
+        .All => if !(s.on_tiles() && s.screen is .Library) {
             for key in s.shown { let _ = s.picked.insert(key) }
             if s.index(s.active) is .None && !s.shown.is_empty() { s.activate(s.shown[0]) }
         }
