@@ -45,13 +45,11 @@ pub fn State.archived(s: State, key: u32) -> bool { s.mark(key).archived }
 pub fn State.titled(s: State, key: u32) -> str { if key.to_u64() < s.titles.len() { s.titles[key.to_u64()].clone() } else { "" } }
 
 pub fn State.tag_ix(s: State, id: u32) -> Option<u64> {
-    for i in 0..s.tags.len() { if s.tags[i].id == id { return .Some(i) } }
-    .None
+    s.tags.find_index { t => t.id == id }
 }
 
 pub fn State.act_ix(s: State, n: u32) -> Option<u64> {
-    for i in 0..s.acts.len() { if s.acts[i].n == n { return .Some(i) } }
-    .None
+    s.acts.find_index { a => a.n == n }
 }
 
 /// Tags and albums share their numbers.
@@ -71,27 +69,28 @@ pub fn State.tag_for(mut s: State, name: str, folded: str) -> u32 {
     id
 }
 
+/// The names of the albums a photo is in, first those of Photos.
+pub fn State.albums_of(s: State, key: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for list in [s.albums.view_of(), s.own.view_of()] { for a in list { if a.keys.contains(key) { out.push(a.title.clone()) } } }
+    out
+}
+
+fn Album.has_all(a: Album, keys: [u32]) -> bool {
+    for k in keys { if !a.keys.contains(k) { return false } }
+    true
+}
+
 /// The names of the tags every one of `keys` has.
 pub fn State.shared_tags(s: State, keys: [u32]) -> Vec<str> {
     let out: Vec<str> = []
     if keys.is_empty() { return out }
-    for t in s.tags {
-        let all = true
-        for k in keys { if !t.keys.contains(k) { all = false } }
-        if all { out.push(t.title.clone()) }
-    }
+    for t in s.tags { if t.has_all(keys) { out.push(t.title.clone()) } }
     out
 }
 
 /// "beach, family".
-pub fn joined(names: [str]) -> str {
-    let out = ""
-    for n in names {
-        if !out.is_empty() { out.push(", ") }
-        out.push(n)
-    }
-    out
-}
+pub fn joined(names: [str]) -> str { std.text.join(names.to_vec(), ", ") }
 
 pub fn flag_word(f: Flag) -> str { match f { .None => "none", .Pick => "pick", .Reject => "reject" } }
 
@@ -107,7 +106,7 @@ pub fn State.value(s: State, what: What, key: u32, id: u32) -> str {
         .Tag => if s.tag_ix(id) is .Some(i) && s.tags[i].keys.contains(key) { "1" } else { "0" }
         .Member => if s.own_ix(id) is .Some(i) && s.own[i].keys.contains(key) { "1" } else { "0" }
         .Made => if s.own_ix(id) is .Some(_) { "1" } else { "0" }
-        .Edit => if s.saved(key) is .Some(e) { e.edit.to_text() } else { Edit.new().to_text() }
+        .Edit => s.edit_of(key).to_text()
     }
 }
 
@@ -218,8 +217,7 @@ pub fn State.undo_act(mut s: State, n: u32) {
 
 /// Whether an AI app changed anything that hasn't been taken back.
 pub fn State.can_undo_acts(s: State) -> bool {
-    for a in s.acts { if !a.undone && !a.changes.is_empty() { return true } }
-    false
+    s.acts.any { a => !a.undone && !a.changes.is_empty() }
 }
 
 pub fn State.undo_acts(mut s: State) {
@@ -309,11 +307,7 @@ pub fn State.save_tags(mut s: State, names: [str], folds: [str]) {
     let keys = s.chosen()
     let changes: Vec<Change> = []
     for t in s.tags {
-        let all = !keys.is_empty()
-        for k in keys { if !t.keys.contains(k) { all = false } }
-        let kept = false
-        for f in folds { if f == t.fold { kept = true } }
-        if all && !kept { for k in keys { changes.push(Change { what: .Tag, key: k, id: t.id, was: "1", now: "0" }) } }
+        if t.has_all(keys) && !folds.to_vec().contains(t.fold) { for k in keys { changes.push(Change { what: .Tag, key: k, id: t.id, was: "1", now: "0" }) } }
     }
     for i in 0..names.len() {
         if names[i].is_empty() { continue }

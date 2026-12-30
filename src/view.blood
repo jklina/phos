@@ -43,14 +43,7 @@ priv fn reading(s: State, mut v: ui.View<Msg>) {
     v.spacer("g1", .Fill, pt(20.0))
     let room = s.win.w * 0.3167
     let part = s.reading.to_f32() / std.num.max(1, s.reading_of).to_f32()
-    let track = v.style(ui.Style { bg: .Some(rgb(RAISE2)), corners: .Capsule })
-    let done = v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule })
-    v.stack("bar", fixed(std.num.min(400.0, room), 6.0)) { mut v =>
-        v.rect("track", ui.Box { style: track, ..ui.Box.fill() })
-        v.rect("done", ui.Box { style: done, ..fixed(std.num.min(400.0, room) * ui.clamp01(part), 6.0) })
-    }
-    v.describe_label("Reading your library")
-    v.describe_range(part, 0.0, 1.0)
+    progress(mut v, std.num.min(400.0, room), part, "Reading your library")
     v.spacer("g2", .Fill, pt(26.0))
     let albums = if s.reading_albums == 1 { "1 album" } else { "${grouped(s.reading_albums)} albums" }
     body(mut v, "count", "${grouped(s.reading)} of ${photos_text(s.reading_of)}, $albums")
@@ -588,16 +581,8 @@ priv fn facts(s: State, mut v: ui.View<Msg>, a: Asset, room: f32) {
     if !own.is_empty() { fact(mut v, "File", if ready { s.info_name } else { " " }) }
     fact(mut v, "Taken", if ready { s.info_date } else { " " })
     fact(mut v, "Size", "${std.f64.round(w).to_u64()} × ${std.f64.round(h).to_u64()}")
-    let in: str = ""
-    for list in [s.albums.view_of(), s.own.view_of()] {
-        for al in list {
-            if al.keys.contains(a.key) {
-                if !in.is_empty() { in.push(", ") }
-                in.push(al.title)
-            }
-        }
-    }
-    fact(mut v, "Albums", if in.is_empty() { "None" } else { in })
+    let albums = s.albums_of(a.key)
+    fact(mut v, "Albums", if albums.is_empty() { "None" } else { joined(albums) })
     let tags = s.shared_tags([a.key])
     if !tags.is_empty() { fact(mut v, "Tags", joined(tags)) }
     fact(mut v, "Edits", if s.saved(a.key) is .Some(e) { e.edit.summary() } else { "None" })

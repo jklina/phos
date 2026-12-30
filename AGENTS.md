@@ -9,7 +9,7 @@ The app is built and in use. What it does is in the code and its tests; progress
 | Path | What it is | Read it |
 |---|---|---|
 | `docs/notes.md` | Known gaps, decisions and defaults | First |
-| `docs/blood-notes.md` | What is confirmed about Blood, what isn't, and the native-code approach | Before writing Blood or native code |
+| `docs/blood-notes.md` | Installing Blood, its limits met so far, and the native-code approach | Before writing Blood or native code |
 | `docs/design.md` | Colors, sizes, type | Before building any screen |
 | `docs/screens/` | A picture of each screen, 1 pixel = 1 point | Next to `design.md` |
 | `docs/image-pipeline.md` | Adjustment order and formulas, edit format, presets | Before changing the image engine |
@@ -18,6 +18,8 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `native/search-model/` | The search model, not in git; `scripts/get-search-model.sh` gets it | When building on another Mac |
 | `native/repair-model/` | The small model of the Repair tool (Quick), not in git; `scripts/get-repair-model.sh` gets it | When building on another Mac |
 | `native/fill/`, `scripts/build-fill.sh`, `scripts/get-fill-model.sh` | `safelight-fill`, a Swift program that runs the Repair tool's large model (Generate) with MLX. `run.sh` builds it; its 7.9 GB model goes to Safelight's folder in Application Support with the last script, run once | When changing how Generate works, or building on another Mac |
+| `native/depth-model/` | The model behind depth light, fog and lamp, in git | When changing how depth works |
+| `scripts/check-mcp.py` | Checks AI access with the built app and stock photos; its first lines say how | After changing `src/ai.blood`, `src/link.blood` or `src/helper.blood` |
 | `mockups/index.html` | The clickable mockup; opens in Safari, no server needed | Whenever behaviour is unclear |
 
 If two sources disagree: the app and `docs/` win over the mockup, except for image math, where `mockups/js/engine.js` wins.
@@ -41,6 +43,6 @@ When a feature is finished, commit it and tell the user what they can now try.
 
 ## Setup
 
-- Needs macOS 15 or later on Apple Silicon, with Xcode or its Command Line Tools 16.3 or later. This Mac had Xcode installed when this was written.
+- Needs macOS 15 or later on Apple Silicon, with Xcode or its Command Line Tools 16.3 or later.
 - Installing Blood: ask first. Details in `docs/blood-notes.md`.
 - Commit locally. Nothing is pushed unless the user asks.

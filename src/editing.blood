@@ -161,6 +161,9 @@ pub enum EditMsg {
 /// The edit a photo has now, or none when it was never edited.
 pub fn State.saved(s: State, key: u32) -> Option<view Saved> { s.edits.get_view(key) }
 
+/// The photo's edit, a plain one when it has none.
+pub fn State.edit_of(s: State, key: u32) -> Edit { if s.edits.get_view(key) is .Some(e) { e.edit.clone() } else { Edit.new() } }
+
 pub fn State.is_edited(s: State, key: u32) -> bool { if s.edits.get_view(key) is .Some(e) { !e.plain } else { false } }
 
 /// A photo's size after turning and cropping, in its own pixels.
@@ -316,7 +319,7 @@ pub fn State.follow(mut s: State) {
     s.desk.after = ui.ImageId.none()
     s.desk.before = ui.ImageId.none()
     s.desk.key = want
-    s.desk.edit = if s.edits.get_view(want) is .Some(e) { e.edit.clone() } else { Edit.new() }
+    s.desk.edit = s.edit_of(want)
     if want == 0 {
         s.todo.push(.ClosePhoto)
         s.screen = .Library
@@ -919,14 +922,10 @@ priv fn State.pick_look(mut s: State, ix: u64) {
 
 // ---- several photos ----
 
-/// The photos Paste goes to: the open one in Edit, the selection in Library.
-priv fn State.targets(s: State) -> Vec<u32> { if s.screen is .Edit { [s.desk.key] } else { s.chosen() } }
-
 /// Records `edits` and offers to undo them all at once.
 fn State.batch(mut s: State, keys: [u32], label: str, edits: [Edit], move text: str, mut cmds: ui.Cmds<Msg>) {
     s.desk.point = .None
-    let was: Vec<(u32, Edit)> = []
-    for k in keys { was.push((k, if s.edits.get_view(k) is .Some(e) { e.edit.clone() } else { Edit.new() })) }
+    let was: Vec<(u32, Edit)> = [(k, s.edit_of(k)) for k in keys]
     let changed: Set<u32> = Set.new()
     for k in s.record(keys, label, edits) { let _ = changed.insert(k) }
     let undo: Vec<Undo> = []
@@ -958,18 +957,15 @@ pub fn State.undo_batch(mut s: State) {
 }
 
 priv fn State.copy_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    let from = if s.screen is .Edit { s.desk.edit.clone() } else if s.edits.get_view(s.active) is .Some(e) { e.edit.clone() } else { Edit.new() }
+    let from = if s.screen is .Edit { s.desk.edit.clone() } else { s.edit_of(s.active) }
     s.desk.clip = .Some(from)
     s.say(if s.info_key == s.active { "Copied edits from ${s.info_name}" } else { "Copied edits" }, mut cmds)
 }
 
 priv fn State.paste_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let .Some(clip) = s.desk.clip.clone() else { return }
-    let keys = s.targets()
-    let edits: Vec<Edit> = []
-    for k in keys {
-        edits.push(if s.edits.get_view(k) is .Some(e) { e.edit.with_looks(clip) } else { Edit.new().with_looks(clip) })
-    }
+    let keys = s.chosen()
+    let edits: Vec<Edit> = [s.edit_of(k).with_looks(clip) for k in keys]
     let n = keys.len()
     s.batch(keys, "Paste edits", edits, "Pasted edits to ${photos_text(n)}", mut cmds)
 }

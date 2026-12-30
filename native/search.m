@@ -9,6 +9,7 @@
 #include <stdatomic.h>
 #include "safelight.h"
 #import "library.h"
+#import "shared.h"
 
 #define EDGE 360       // of the picture asked for; Photos has this much even of photos that are in iCloud
 #define SIDE 256       // of the square the model takes
@@ -65,45 +66,27 @@ static void setup(void) {
         g_text = [NSMutableArray new];
         g_work = [NSOperationQueue new];
         g_work.qualityOfService = NSQualityOfServiceUtility;
-        g_text_q = dispatch_queue_create("safelight.text", dispatch_queue_attr_make_with_qos_class(
-            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+        g_text_q = sl_queue("safelight.text", QOS_CLASS_USER_INITIATED);
         for (NSString *name in @[NSProcessInfoThermalStateDidChangeNotification, NSProcessInfoPowerStateDidChangeNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { adjust(); }];
         adjust();
     });
 }
 
-static MLModel *load(NSString *name) {
-    NSURL *at = [NSBundle.mainBundle URLForResource:name withExtension:@"mlmodelc"];
-    if (!at) at = [NSURL fileURLWithPath:[NSString stringWithFormat:@"native/search-model/%@.mlmodelc", name]];  // tests
-    NSError *e = nil;
-    MLModelConfiguration *how = [MLModelConfiguration new];
-    if (atomic_load(&g_no_gpu)) how.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
-    MLModel *m = [MLModel modelWithContentsOfURL:at configuration:how error:&e];
-    if (!m) fprintf(stderr, "search model: %s\n", e.localizedDescription.UTF8String ?: "not found");
-    return m;
-}
-
 // One prediction at a time for each copy of a model, so every worker gets its own.
 static MLModel *borrow(NSMutableArray<MLModel *> *free, NSString *name) {
     MLModel *m;
     LOCKED(m = free.lastObject; if (m) [free removeLastObject]);
-    return m ?: load(name);
+    return m ?: sl_model(name, @"search-model", atomic_load(&g_no_gpu));
 }
 
-// Fills out with the model's answer, at length 1. Core ML can throw, see
-// native/depth.m; the second try leaves out the graphics chip.
+// Fills out with the model's answer, at length 1.
 static uint32_t run(NSMutableArray<MLModel *> *free, NSString *name, NSString *input, MLFeatureValue *value, float *out) {
     MLMultiArray *got = nil;
     for (int i = 0; i < 2 && !got; i++) {
         MLModel *m = borrow(free, name);
         if (!m) return SL_SEEN_NO_MODEL;
-        NSError *e = nil;
-        @try {
-            MLDictionaryFeatureProvider *ask = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{input: value} error:&e];
-            if (ask) got = [[m predictionFromFeatures:ask error:&e] featureValueForName:@"final_emb_1"].multiArrayValue;
-            if (e) fprintf(stderr, "search: %s\n", e.localizedDescription.UTF8String);
-        } @catch (NSException *why) { fprintf(stderr, "search: %s\n", why.reason.UTF8String); }
+        got = [sl_ask(m, @{input: value}, "search") featureValueForName:@"final_emb_1"].multiArrayValue;
         if (got) LOCKED([free addObject:m]); else {
             // The idle copies were made for the graphics chip too.
             atomic_store(&g_no_gpu, YES);
@@ -147,9 +130,7 @@ static CGImageRef picture(SLItem *it) CF_RETURNS_RETAINED {
 // The picture squeezed into a square, so that nothing is cut off. MLFeatureValue can do this too, but
 // sets up the graphics chip anew for each picture.
 static CVPixelBufferRef square(CGImageRef img) CF_RETURNS_RETAINED {
-    CVPixelBufferRef out = NULL;
-    CVPixelBufferCreate(NULL, SIDE, SIDE, kCVPixelFormatType_32BGRA,
-        (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &out);
+    CVPixelBufferRef out = sl_buffer(SIDE, SIDE, kCVPixelFormatType_32BGRA);
     if (!out) return NULL;
     CVPixelBufferLockBaseAddress(out, 0);
     CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);

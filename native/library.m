@@ -9,6 +9,7 @@
 #include <stdatomic.h>
 #include "safelight.h"
 #import "library.h"
+#import "shared.h"
 #import "render.h"
 
 @implementation SLItem
@@ -59,8 +60,7 @@ static void setup(void) {
         g_fresh = [NSMutableArray new];
         g_requests = [NSMutableDictionary new];
         g_thumbs = [NSMutableArray new];
-        g_lib_q = dispatch_queue_create("safelight.library", dispatch_queue_attr_make_with_qos_class(
-            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+        g_lib_q = sl_queue("safelight.library", QOS_CLASS_USER_INITIATED);
         g_pix_q = dispatch_queue_create("safelight.pixels", dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0));
     });

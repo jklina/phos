@@ -16,9 +16,9 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, if s.dialog is .Export { .Export { do: .Stop } } else { .Ask { dialog: .None } })
                 match s.dialog {
-                    .NewAlbum => new_album(s, mut v)
-                    .NewPreset => new_preset(s, mut v)
-                    .RenamePreset { id } => rename_preset(s, mut v, id)
+                    .NewAlbum => ask_name(s, mut v, "New album", "Album name", "Save", .AlbumCreate)
+                    .NewPreset => ask_name(s, mut v, "Save as preset", "Preset name", "Save", .PresetCreate)
+                    .RenamePreset { id } => ask_name(s, mut v, "Rename preset", "Preset name", "Rename", .PresetRename { id })
                     .DeletePreset { id } => delete_preset(s, mut v, id)
                     .Imported => imported(s, mut v)
                     .Export => if s.out.running { exporting(s, mut v) } else { export_as(s, mut v) }
@@ -40,33 +40,25 @@ priv fn title(mut v: ui.View<Msg>, text: str) {
     v.describe_heading()
 }
 
-/// Cancel and the button that does it, at the right.
+/// Cancel and the button that does it, at the right. Return does it too.
 priv fn ends(mut v: ui.View<Msg>, cancel: Dialog, label: str, msg: Msg) {
+    v.key(.Enter, ui.Mods {}, msg.clone())
     v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
         button(mut v, "cancel", "Cancel", ButtonLook {}, .Ask { dialog: cancel })
         button(mut v, "ok", label, ButtonLook { primary: true }, msg)
     }
 }
 
-priv fn new_album(s: State, mut v: ui.View<Msg>) {
-    title(mut v, "New album")
-    name_box(s, mut v, "Album name")
-    v.key(.Enter, ui.Mods {}, .AlbumCreate)
-    ends(mut v, if s.album_back { .Albums } else { .None }, "Save", .AlbumCreate)
+priv fn ask_name(s: State, mut v: ui.View<Msg>, heading: str, label: str, does: str, msg: Msg) {
+    title(mut v, heading)
+    name_box(s, mut v, label)
+    ends(mut v, if s.album_back { .Albums } else { .None }, does, msg)
 }
 
-priv fn new_preset(s: State, mut v: ui.View<Msg>) {
-    title(mut v, "Save as preset")
-    name_box(s, mut v, "Preset name")
-    v.key(.Enter, ui.Mods {}, .PresetCreate)
-    ends(mut v, .None, "Save", .PresetCreate)
-}
-
-priv fn rename_preset(s: State, mut v: ui.View<Msg>, id: u32) {
-    title(mut v, "Rename preset")
-    name_box(s, mut v, "Preset name")
-    v.key(.Enter, ui.Mods {}, .PresetRename { id })
-    ends(mut v, .None, "Rename", .PresetRename { id })
+/// Only a Done button.
+priv fn done(mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
+    v.row("ends", ui.Box { justify: .End }) { mut v => button(mut v, "ok", "Done", ButtonLook { primary: true }, .Ask { dialog: .None }) }
 }
 
 /// Text that may need more than one line.
@@ -78,7 +70,6 @@ priv fn delete_preset(s: State, mut v: ui.View<Msg>, id: u32) {
     let name = if s.preset_ix(id) is .Some(ix) { s.presets[ix].name.clone() } else { "" }
     title(mut v, "Delete preset")
     note(mut v, "ask", "“$name” will be deleted. Photos you used it on keep their edits.", MUTED)
-    v.key(.Enter, ui.Mods {}, .Preset { do: .Delete { id } })
     ends(mut v, .None, "Delete", .Preset { do: .Delete { id } })
 }
 
@@ -87,8 +78,7 @@ priv fn imported(s: State, mut v: ui.View<Msg>) {
     let n = s.intake.results.len()
     title(mut v, if s.intake.added.is_empty() { "Nothing was imported" } else { "Imported ${s.intake.added.len()} of ${if n == 1 { "1 file" } else { "$n files" }}" })
     if n <= 5 { outcomes(s, mut v) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => outcomes(s, mut v) } }
-    v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
-    v.row("ends", ui.Box { justify: .End }) { mut v => button(mut v, "ok", "Done", ButtonLook { primary: true }, .Ask { dialog: .None }) }
+    done(mut v)
 }
 
 priv fn outcomes(s: State, mut v: ui.View<Msg>) {
@@ -98,7 +88,7 @@ priv fn outcomes(s: State, mut v: ui.View<Msg>) {
             v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
                 words(mut v, r.name, 13.0, ui.FACE_SEMIBOLD, TEXT)
                 if r.error.is_empty() { note(mut v, "ok", "Added to ${r.folder.title()}.", MUTED) } else { note(mut v, "bad", r.error, ERROR) }
-                if !r.left_out.is_empty() { note(mut v, "left", "Left out: ${listed(r.left_out)}.", MUTED) }
+                if !r.left_out.is_empty() { note(mut v, "left", "Left out: ${joined(r.left_out)}.", MUTED) }
             }
         }
     }
@@ -155,12 +145,7 @@ priv fn exporting(s: State, mut v: ui.View<Msg>) {
     let n = s.out.keys.len()
     title(mut v, "Export ${photos_text(n)}")
     let part = (s.out.at.to_f32() + (s.out.percent ?? 0).to_f32() / 200.0) / std.num.max(n, 1).to_f32()
-    v.stack("bar", fixed(DIALOG_W, 6.0)) { mut v =>
-        v.rect("track", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(RAISE2)), corners: .Capsule }), ..ui.Box.fill() })
-        v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule }), ..fixed(DIALOG_W * ui.clamp01(part), 6.0) })
-    }
-    v.describe_label("Exporting")
-    v.describe_range(part, 0.0, 1.0)
+    progress(mut v, DIALOG_W, part, "Exporting")
     words(mut v, if s.out.percent is .Some(p) { "Downloading from iCloud, $p%" } else { s.out.name }, 13.0, ui.FACE_REGULAR, MUTED)
     v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
         button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
@@ -216,7 +201,6 @@ priv fn rename_photo(s: State, mut v: ui.View<Msg>) {
     title(mut v, "Rename photo")
     name_box(s, mut v, "Title")
     note(mut v, "why", "The title is only in Safelight. The file and Apple Photos keep the name they have. Leave it empty to show the filename.", MUTED)
-    v.key(.Enter, ui.Mods {}, .TitleSave)
     ends(mut v, .None, "Save", .TitleSave)
 }
 
@@ -225,7 +209,6 @@ priv fn tag_photos(s: State, mut v: ui.View<Msg>) {
     title(mut v, "Tags for ${photos_text(n)}")
     name_box(s, mut v, "Tags, with commas between them")
     if n > 1 { note(mut v, "why", "These are the tags all $n have. Changes go to all of them.", MUTED) }
-    v.key(.Enter, ui.Mods {}, .TagsSave)
     ends(mut v, .None, "Save", .TagsSave)
 }
 
@@ -284,7 +267,6 @@ priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
         }
     }
     v.row("more", ui.Box {}) { mut v => button(mut v, "new", "New album", ButtonLook { symbol: "plus" }, .Ask { dialog: .NewAlbum }) }
-    v.key(.Enter, ui.Mods {}, .AlbumsSave)
     ends(mut v, .None, "Save", .AlbumsSave)
 }
 
@@ -335,8 +317,7 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
             }
         }
     }
-    v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
-    v.row("ends", ui.Box { justify: .End }) { mut v => button(mut v, "ok", "Done", ButtonLook { primary: true }, .Ask { dialog: .None }) }
+    done(mut v)
 }
 
 fn toast(s: State, mut v: ui.View<Msg>) {

@@ -55,13 +55,13 @@ pub fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error
     errdefer bsqlite.Database.close(move db)
     // Something else may be reading the file, such as a backup.
     db.set_busy_timeout(std.time.seconds(1))
-    let _ = db.exec(SCHEMA)?
-    grow(mut db)?
+    set_up(mut db)?
     Store { db }
 }
 
-/// Adds the columns that came after the first version.
-priv fn grow(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+/// Makes the tables, and adds the columns that came after the first version.
+priv fn set_up(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec(SCHEMA)?
     for (table, column) in [("preset", "kind"), ("album", "kind"), ("photo", "archived")] {
         if db.query("SELECT 1 FROM sqlite_schema WHERE name = '$table' AND instr(sql, '$column') > 0")?.is_empty() {
             let _ = db.exec("ALTER TABLE $table ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")?
@@ -73,8 +73,7 @@ priv fn grow(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Erro
 pub fn Store.in_memory() -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_memory([], .Exclusive)?
     errdefer bsqlite.Database.close(move db)
-    let _ = db.exec(SCHEMA)?
-    grow(mut db)?
+    set_up(mut db)?
     Store { db }
 }
 
@@ -308,7 +307,11 @@ pub fn Store.look(mut s: Store, id: u32) -> Option<Table> needs { std.sys.Fs } f
 
 /// The highest number a look has, so that new ones never take over an old one's photos.
 pub fn Store.last_look(mut s: Store) -> u32 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = s.db.query("SELECT id FROM look ORDER BY id DESC LIMIT 1")?
+    s.highest("look")?
+}
+
+priv fn Store.highest(mut s: Store, table: str) -> u32 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT id FROM $table ORDER BY id DESC LIMIT 1")?
     if rows.is_empty() { 0 } else { int_at(rows.rows[0], 0).to_u32() }
 }
 
@@ -342,8 +345,7 @@ pub fn Store.patch(mut s: Store, id: u32) -> Vec<u8> needs { std.sys.Fs } fails 
 
 /// The highest number a patch has.
 pub fn Store.last_patch(mut s: Store) -> u32 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = s.db.query("SELECT id FROM patch ORDER BY id DESC LIMIT 1")?
-    if rows.is_empty() { 0 } else { int_at(rows.rows[0], 0).to_u32() }
+    s.highest("patch")?
 }
 
 /// Removes patches that no photo, history step or act of an AI app uses any more.

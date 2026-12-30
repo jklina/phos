@@ -247,7 +247,7 @@ pub struct State {
     /// What was saved has been read from the database.
     pub recalled: bool = false
     pub cancelled: bool = false
-    pub win: ui.Size = ui.Size { w: 1360.0, h: 840.0 }
+    pub win: ui.Size = ui.Size { w: WINDOW_W, h: WINDOW_H }
 
     /// Every photo, oldest first.
     pub assets: Vec<Asset> = []
@@ -338,9 +338,9 @@ pub struct State {
     pub desk: Desk = Desk {}
     /// The built-in presets, then the user's in the order they were made.
     pub presets: Vec<Preset> = built_in()
-    pub shelf: Shelf = Shelf.new()
-    pub intake: Intake = Intake.new()
-    pub out: Outbox = Outbox.new()
+    pub shelf: Shelf = Shelf {}
+    pub intake: Intake = Intake {}
+    pub out: Outbox = Outbox {}
     /// The highest number any look has had.
     pub last_look: u32 = 0
     pub last_patch: u32 = 0
@@ -424,15 +424,13 @@ pub fn State.favorite(s: State, key: u32) -> bool {
 }
 
 pub fn State.own_ix(s: State, id: u32) -> Option<u64> {
-    for i in 0..s.own.len() { if s.own[i].id == id { return .Some(i) } }
-    .None
+    s.own.find_index { a => a.id == id }
 }
 
 pub fn State.filtered(s: State) -> bool { s.min_stars > 0 || !(s.flag_by is .Any) || !s.query.is_empty() }
 
 pub fn State.album_ix(s: State, id: u32) -> Option<u64> {
-    for i in 0..s.albums.len() { if s.albums[i].id == id { return .Some(i) } }
-    .None
+    s.albums.find_index { a => a.id == id }
 }
 
 pub fn State.title(s: State) -> str {
@@ -473,6 +471,13 @@ priv fn positions(keys: [u32], size: u64) -> Vec<u32> {
     out
 }
 
+/// `keys` with the most stars first, otherwise in the order they were.
+fn State.by_rating(s: State, keys: [u32]) -> Vec<u32> {
+    let by: Vec<u32> = Vec.with_capacity<u32>(keys.len())
+    for down in 0u8..6u8 { for k in keys { if s.mark(k).rating == 5 - down { by.push(k) } } }
+    by
+}
+
 /// Works out which photos the grid shows and in what order.
 fn State.refilter(mut s: State) {
     let keys: Vec<u32> = []
@@ -511,12 +516,7 @@ fn State.refilter(mut s: State) {
         }
         if flag_ok && m.rating >= s.min_stars { keys.push(key) }
     }
-    if s.sort is .Rating {
-        // One pass per rating keeps the newest first within each.
-        let by: Vec<u32> = Vec.with_capacity<u32>(keys.len())
-        for down in 0u8..6u8 { for k in keys { if s.mark(k).rating == 5 - down { by.push(k) } } }
-        keys = move by
-    }
+    if s.sort is .Rating { keys = s.by_rating(keys) }
     if searching {
         // What has the words in its name or album comes first, then what looks like them, best first.
         let named: Vec<u32> = [k for k in keys if found[k.to_u64()]]
@@ -794,12 +794,14 @@ priv fn State.change(mut s: State, keys: [u32], to: Mark, part: Part) {
 
 // ---- Safelight albums ----
 
-pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
+pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.say_for(4, move text, mut cmds) }
+
+priv fn State.say_for(mut s: State, seconds: i64, move text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
     s.toast_show = .None
     s.forget_undo()
-    cmds.after(std.time.seconds(4), .ToastEnd { n: s.toast_n })
+    cmds.after(std.time.seconds(seconds), .ToastEnd { n: s.toast_n })
 }
 
 fn State.forget_undo(mut s: State) {
@@ -825,12 +827,8 @@ fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
 
 /// A message with an Undo button, shown a little longer.
 pub fn State.say_undo(mut s: State, move text: str, move undo: Vec<Undo>, mut cmds: ui.Cmds<Msg>) {
-    s.toast = move text
-    s.toast_n += 1
-    s.toast_show = .None
-    s.forget_undo()
+    s.say_for(7, move text, mut cmds)
     s.undo = move undo
-    cmds.after(std.time.seconds(7), .ToastEnd { n: s.toast_n })
 }
 
 /// How many of the chosen photos are in own album `ix`.
@@ -853,12 +851,11 @@ pub fn State.create_album(mut s: State, move title: str, move fold: str) {
         s.album_error = "Enter a name to save it."
         return
     }
-    let id = s.next_album()
-    for a in s.own {
-        if a.fold == fold { s.album_error = "You already have an album with that name." }
+    if (s.own.any { a => a.fold == fold } || s.albums.any { a => a.fold == fold }) {
+        s.album_error = "You already have an album with that name."
+        return
     }
-    for a in s.albums { if a.fold == fold { s.album_error = "You already have an album with that name." } }
-    if !s.album_error.is_empty() { return }
+    let id = s.next_album()
     s.todo.push(.SaveAlbum { id, title: title.clone(), kind: 0 })
     s.own.push(Album { id, title: move title, keys: [], fold: move fold })
     if s.album_back {

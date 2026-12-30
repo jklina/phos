@@ -17,7 +17,7 @@ if [ ! -f "$wheel" ]; then
     curl -fL --retry 3 --progress-bar -o "$wheel.part" "https://files.pythonhosted.org/packages/54/8c/9754dd6c4db485037f59cc8be6495738e14cdeb8bf19d5bddb5e96da890f/${wheel#build/}"
     mv "$wheel.part" "$wheel"
 fi
-echo "$sum  $wheel" | shasum -a 256 -c -
+echo "$sum  $wheel" | shasum -a 256 -c - || { rm -f "$wheel"; echo "build-fill.sh: a damaged download, removed; run this again" >&2; exit 1; }
 
 # The older build system: the newer one insists on compiling that code.
 swift build --package-path native/fill --scratch-path "$cache" -c release --build-system native --product safelight-fill --only-use-versions-from-resolved-file

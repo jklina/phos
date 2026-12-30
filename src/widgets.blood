@@ -113,6 +113,16 @@ fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: 
     }
 }
 
+/// A bar that is `part`, 0 to 1, full.
+fn progress(mut v: ui.View<Msg>, w: f32, part: f32, label: str) {
+    v.stack("bar", fixed(w, 6.0)) { mut v =>
+        v.rect("track", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(RAISE2)), corners: .Capsule }), ..ui.Box.fill() })
+        v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule }), ..fixed(w * ui.clamp01(part), 6.0) })
+    }
+    v.describe_label(label)
+    v.describe_range(part, 0.0, 1.0)
+}
+
 /// Option `i` of the open list `list`.
 priv fn option_id(list: ui.Id, n: u64, i: u64) -> ui.Id { if n <= LIST_MAX { list.index(i) } else { list.child("more").index(i) } }
 

@@ -71,7 +71,7 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 - **Focus:** 2-point accent ring, 2 outside. White on photos.
 - **Crop:** 1.5-point white border, thirds at 40% white, outside dimmed with `#161616` at 72%, corner marks 4 thick with a 28 × 28 grab area.
 - **Message (toast):** `#f0f0f0` with dark text, bottom center. 4 seconds, or 7 with an action.
-- **Icons:** 16-point outlines, 1.6 stroke, round ends. Shapes are at the top of `mockups/js/app.js`. SF Symbols are fine if they look consistent.
+- **Icons:** 16-point outlines, 1.6 stroke, round ends. The app uses SF Symbols.
 
 ## Pictures
 

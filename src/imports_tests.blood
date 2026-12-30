@@ -108,7 +108,7 @@ test "Lightroom settings are held to their ranges and rounded, and nested ones a
     let f = read_xmp(sheet_of("c:Exposure2012=\"+9.5\" c:Sharpness=\"40\" c:HueAdjustmentMagenta=\"-12.346\" c:LensProfileEnable=\"1\"",
         "<c:MaskGroupBasedCorrections><rdf:Seq><rdf:li><rdf:Description c:Contrast2012=\"50\"/></rdf:li></rdf:Seq></c:MaskGroupBasedCorrections><c:PaintBasedCorrections/>"))?
     assert f.edit.p[EXPOSURE] == 4.0 && f.edit.p[SHARPEN] == 26.67 && f.edit.p[MIXER + 21] == -12.35 && f.edit.p[CONTRAST] == 0.0
-    assert listed(f.left_out) == "masks, lens correction"
+    assert joined(f.left_out) == "masks, lens correction"
     let bw = read_xmp(sheet_of("c:Treatment=\"Black &amp; White\" c:GrayMixerRed=\"30\"", ""))?
     assert bw.edit.p[SATURATION] == -100.0 && bw.edit.p[MIXER + 2] == 30.0
 }

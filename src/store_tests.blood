@@ -35,15 +35,6 @@ priv fn with_file(path: str, first: bool) needs { std.sys.Fs } fails { bsqlite.E
     if first { fill(mut s)? } else { verify(mut s)? }
 }
 
-test "what is saved reads back" {
-    provide { std.sys.SystemFs } {
-        let s = Store.in_memory()?
-        defer s.close()
-        fill(mut s)?
-        verify(mut s)?
-    }
-}
-
 test "a closed file opens again with everything in it" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let tmp = std.r#test.TempDir.with_prefix("safelight")?

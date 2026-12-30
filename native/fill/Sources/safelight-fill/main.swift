@@ -1,11 +1,10 @@
 // Fills the gray hole in a picture with what could be behind it: FLUX.2 klein 4B, run by MLX on this Mac.
 // A program of its own, so that stopping it frees all its memory at once. It opens no network connection.
 //
-//   safelight-fill MODELS WORDS [NOISE]
+//   safelight-fill MODELS WORDS
 //
 // MODELS: folder with transformer.safetensors and vae.safetensors. WORDS: what the model is asked, already
-// put through its text model (512 by 7680 half floats; words.py makes them). NOISE: what to start from instead of the
-// seed, to compare with other programs.
+// put through its text model (512 by 7680 half floats; words.py makes them).
 // On stdin, for each picture: "SLF1", width, height, seed (32 bits each), then RGB bytes. On stdout:
 // what it is, two numbers, a length (32 bits each), then that many bytes. It ends when stdin closes.
 import Flux2Core
@@ -52,10 +51,9 @@ func fail(_ why: String) -> Never {
 }
 
 let args = CommandLine.arguments
-guard args.count >= 3 else { fail("usage: safelight-fill MODELS WORDS [NOISE]") }
+guard args.count >= 3 else { fail("usage: safelight-fill MODELS WORDS") }
 let models = URL(fileURLWithPath: args[1])
 let kind = DType.bfloat16
-let talk = getenv("SAFELIGHT_FILL_TALK") != nil
 
 /// The package computes step numbers and positions in 32 bits, and one 32 bit number turns all that follows
 /// into 32 bits, twice as slow and large. These are the layers right after.
@@ -90,13 +88,7 @@ func fill(_ net: Flux2Transformer2DModel, _ vae: AutoencoderKLFlux2, _ words: ML
     let seen = LatentUtils.packPatchifiedToSequence(LatentUtils.normalizeLatentsWithBatchNorm(
         LatentUtils.packLatentsToPatchified(vae.encode(picture, samplePosterior: false)), runningMean: mean, runningVar: spread)).asType(kind)
     eval(seen)
-    var x: MLXArray
-    if args.count > 3, let noise = try? Data(contentsOf: URL(fileURLWithPath: args[3])) {
-        x = MLXArray(noise, [1, 128, h / 16, w / 16], type: Float32.self)
-    } else {
-        x = LatentUtils.generatePatchifiedLatents(height: h, width: w, seed: seed)
-    }
-    x = LatentUtils.packPatchifiedToSequence(x)
+    var x = LatentUtils.packPatchifiedToSequence(LatentUtils.generatePatchifiedLatents(height: h, width: w, seed: seed))
     let count = x.shape[1]
     let ids = concatenated([LatentUtils.generateImagePositionIDs(height: h, width: w),
                             LatentUtils.generateReferenceImagePositionIDs(latentHeights: [h / 16], latentWidths: [w / 16])], axis: 0)
@@ -107,7 +99,6 @@ func fill(_ net: Flux2Transformer2DModel, _ vae: AutoencoderKLFlux2, _ words: ML
     for i in 0..<steps {
         let went = net(hiddenStates: concatenated([x.asType(kind), seen], axis: 1), encoderHiddenStates: words,
                        timestep: MLXArray([plan.sigmas[i]]), guidance: nil, imgIds: ids, txtIds: wordIds)
-        if i == 0, talk { fputs("the network answers in \(went.dtype)\n", stderr) }
         x = plan.step(modelOutput: went[0..., 0..<count, 0...].asType(.float32), timestep: plan.sigmas[i], sample: x)
         eval(x)
         say(.step, i + 1, steps)
@@ -131,6 +122,5 @@ do {
         let made = fill(net, vae, words, rgb, w, h, UInt64(n[3]))
         say(.picture, w, h, made)
         MLX.Memory.clearCache()
-        if talk { fputs("most memory \(MLX.Memory.peakMemory / 1_000_000) MB\n", stderr) }
     }
 } catch { fail("\(error)") }

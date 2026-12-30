@@ -106,8 +106,6 @@ pub struct Shelf {
     pub tiles: Map<u32, ui.ImageId> = Map.new()
 }
 
-fn Shelf.new() -> Shelf { Shelf {} }
-
 @derive(Copy)
 pub enum PresetMsg {
     Choose { id: u32 }
@@ -126,8 +124,7 @@ pub enum PresetMsg {
 }
 
 pub fn State.preset_ix(s: State, id: u32) -> Option<u64> {
-    for i in 0..s.presets.len() { if s.presets[i].id == id { return .Some(i) } }
-    .None
+    s.presets.find_index { p => p.id == id }
 }
 
 /// The folders that have something in them.
@@ -235,9 +232,7 @@ priv fn State.choose(mut s: State, id: u32) {
 }
 
 pub fn State.all_picked(s: State) -> bool {
-    if s.shown.is_empty() || s.picked.len() < s.shown.len() { return false }
-    for k in s.shown { if !s.picked.contains(k) { return false } }
-    true
+    !s.shown.is_empty() && s.picked.len() >= s.shown.len() && s.shown.all { k => s.picked.contains(k) }
 }
 
 priv fn State.apply_preset(mut s: State, mut cmds: ui.Cmds<Msg>) {
@@ -245,10 +240,7 @@ priv fn State.apply_preset(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let keys = s.chosen()
     if keys.is_empty() { return }
     let name = s.presets[ix].name.clone()
-    let edits: Vec<Edit> = Vec.with_capacity<Edit>(keys.len())
-    for k in keys {
-        edits.push(if s.edits.get_view(k) is .Some(e) { e.edit.applied(s.presets[ix], s.shelf.strength) } else { Edit.new().applied(s.presets[ix], s.shelf.strength) })
-    }
+    let edits: Vec<Edit> = [s.edit_of(k).applied(s.presets[ix], s.shelf.strength) for k in keys]
     s.shelf.original = false
     s.batch(keys, "$name ${number(s.shelf.strength)}%", edits, "Applied $name to ${photos_text(keys.len())}", mut cmds)
 }
@@ -302,14 +294,18 @@ priv fn State.next_preset(s: State) -> u32 {
 
 /// Whether another preset than `but` has this name.
 priv fn State.preset_named(s: State, fold: str, but: u32) -> bool {
-    for p in s.presets { if p.fold == fold && p.id != but { return true } }
-    false
+    s.presets.any { p => p.fold == fold && p.id != but }
+}
+
+/// Whether preset `id`, 0 for a new one, can have this name; the dialog says why not.
+priv fn State.name_is_good(mut s: State, name: str, fold: str, id: u32) -> bool {
+    s.album_error = if name.is_empty() { "Enter a name to save it." } else if s.preset_named(fold, id) { "That name is taken. Try another." } else { "" }
+    s.album_error.is_empty()
 }
 
 /// Saves the open photo's settings, curve and look under the typed name.
 pub fn State.create_preset(mut s: State, move name: str, move fold: str, mut cmds: ui.Cmds<Msg>) {
-    s.album_error = if name.is_empty() { "Enter a name to save it." } else if s.preset_named(fold, 0) { "That name is taken. Try another." } else { "" }
-    if !s.album_error.is_empty() { return }
+    if !s.name_is_good(name, fold, 0) { return }
     let id = s.next_preset()
     let edit = Edit { preset: "", strength: 100.0, ..Edit.new().with_looks(s.desk.edit) }
     s.todo.push(.SavePreset { id, name: name.clone(), kind: 0, text: edit.to_text(), look: 0, table: .None })
@@ -320,8 +316,7 @@ pub fn State.create_preset(mut s: State, move name: str, move fold: str, mut cmd
 
 pub fn State.rename_preset(mut s: State, id: u32, move name: str, move fold: str) {
     let .Some(ix) = s.preset_ix(id) else { return }
-    s.album_error = if name.is_empty() { "Enter a name to save it." } else if s.preset_named(fold, id) { "That name is taken. Try another." } else { "" }
-    if !s.album_error.is_empty() { return }
+    if !s.name_is_good(name, fold, id) { return }
     s.todo.push(.RenamePreset { id, name: name.clone() })
     if s.presets[ix].folder is .Looks && s.presets[ix].edit.look is .Some(l) { s.presets[ix].edit.look = .Some(Look { name: name.clone(), ..l.clone() }) }
     s.presets[ix].name = move name
@@ -353,8 +348,6 @@ pub struct Intake {
     /// Files are being dragged over the window.
     pub over: bool = false
 }
-
-fn Intake.new() -> Intake { Intake {} }
 
 pub fn State.can_import(s: State) -> bool { s.open && s.dialog is .None }
 

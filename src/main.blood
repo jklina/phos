@@ -4,7 +4,7 @@ namespace safelight
 /// Time spent uploading thumbnails between two frames.
 const UPLOAD_NS: u64 = 3_000_000
 
-priv fn text_of(buf: [u8], n: u64) -> str { std.text.from_utf8_lossy(buf[0..n]) }
+fn text_of(buf: [u8], n: u64) -> str { std.text.from_utf8_lossy(buf[0..n]) }
 
 priv fn read_library(mut s: State) needs { Native } {
     let blank: [Asset; 0] = []
@@ -28,7 +28,7 @@ priv fn read_library(mut s: State) needs { Native } {
     s.set_library(move assets, move albums)
 }
 
-priv fn fold(text: str) -> str needs { Native } {
+fn fold(text: str) -> str needs { Native } {
     let buf = Vec.filled<u8>(text.len() * 4 + 16, 0)
     let n = Native.fold(std.bytes.of_str(text).view_of(), mut buf)
     text_of(buf, n)
@@ -38,6 +38,19 @@ fn id_of(key: u32) -> str needs { Native } {
     let buf = Vec.filled<u8>(256, 0)
     let n = Native.id_of(key, mut buf)
     text_of(buf, n)
+}
+
+/// The photo's filename, empty when Photos has none.
+fn file_name(key: u32) -> str needs { Native } {
+    let buf = Vec.filled<u8>(2048, 0)
+    let n = Native.photo_name(key, mut buf)
+    text_of(buf, n)
+}
+
+/// Its name for an exported file.
+priv fn photo_name(key: u32) -> str needs { Native } {
+    let name = file_name(key)
+    if name.is_empty() { "Photo" } else { name }
 }
 
 priv fn learn_name(mut s: State, key: u32, name: str) needs { Native } {
@@ -172,8 +185,8 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
-    let w = std.num.parse_u32(st.pref("window_w")?) ?? 1360
-    let h = std.num.parse_u32(st.pref("window_h")?) ?? 840
+    let w = std.num.parse_u32(st.pref("window_w")?) ?? WINDOW_W.to_u32()
+    let h = std.num.parse_u32(st.pref("window_h")?) ?? WINDOW_H.to_u32()
     s.win = ui.Size { w: std.num.max(w.to_f32(), WINDOW_MIN_W), h: std.num.max(h.to_f32(), WINDOW_MIN_H) }
 }
 
@@ -261,16 +274,23 @@ priv fn Disk.keep(mut d: Disk, move store: Option<Store>) needs { std.sys.Fs } {
     if std.mem.replace(mut d.store, move store) is .Some(old) { old.close() }
 }
 
-/// The window's size and other settings, needed before the library is there.
-priv fn Disk.load_prefs(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
+/// Does something with the store, when there is one.
+priv fn Disk.with(mut d: Disk, body: (mut Store) -> ()) needs { std.sys.Fs } {
     if d.store.take() is .Some(got) {
         let st = got
-        try {
-            recall_prefs(mut s, mut st)?
-            d.prefs = true
-        } catch { e => log("database: $e") }
+        body(mut st)
         d.keep(.Some(st))
     }
+}
+
+/// The window's size and other settings, needed before the library is there.
+priv fn Disk.load_prefs(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
+    let done = false
+    d.with { mut st => try {
+        recall_prefs(mut s, mut st)?
+        done = true
+    } catch { e => log("database: $e") } }
+    d.prefs = done
 }
 
 /// Reads what was saved about the photos in the library, and the first time also everything else. When
@@ -288,24 +308,22 @@ fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
             return
         }
     }
-    if d.store.take() is .Some(got) {
-        let st = got
-        try {
-            recall_edits(mut s, mut st)?
-            recall(mut s, mut st)?
-            if first {
-                recall_acts(mut s, mut st)?
-                recall_presets(mut s, mut st)?
-                d.read = true
-            }
-        } catch { e => log("database: $e") }
+    let done = false
+    d.with { mut st => try {
+        recall_edits(mut s, mut st)?
+        recall(mut s, mut st)?
+        if first {
+            recall_acts(mut s, mut st)?
+            recall_presets(mut s, mut st)?
+        }
+        done = true
         // Without these they are only made again.
-        if first && d.read { try {
+        if first {
             recall_names(mut s, mut st)?
             recall_seen(mut s, mut st)?
-        } catch { e => log("database: $e") } }
-        d.keep(.Some(st))
-    }
+        }
+    } catch { e => log("database: $e") } }
+    d.read = d.read || done
     if !d.read { s.trouble = CANT_READ }
 }
 
@@ -365,11 +383,7 @@ priv fn take_names(mut s: State, mut d: Disk, all: bool, mut waiting: Vec<SavedN
     }
     if waiting.is_empty() || (!all && waiting.len() < 500) { return }
     // Losing these only means reading them again, so a failure isn't worth a message.
-    if d.store.take() is .Some(got) {
-        let st = got
-        try { st.add_names(waiting)? } catch { e => log("names: $e") }
-        d.keep(.Some(st))
-    }
+    d.with { mut st => try { st.add_names(waiting)? } catch { e => log("names: $e") } }
     waiting.clear()
 }
 
@@ -420,11 +434,6 @@ priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
     } }
 }
 
-priv fn photo_name(key: u32) -> str needs { Native } {
-    let buf = Vec.filled<u8>(2048, 0)
-    let n = Native.photo_name(key, mut buf)
-    if n == 0 { "Photo" } else { text_of(buf, n) }
-}
 
 /// Asks where to export to: a save panel for one photo, a folder for several.
 priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs } {
@@ -458,7 +467,7 @@ priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs 
 
 /// Hands the loaded photo over to be drawn and saved, with its edit as it is now.
 priv fn export_save(mut s: State, mut d: Disk, mut l: Looks, image: u32, w: u32, h: u32) needs { Native, std.sys.Fs } {
-    let edit = if s.saved(s.out.keys[s.out.at]) is .Some(e) { e.edit.clone() } else { Edit.new() }
+    let edit = s.edit_of(s.out.keys[s.out.at])
     let g = edit.geometry(w, h, false)
     let (pw, ph) = g.export_size(EDGES[s.out.edge])
     let look = l.ready(mut d, image, edit, false)
@@ -466,6 +475,12 @@ priv fn export_save(mut s: State, mut d: Disk, mut l: Looks, image: u32, w: u32,
     let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
     Native.export_save(s.out.run, image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), pw, ph,
         std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), if s.out.png() { 1 } else { 0 }, (s.out.quality / 100.0).to_f32())
+}
+
+priv fn app_path() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Native.app_path(mut buf)
+    text_of(buf, n)
 }
 
 /// The file exported last.
@@ -478,10 +493,7 @@ priv fn export_path() -> str needs { Native } {
 /// Has the model turn a description into numbers, which come back with `EV_TEXT`.
 priv fn read_text(mut s: State, mut words: Option<Words>, text: str) needs { Native, std.sys.Fs } {
     if words is .None {
-        let buf = Vec.filled<u8>(4096, 0)
-        let n = Native.app_path(mut buf)
-        let app = text_of(buf, n)
-        try { words = .Some(Words.new(std.sys.Fs.read_text("$app/Contents/Resources/Search-merges.txt")?)) } catch { _ => {
+        try { words = .Some(Words.new(std.sys.Fs.read_text("${app_path()}/Contents/Resources/Search-merges.txt")?)) } catch { _ => {
             log("search words: can't be read")
             s.sight.broken = true
         } }
@@ -499,14 +511,10 @@ priv struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [] }
 /// Saves what the model made of photos. Losing it only means looking at them again.
 priv fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
     if fresh.seen.is_empty() { return }
-    if d.store.take() is .Some(got) {
-        let st = got
-        try {
-            st.add_seen(SIGHT_MODEL, fresh.seen)?
-            st.add_seen(PRINT_MODEL, fresh.prints)?
-        } catch { e => log("seen: $e") }
-        d.keep(.Some(st))
-    }
+    d.with { mut st => try {
+        st.add_seen(SIGHT_MODEL, fresh.seen)?
+        st.add_seen(PRINT_MODEL, fresh.prints)?
+    } catch { e => log("seen: $e") } }
     fresh = Fresh {}
 }
 
@@ -606,11 +614,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .OpenPhoto { key } => {
                 Native.photo_open(key, OPEN_EDGE)
                 s.set_steps([])
-                if d.store.take() is .Some(got) {
-                    let st = got
-                    try { recall_steps(mut s, mut st, key)? } catch { e => log("history: $e") }
-                    d.keep(.Some(st))
-                }
+                d.with { mut st => try { recall_steps(mut s, mut st, key)? } catch { e => log("history: $e") } }
             }
             .ClosePhoto => {
                 Native.photo_close()
@@ -660,16 +664,12 @@ fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, std.sys
     }
     let handle: u32 = 0
     let bytes: u64 = 0
-    if d.store.take() is .Some(got) {
-        let st = got
-        try {
-            if st.look(std.num.parse_u32(look.id) ?? 0)? is .Some(t) {
-                handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
-                bytes = t.rgb.len() * 8 / 3
-            }
-        } catch { why => log("look: $why") }
-        d.keep(.Some(st))
-    }
+    d.with { mut st => try {
+        if st.look(std.num.parse_u32(look.id) ?? 0)? is .Some(t) {
+            handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
+            bytes = t.rgb.len() * 8 / 3
+        }
+    } catch { why => log("look: $why") } }
     if handle == 0 { log("no table for a look") }
     l.slots.push(LookSlot { id: look.id.clone(), handle, bytes, turn: l.turn })
     let sum: u64 = 0
@@ -705,11 +705,7 @@ fn Looks.mend(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) needs 
         for i in 0..l.patches.len() { if l.patches[i].id == r.id { at = i } }
         if at == l.patches.len() {
             let data: Vec<u8> = []
-            if d.store.take() is .Some(got) {
-                let st = got
-                try { data = st.patch(r.id)? } catch { why => log("patch: $why") }
-                d.keep(.Some(st))
-            }
+            d.with { mut st => try { data = st.patch(r.id)? } catch { why => log("patch: $why") } }
             let handle = if data.is_empty() { 0 } else { Native.patch_put(data) }
             if handle == 0 { log("no patch for a repair") }
             l.add_patch(r.id, handle, data.len())
@@ -770,11 +766,6 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
     have = .Some(shot.clone())
     r.invalidate(ui.app.MAIN)
     false
-}
-
-/// Whether the depth map `e` needs is there; asks for it when it isn't.
-priv fn deep(image: u32, e: Edit, soon: bool) -> bool needs { Native } {
-    e.wants_depth() && Native.depth_want(image, if soon { 1 } else { 0 }) == DEPTH_READY
 }
 
 /// Brings the Edit screen's pictures up to date.
@@ -858,7 +849,7 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
         let h = std.num.max((s.shelf.tile_h * scale).to_u32(), 1)
         let edit = s.tile_edit(ix)
         let look = l.ready(mut d, s.desk.image, edit, true)
-        let depth = deep(s.desk.image, edit, true)
+        let depth = edit.wants_depth() && Native.depth_want(s.desk.image, 1) == DEPTH_READY
         let shot = Shot { image: s.desk.image, edit, whole: false, w, h, part: Tile { w, h }, depth }
         if slots[at].of is .Some(was) && was == shot { continue }
         if std.perf.now_ns() - start > TILES_NS {
@@ -1051,9 +1042,7 @@ priv fn socket_path(data: str) -> str needs { Native } {
 
 /// What connects Claude Code to this copy of Safelight.
 priv fn connect_command() -> str needs { Native } {
-    let buf = Vec.filled<u8>(4096, 0)
-    let n = Native.app_path(mut buf)
-    let app = text_of(buf, n)
+    let app = app_path()
     if app.is_empty() { "" } else { "claude mcp add --scope user safelight -- '$app/Contents/MacOS/safelight-mcp'" }
 }
 
@@ -1243,253 +1232,5 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
 }
 
 priv fn last_act(s: State) -> u32 { if s.acts.is_empty() { 0 } else { s.acts[s.acts.len() - 1].n } }
-
-/// Scene steps that need the first ones carried out.
-priv fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    if scene == "marks" || scene == "albums" || scene == "newalbum" {
-        for i in 0..s.shown.len() {
-            let key = s.shown[i]
-            on(mut s, .Star { key, n: (5 - i % 6).to_u8() }, mut cmds)
-            s.only(key)
-            if i % 4 == 1 { on(mut s, .SetFlag { flag: .Pick }, mut cmds) }
-            if i % 7 == 5 { on(mut s, .SetFlag { flag: .Reject }, mut cmds) }
-        }
-        s.create_album("Print these", "print these")
-        s.create_album("Übersicht", "ubersicht")
-        s.source = .All
-        s.refresh()
-        s.only(s.shown[1])
-        s.pick(s.shown[5], .Range)
-        on(mut s, .Ask { dialog: .Albums }, mut cmds)
-        on(mut s, .Check { ix: 1 }, mut cmds)
-        on(mut s, .AlbumsSave, mut cmds)
-        s.only(s.shown[1])
-    }
-    if scene.starts_with("edit") { stage_edit(mut s, scene) }
-    if scene.starts_with("preset") { stage_presets(mut s, scene) }
-    if scene.starts_with("export") { stage_export(mut s, scene) }
-    if scene == "albums" {
-        s.pick(s.shown[8], .Range)
-        on(mut s, .Ask { dialog: .Albums }, mut cmds)
-    } else if scene == "newalbum" {
-        on(mut s, .Ask { dialog: .NewAlbum }, mut cmds)
-        s.album_name = "print These"
-        s.todo.push(.NameAlbum)
-    } else if scene == "ai" || scene == "archived" || scene == "tags" || scene == "title" {
-        let lake = s.shown[1]
-        let day = std.sys.Clock.wall().ns / 1_000_000_000
-        let looks: [(str, str); 3] = [("Looked at Lake at sunrise, Tent at first light, Waves on the rocks", ""), ("Changed titles, stars, tags of 1 photo", "Dawn on the lake"), ("Edited Lake at sunrise", "")]
-        for (text, name) in looks {
-            let made: Vec<Change> = if name.is_empty() { [] } else { s.change_all([s.to_be(.Title, lake, 0, name.clone()), s.to_be(.Rating, lake, 0, "4")], false, "") }
-            let _ = s.log_act(day, "Claude Code", text.clone(), move made)
-        }
-        s.only(lake)
-        s.save_tags(["lake", "morning"], ["lake", "morning"])
-        s.ai = scene == "ai"
-        if scene == "ai" { on(mut s, .Ask { dialog: .Ai }, mut cmds) }
-        if scene == "title" { on(mut s, .Ask { dialog: .Title }, mut cmds) }
-        if scene == "tags" { on(mut s, .Ask { dialog: .Tags }, mut cmds) }
-        if scene == "archived" {
-            s.pick(s.shown[3], .Range)
-            on(mut s, .Archive, mut cmds)
-            s.source = .Archived
-            s.refresh()
-            s.only(lake)
-        }
-    } else if scene == "keys" {
-        on(mut s, .Ask { dialog: .Keys }, mut cmds)
-    } else if scene == "nomatch" {
-        s.query = "zzz"
-    } else if scene == "content" {
-        s.query = "Coffee"
-    } else if scene == "paused" {
-        s.sight.off = true
-        s.sight.left = 18400
-    } else if scene == "search" {
-        s.query = "BÝ"
-    }
-}
-
-priv fn step(mut s: State, move m: EditMsg) {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    on(mut s, .Edit { do: move m }, mut cmds)
-}
-
-/// The lake photo in Edit, as in `docs/screens` 07 to 10, and with everything in use.
-/// A ring around the left cup, still being drawn in "editrepairing", being worked on in "editrepairstep"
-/// and finished in "editrepaired".
-priv fn stage_repair(mut s: State, scene: str) {
-    let see = s.stage().see
-    let ring: [(f32, f32); 5] = [(0.42, 0.62), (0.61, 0.62), (0.61, 0.75), (0.42, 0.75), (0.42, 0.63)]
-    let (from_x, from_y) = (ring[0].0 * see.w, ring[0].1 * see.h)
-    step(mut s, .Drag { kind: .Start, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h })
-    for i in 1u64..if scene == "editrepairing" { 4u64 } else { 5u64 } {
-        for k in 1u32..=20u32 {
-            let t = k.to_f32() / 20.0
-            let x = (ring[i - 1].0 + (ring[i].0 - ring[i - 1].0) * t) * see.w
-            let y = (ring[i - 1].1 + (ring[i].1 - ring[i - 1].1) * t) * see.h
-            step(mut s, .Drag { kind: .Move, x, y, from_x, from_y, w: see.w, h: see.h })
-        }
-    }
-    if scene != "editrepairing" { step(mut s, .Drag { kind: .End, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h }) }
-}
-
-priv fn stage_edit(mut s: State, scene: str) {
-    s.only(s.shown[16])
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    on(mut s, .Go { to: .Edit }, mut cmds)
-    if scene == "edit" || scene == "editagain" {
-        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, true] }
-        return
-    }
-    if scene == "editcrop" {
-        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false]
-        step(mut s, .Crop)
-        step(mut s, .Shape { ix: 3 })
-        step(mut s, .Angle { to: 4.0 })
-        return
-    }
-    if scene == "editlook" || scene == "editlut" {
-        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false]
-        if scene == "editlut" { s.take_files(["fixtures/luts/channel-rotate-33.cube"]) }
-        return
-    }
-    if scene == "editcurve" {
-        s.desk.folds = [false, false, false, true, true, false, false, false, false, false, false]
-        step(mut s, .Compare)
-        return
-    }
-    if scene == "editfog" || scene == "editlamp" {
-        s.desk.folds = [false, false, false, false, false, false, false, scene == "editfog", scene == "editlamp", false, false]
-        if scene == "editfog" { step(mut s, .Settle { ix: FOG, to: 60.0 }) } else {
-            step(mut s, .Settle { ix: LAMP, to: 80.0 })
-            step(mut s, .Settle { ix: LAMP_X, to: 62.0 })
-            step(mut s, .Settle { ix: LAMP_Y, to: 72.0 })
-        }
-        return
-    }
-    if scene == "editdepth" || scene == "editdepthlibrary" {
-        s.desk.folds = [false, false, false, false, false, false, true, false, false, false, false]
-        step(mut s, .Settle { ix: NEAR_LIGHT, to: 40.0 })
-        step(mut s, .Settle { ix: NEAR_WARMTH, to: 40.0 })
-        step(mut s, .Settle { ix: FAR_LIGHT, to: -70.0 })
-        step(mut s, .Settle { ix: FAR_WARMTH, to: -30.0 })
-        if scene == "editdepth" { step(mut s, .Compare) } else {
-            step(mut s, .Copy)
-            on(mut s, .Go { to: .Library }, mut cmds)
-            s.pick(s.shown[0], .Range)
-            step(mut s, .Paste)
-            s.only(s.shown[16])
-        }
-        return
-    }
-    if scene.starts_with("editrepair") {
-        // Two coffees; `stage_repair` goes on when the photo is there.
-        s.only(21)
-        s.follow()
-        s.desk.brush = 60.0
-        step(mut s, .Mend)
-        return
-    }
-    // "editall", "editzoom", "editlibrary": cropped, turned and adjusted.
-    step(mut s, .Settle { ix: CONTRAST, to: 40.0 })
-    step(mut s, .Settle { ix: TEMP, to: 60.0 })
-    step(mut s, .Settle { ix: SATURATION, to: -30.0 })
-    step(mut s, .Curve { kind: .Start, x: 0.3, y: 0.2 })
-    step(mut s, .Curve { kind: .End, x: 0.3, y: 0.2 })
-    step(mut s, .Crop)
-    step(mut s, .Turn)
-    step(mut s, .Flip)
-    step(mut s, .Shape { ix: 5 })
-    step(mut s, .Angle { to: -6.0 })
-    step(mut s, .Drag { kind: .Start, x: 5.0, y: 30.0, from_x: 5.0, from_y: 30.0, w: 300.0, h: 500.0 })
-    step(mut s, .CropEnd { keep: true })
-    step(mut s, .Undo)
-    step(mut s, .Redo)
-    step(mut s, .Compare)
-    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, true]
-    if scene == "editzoom" {
-        step(mut s, .Zoom)
-        step(mut s, .Pan { dx: 120.0, dy: -300.0 })
-    }
-    if scene == "editlibrary" {
-        step(mut s, .Copy)
-        on(mut s, .Go { to: .Library }, mut cmds)
-        s.pick(s.shown[13], .Range)
-        step(mut s, .Paste)
-        s.only(s.shown[16])
-        s.scroll_to(9000.0)
-    }
-}
-
-/// The Presets screen as in `docs/screens` 11, then with imports and its menus and dialogs.
-priv fn stage_presets(mut s: State, scene: str) {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    s.only(s.shown[16])
-    s.pick(s.shown[14], .Range)
-    s.active = s.shown[16]
-    on(mut s, .Go { to: .Presets }, mut cmds)
-    if scene == "presetsimport" || scene == "presetslist" || scene == "presetsmenu" {
-        let files: Vec<str> = ["fixtures/luts/invert-1d.cube", "fixtures/luts/channel-rotate-33.cube", "fixtures/lightroom/mono.xmp"]
-        if scene == "presetslist" { for f in ["luts/bad-row.cube", "lightroom/bad-old-format.lrtemplate", "lightroom/dusk-and-film.xmp", "lightroom/child-elements.xmp", "README.md"] { files.push("fixtures/$f") } }
-        s.take_files(files)
-        if scene == "presetsmenu" { s.menu = .Tile { id: 1 } }
-    } else if scene == "presetsfolders" { s.menu = .Folder }
-    else if scene == "presetsrename" || scene == "presetsdelete" {
-        s.take_files(["fixtures/lightroom/mono.xmp"])
-        s.presets.push(Preset { id: 1, name: "Mine", fold: "mine", edit: Edit.new() })
-        on(mut s, if scene == "presetsrename" { .Preset { do: .Rename { id: 1 } } } else { .Ask { dialog: .DeletePreset { id: 1 } } }, mut cmds)
-    }
-    else if scene == "presetsdrop" { s.intake.over = true }
-    else if scene == "presetsapplied" { on(mut s, .Preset { do: .Apply }, mut cmds) }
-}
-
-/// The export dialog as in `docs/screens` 12, and at work.
-priv fn stage_export(mut s: State, scene: str) {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    s.only(s.shown[16])
-    if scene == "exportmany" { s.pick(s.shown[14], .Range) }
-    on(mut s, .Go { to: .Presets }, mut cmds)
-    on(mut s, .Export { do: .Ask }, mut cmds)
-    if scene == "exportmenu" { s.menu = .Edge }
-    if scene == "exportpng" { s.out.format = 1 }
-    if scene == "exportmany" || scene == "exportlist" || scene == "exportnone" {
-        s.out.running = true
-        s.out.name = "Lake at sunrise"
-        s.out.at = 1
-        if scene == "exportmany" { s.out.percent = .Some(40) } else {
-            s.out.keys = [1, 2, 3, 4]
-            s.out.done = if scene == "exportlist" { 3 } else { 0 }
-            s.out.snags = [Snag { name: "IMG_2041.HEIC", error: export_error(2) }, Snag { name: "Panorama.jpg", note: "Made smaller: 16,384 pixels is the longest edge Safelight can save." }]
-            s.out.over = true
-        }
-    }
-}
-
-/// Developer scenes for `-snapshot`, matching `docs/screens`.
-priv fn stage_scene(mut s: State, scene: str) {
-    if scene == "multi" {
-        let row = s.grid.rows[1]
-        s.only(s.shown[0])
-        s.pick(s.shown[1], .Toggle)
-        s.pick(s.shown[row.end - 1], .Toggle)
-        s.scroll_to(row.y - 4.0)
-    } else if scene == "twins" || scene == "similar" || scene == "screenshots" {
-        s.source = if scene == "twins" { .Duplicates } else if scene == "similar" { .Similar } else { .Screenshots }
-        s.refresh()
-    } else if scene == "sort" {
-        s.menu = .Sort
-    } else if scene == "limited" {
-        s.access = .Limited
-        s.relayout()
-    } else if scene == "denied" || scene == "intro" || scene == "reading" {
-        s.open = false
-        s.access = if scene == "denied" { .Denied } else if scene == "intro" { .NotAsked } else { .Allowed }
-        s.reading = if scene == "reading" { 12480 } else { 0 }
-        s.reading_of = 20000
-        s.reading_albums = 12
-    }
-}
 
 pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Native, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Clock.Live } { run() } }

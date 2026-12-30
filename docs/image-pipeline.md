@@ -1,6 +1,6 @@
 # Image pipeline
 
-The working version is the shader in `mockups/js/engine.js`. If this page and that shader differ, the shader is right. Port it, then check with `fixtures/color-expected.json`.
+The app's version is the shader in `native/render.m`, made from the one in `mockups/js/engine.js`. If this page and the mockup's shader differ, the shader is right. `fixtures/color-expected.json` has the results it must give; `blood test` checks them.
 
 ## The edit
 
@@ -51,7 +51,7 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 10. **Whites, blacks.** `c += .28·whites·c²`, then `c += .18·blacks·(1 − clip(c))³`
 11. **Soft highlight edge**, only when exposure is above 0 and only where `c ≥ .8`: `c = mix(c, 1 − .2·e^(−5(c−.8)), min(exposure, 1))`. Clip to 0–1.
 12. **Contrast.** Positive: `mix(c, c²(3−2c), contrast)`. Negative: `mix(c, .5 + .55(c−.5), −contrast)`
-13. **Curve**, the same for R, G and B: monotone cubic through the points, flat beyond the ends. Slopes are harmonic means of neighboring segments, 0 where the direction changes. See `curveFn`.
+13. **Curve**, the same for R, G and B: monotone cubic through the points, flat beyond the ends. Slopes are harmonic means of neighboring segments, 0 where the direction changes. See `curve_table` in `src/edit.blood`.
 14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S.
 15. **Vibrance, saturation.** With `g = lum(c)` and `s` the HSV saturation, both taken once here: `c = mix(g, c, 1 + .9·vibrance·(1−s))`, then `c = mix(g, c, 1 + saturation)`
 16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. `color` is the fully saturated hue.
@@ -112,12 +112,11 @@ A preset's strength changes fog and lamp brightness, not where they are or their
 
 The model file is in `native/depth-model/`, with its source and license.
 
-## Differences to handle in the app
+## Differences from the mockup
 
-- **Size.** Steps 2, 3 and 19 work in pixels, and the mockup's photos are only 1300 px long. On a 4000 px photo they would look about three times finer, and preview and export wouldn't match. Scale their pixel distances by `long edge of the image being processed ÷ 1300`, and tie grain to the photo, not the screen.
-- **Precision.** The mockup uses 8-bit input and a 256-step curve. Use 16-bit float textures and a finer curve.
-- **Same code everywhere.** Preview, thumbnails, tiles and export must share one implementation. Render large exports in tiles if needed, with enough overlap for the blur.
-- **Speed.** While dragging, render only the newest values and skip any frame that's out of date.
+- **Size.** Steps 2, 3 and 19 work in pixels, and the mockup's photos are only 1300 px long. The app scales their pixel distances by `long edge of the image being processed ÷ 1300`, so preview and export match, and ties grain to the photo, not the screen.
+- **Precision.** The mockup uses 8-bit input and a 256-step curve. The app uses 16-bit float textures and a finer curve.
+- **Same code everywhere.** Preview, thumbnails, tiles and export share one implementation. Exports are drawn in strips.
 
 ## Presets
 

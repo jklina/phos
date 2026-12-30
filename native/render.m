@@ -9,6 +9,7 @@
 #include "safelight.h"
 #import "render.h"
 #import "depth.h"
+#import "shared.h"
 
 #define CURVE_STEPS 1024
 
@@ -415,6 +416,24 @@ static id<MTLTexture> photo_texture(size_t w, size_t h) {
 
 static BOOL can_hold(uint32_t w, uint32_t h) { return w && h && w <= MAX_SIDE && h <= MAX_SIDE && ready(); }
 
+static MTLTextureDescriptor *flat(MTLPixelFormat kind, NSUInteger w, NSUInteger h, MTLTextureUsage use) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kind width:w height:h mipmapped:NO];
+    d.usage = use;
+    return d;
+}
+
+static BOOL ran(id<MTLCommandBuffer> cb) {
+    [cb commit];
+    [cb waitUntilCompleted];
+    return cb.status == MTLCommandBufferStatusCompleted;
+}
+
+static void go(id<MTLComputeCommandEncoder> e, id<MTLComputePipelineState> p, NSUInteger w, NSUInteger h) {
+    NSUInteger tw = p.threadExecutionWidth;
+    [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(tw, p.maxTotalThreadsPerThreadgroup / tw, 1)];
+    [e endEncoding];
+}
+
 // Fills in the smaller sizes.
 static BOOL shrink_into(id<MTLTexture> t) {
     if (t.mipmapLevelCount > 1) {
@@ -422,9 +441,7 @@ static BOOL shrink_into(id<MTLTexture> t) {
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
         [b generateMipmapsForTexture:t];
         [b endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
-        if (cb.status != MTLCommandBufferStatusCompleted) return NO;
+        if (!ran(cb)) return NO;
     }
     return YES;
 }
@@ -588,13 +605,9 @@ uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint
                 [e setTexture:to atIndex:1];
                 [e setBytes:a->at length:16 atIndex:0];
                 [e setBytes:from length:8 atIndex:1];
-                NSUInteger tw = g_mend.threadExecutionWidth;
-                [e dispatchThreads:MTLSizeMake(r - x, b - y, 1) threadsPerThreadgroup:MTLSizeMake(tw, g_mend.maxTotalThreadsPerThreadgroup / tw, 1)];
-                [e endEncoding];
+                go(e, g_mend, r - x, b - y);
             }
-            [cb commit];
-            [cb waitUntilCompleted];
-            if (cb.status != MTLCommandBufferStatusCompleted || !shrink_into(to)) return 0;
+            if (!ran(cb) || !shrink_into(to)) return 0;
         }
         os_unfair_lock_lock(&g_mu);
         p->fixed = keep ? to : nil;
@@ -621,10 +634,7 @@ static BOOL wants_depth(const sl_recipe *r) {
 }
 
 static float *shrunk(id<MTLTexture> img, const float at[4], uint32_t w, uint32_t h) {
-    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
-                                                                                 width:w height:h mipmapped:NO];
-    d.usage = MTLTextureUsageShaderWrite;
-    id<MTLTexture> to = g_shrink ? [g_dev newTextureWithDescriptor:d] : nil;
+    id<MTLTexture> to = g_shrink ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA32Float, w, h, MTLTextureUsageShaderWrite)] : nil;
     float *px = to ? malloc((size_t)w * h * 16) : NULL;
     if (!px) return NULL;
     id<MTLCommandBuffer> cb = [g_queue commandBuffer];
@@ -633,12 +643,8 @@ static float *shrunk(id<MTLTexture> img, const float at[4], uint32_t w, uint32_t
     [e setTexture:img atIndex:0];
     [e setTexture:to atIndex:1];
     [e setBytes:at length:16 atIndex:0];
-    NSUInteger tw = g_shrink.threadExecutionWidth;
-    [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(tw, g_shrink.maxTotalThreadsPerThreadgroup / tw, 1)];
-    [e endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    if (cb.status != MTLCommandBufferStatusCompleted) { free(px); return NULL; }
+    go(e, g_shrink, w, h);
+    if (!ran(cb)) { free(px); return NULL; }
     [to getBytes:px bytesPerRow:(NSUInteger)w * 16 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
     return px;
 }
@@ -688,9 +694,7 @@ static SLDepth *depth_map(SLPhoto *p) {
     SLDepth *out = [SLDepth new];
     BOOL ok = (small || given) && guide && px && shape && sl_depth_fit(small, given, guide, w, h, px, shape, out->air);
     if (ok) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                                                                     width:w height:h mipmapped:NO];
-        d.usage = MTLTextureUsageShaderRead;
+        MTLTextureDescriptor *d = flat(MTLPixelFormatRGBA16Float, w, h, MTLTextureUsageShaderRead);
         out->map = [g_dev newTextureWithDescriptor:d];
         out->shape = [g_dev newTextureWithDescriptor:d];
         [out->map replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)w * 8];
@@ -717,8 +721,8 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
     static dispatch_once_t once;
     static dispatch_queue_t first, later;
     dispatch_once(&once, ^{
-        first = dispatch_queue_create("safelight.depth", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
-        later = dispatch_queue_create("safelight.depth.thumbs", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+        first = sl_queue("safelight.depth", QOS_CLASS_USER_INITIATED);
+        later = sl_queue("safelight.depth.thumbs", QOS_CLASS_UTILITY);
     });
     SLPhoto *p = ready() ? held(image, SLPhoto.class) : nil;
     if (!p) return SL_DEPTH_NONE;
@@ -774,10 +778,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, SLDepth *map, SL
     [e setBytes:&j length:sizeof j atIndex:0];
     [e setBytes:curve length:CURVE_STEPS * sizeof(float) atIndex:1];
     [e setBuffer:l && l->line ? l->line : g_no_line offset:0 atIndex:2];
-    NSUInteger tw = g_pso.threadExecutionWidth;
-    [e dispatchThreads:MTLSizeMake(to.width, to.height, 1)
-        threadsPerThreadgroup:MTLSizeMake(tw, g_pso.maxTotalThreadsPerThreadgroup / tw, 1)];
-    [e endEncoding];
+    go(e, g_pso, to.width, to.height);
 }
 
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
@@ -787,16 +788,11 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         || cap < (uint64_t)part->w * part->h * 4 || !ready()) return 0;
     @autoreleasepool {
         SLPhoto *img = held(image, SLPhoto.class);
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                     width:part->w height:part->h mipmapped:NO];
-        d.usage = MTLTextureUsageShaderWrite;
-        id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:d] : nil;
+        id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA8Unorm, part->w, part->h, MTLTextureUsageShaderWrite)] : nil;
         if (!to) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         encode(cb, picture_of(img, r), map_of(img), look_of(r), r, curve, w, h, part->x, part->y, to);
-        [cb commit];
-        [cb waitUntilCompleted];
-        if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+        if (!ran(cb)) return 0;
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
         [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
         return 1;
@@ -818,10 +814,7 @@ static BOOL size_set(swap_set *s, uint32_t w, uint32_t h) {
             (id)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA),
         });
         if (!s->surf[i]) { s->tex[0] = nil; return NO; }  // the next call starts over
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                     width:w height:h mipmapped:NO];
-        d.usage = MTLTextureUsageShaderWrite;
-        s->tex[i] = [g_dev newTextureWithDescriptor:d iosurface:s->surf[i] plane:0];
+        s->tex[i] = [g_dev newTextureWithDescriptor:flat(MTLPixelFormatBGRA8Unorm, w, h, MTLTextureUsageShaderWrite) iosurface:s->surf[i] plane:0];
         if (!s->tex[i]) { s->tex[0] = nil; return NO; }
     }
     return YES;
@@ -840,9 +833,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
         if (ix < 0) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         encode(cb, picture_of(img, r), map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
-        [cb commit];
-        [cb waitUntilCompleted];  // the window reads this from another queue
-        if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+        if (!ran(cb)) return 0;  // done before the window reads it from another queue
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
         s->last = ix;
         return (uint64_t)(uintptr_t)s->surf[ix];
@@ -857,17 +848,12 @@ static CGImageRef draw_strips(id<MTLTexture> img, SLDepth *map, SLLook *l, const
                               uint32_t w, uint32_t h, BOOL (^stopped)(void)) {
     size_t row = (size_t)w * 4;
     uint8_t *px = malloc(row * h);
-    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                 width:w height:MIN(h, STRIP) mipmapped:NO];
-    d.usage = MTLTextureUsageShaderWrite;
-    id<MTLTexture> to = px ? [g_dev newTextureWithDescriptor:d] : nil;
+    id<MTLTexture> to = px ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA8Unorm, w, MIN(h, STRIP), MTLTextureUsageShaderWrite)] : nil;
     BOOL ok = to != nil;
     for (uint32_t y = 0; ok && y < h; y += STRIP) {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         encode(cb, img, map, l, r, curve, w, h, 0, y, to);
-        [cb commit];
-        [cb waitUntilCompleted];
-        ok = cb.status == MTLCommandBufferStatusCompleted && !stopped();
+        ok = ran(cb) && !stopped();
         if (ok) [to getBytes:px + row * y bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, MIN(h - y, STRIP)) mipmapLevel:0];
     }
     if (!ok) { free(px); return NULL; }
@@ -884,8 +870,7 @@ void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint6
                    BOOL (^stopped)(void), void (^done)(CGImageRef, BOOL)) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
-    dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.export", dispatch_queue_attr_make_with_qos_class(
-        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
+    dispatch_once(&once, ^{ q = sl_queue("safelight.export", QOS_CLASS_USER_INITIATED); });
     // Taken now, as the window may let go of either while this one waits.
     __block SLPhoto *img = ready() ? held(image, SLPhoto.class) : nil;
     SLLook *l = img ? look_of(r) : nil;

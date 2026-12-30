@@ -26,9 +26,7 @@ priv fn only(v: std.json.Value, names: [str]) fails { Bad } {
     if v is .Object { keys, .. } {
         for i in 0..keys.len() {
             let k = keys[i].clone()
-            let known = false
-            for n in names { if n == k { known = true } }
-            if !known { fail Bad.Because { why: "Unknown name \"$k\". Use: ${joined(names)}." } }
+            if !names.to_vec().contains(k) { fail Bad.Because { why: "Unknown name \"$k\". Use: ${joined(names)}." } }
         }
     }
 }
@@ -81,41 +79,28 @@ priv fn date_in(v: std.json.Value, name: str) -> str fails { Bad } {
     text
 }
 
+priv fn State.photo_with(s: State, id: str) -> u32 needs { Native } fails { Bad } {
+    let k = Native.key_of(std.bytes.of_str(id).view_of())
+    if k == 0 || s.asset(k) is .None { fail Bad.Because { why: "There is no photo with the id \"$id\". Ids come from find_photos." } }
+    k
+}
+
 /// The photos listed under `name`, each once.
 priv fn State.photos_in(s: State, v: std.json.Value, name: str, most: u64) -> Vec<u32> needs { Native } fails { Bad } {
     let out: Vec<u32> = []
     let seen: Set<u32> = Set.new()
     for id in texts_in(v, name)? {
-        let k = Native.key_of(std.bytes.of_str(id).view_of())
-        if k == 0 || s.asset(k) is .None { fail Bad.Because { why: "There is no photo with the id \"$id\". Ids come from find_photos." } }
+        let k = s.photo_with(id)?
         if seen.insert(k) { out.push(k) }
     }
     if out.len() > most { fail Bad.Because { why: "At most $most photos at a time." } }
     out
 }
 
-priv fn folded(text: str) -> str needs { Native } {
-    let buf = Vec.filled<u8>(text.len() * 4 + 16, 0)
-    let n = Native.fold(std.bytes.of_str(text).view_of(), mut buf)
-    std.text.from_utf8_lossy(buf[0..n])
-}
-
-priv fn own_id(key: u32) -> str needs { Native } {
-    let buf = Vec.filled<u8>(256, 0)
-    let n = Native.id_of(key, mut buf)
-    std.text.from_utf8_lossy(buf[0..n])
-}
-
-priv fn file_name(key: u32) -> str needs { Native } {
-    let buf = Vec.filled<u8>(2048, 0)
-    let n = Native.photo_name(key, mut buf)
-    std.text.from_utf8_lossy(buf[0..n])
-}
-
 priv fn taken(key: u32) -> str needs { Native } {
     let buf = Vec.filled<u8>(32, 0)
     let n = Native.taken(key, mut buf)
-    std.text.from_utf8_lossy(buf[0..n])
+    text_of(buf, n)
 }
 
 /// What a photo is called when telling the user about it.
@@ -139,7 +124,7 @@ priv fn State.photo_json(s: State, key: u32) -> str needs { Native } {
     let .Some(a) = s.asset(key) else { return "{}" }
     let m = s.mark(key)
     let (w, h) = s.size_of(a)
-    let out = "{\"id\":${quoted(own_id(key))},\"file\":${quoted(file_name(key))}"
+    let out = "{\"id\":${quoted(id_of(key))},\"file\":${quoted(file_name(key))}"
     if !s.titled(key).is_empty() { out.push(",\"title\":${quoted(s.titled(key))}") }
     out.push(",\"taken\":${quoted(taken(key))},\"width\":${std.f64.round(w).to_u64()},\"height\":${std.f64.round(h).to_u64()}")
     if m.rating > 0 { out.push(",\"rating\":${m.rating}") }
@@ -149,8 +134,7 @@ priv fn State.photo_json(s: State, key: u32) -> str needs { Native } {
     if m.archived { out.push(",\"archived\":true") }
     let tags = s.shared_tags([key])
     if !tags.is_empty() { out.push(",\"tags\":${list_of(tags)}") }
-    let albums: Vec<str> = []
-    for list in [s.albums.view_of(), s.own.view_of()] { for al in list { if al.keys.contains(key) { albums.push(al.title.clone()) } } }
+    let albums = s.albums_of(key)
     if !albums.is_empty() { out.push(",\"albums\":${list_of(albums)}") }
     out.push("}")
     out
@@ -190,20 +174,13 @@ pub fn State.answer(mut s: State, app: str, tool: str, args: std.json.Value, at:
             }
             "get_edits" => {
                 only(args, ["id"])?
-                let k = s.one_photo(args)?
+                let k = s.photo_with(text_in(args, "id")?)?
                 .Say { text: s.edits_json(k) }
             }
             "edit_photos" => .Say { text: s.edit_photos(app, args, at)? }
             _ => .Bad { why: "Safelight has no tool called \"$tool\"." }
         }
     } catch { Bad.Because { why } => .Bad { why } }
-}
-
-priv fn State.one_photo(s: State, args: std.json.Value) -> u32 needs { Native } fails { Bad } {
-    let id = text_in(args, "id")?
-    let k = Native.key_of(std.bytes.of_str(id).view_of())
-    if k == 0 || s.asset(k) is .None { fail Bad.Because { why: "There is no photo with the id \"$id\". Ids come from find_photos." } }
-    k
 }
 
 priv fn State.overview(s: State) -> str needs { Native } {
@@ -217,7 +194,7 @@ priv fn State.overview(s: State) -> str needs { Native } {
 
 /// The photos in the album called `name`, wherever it is.
 priv fn State.album_keys(s: State, name: str) -> Vec<u32> needs { Native } fails { Bad } {
-    let want = folded(name)
+    let want = fold(name)
     let out: Vec<u32> = []
     let found = false
     for list in [s.own.view_of(), s.albums.view_of()] {
@@ -232,15 +209,14 @@ priv fn State.album_keys(s: State, name: str) -> Vec<u32> needs { Native } fails
 }
 
 /// The description `find_photos` is asked for, as `Sight` knows it.
-pub fn State.looks_like(s: State, v: std.json.Value) -> str needs { Native } {
-    let _ = s
-    if v.get_view("looks_like") is .Some(x) { folded(std.text.trim(x.as_str() ?? "")) } else { "" }
+pub fn looks_like(v: std.json.Value) -> str needs { Native } {
+    if v.get_view("looks_like") is .Some(x) { fold(std.text.trim(x.as_str() ?? "")) } else { "" }
 }
 
 priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) -> str needs { Native } fails { Bad } {
     only(v, ["text", "looks_like", "album", "tag", "from", "to", "min_rating", "max_rating", "flag", "favorite", "edited", "untagged", "archived", "sort", "limit", "offset"])?
-    let query = folded(text_in(v, "text")?)
-    let alike = s.looks_like(v)
+    let query = fold(text_in(v, "text")?)
+    let alike = looks_like(v)
     if has(v, "looks_like") {
         let _ = text_in(v, "looks_like")?
         if alike.len() < DESCRIBED_LEAST { fail Bad.Because { why: "\"looks_like\" is a short description, such as \"dog on a beach\"." } }
@@ -263,11 +239,14 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     if has(v, "album") { member = .Some(marked(s.album_keys(text_in(v, "album")?)?, size)) }
     let tagged: Option<Vec<bool>> = .None
     if has(v, "tag") {
-        let want = folded(text_in(v, "tag")?)
+        let want = fold(text_in(v, "tag")?)
         let keys: Vec<u32> = []
         for t in s.tags { if t.fold == want { for k in t.keys { keys.push(k) } } }
         tagged = .Some(marked(keys, size))
     }
+    let favorite: Option<bool> = if has(v, "favorite") { .Some(bool_in(v, "favorite", true)?) } else { .None }
+    let edited: Option<bool> = if has(v, "edited") { .Some(bool_in(v, "edited", true)?) } else { .None }
+    let untagged: Option<bool> = if has(v, "untagged") { .Some(bool_in(v, "untagged", true)?) } else { .None }
     let any_tag = Vec.filled<bool>(size, false)
     for t in s.tags { for k in t.keys { if k.to_u64() < size { any_tag[k.to_u64()] = true } } }
     let hits: Vec<u32> = []
@@ -280,9 +259,9 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         if !flag.is_empty() && flag != flag_word(m.flag) { continue }
         if member is .Some(in) && !in[k] { continue }
         if tagged is .Some(in) && !in[k] { continue }
-        if has(v, "favorite") && bool_in(v, "favorite", true)? != s.favorite(key) { continue }
-        if has(v, "edited") && bool_in(v, "edited", true)? != s.is_edited(key) { continue }
-        if has(v, "untagged") && bool_in(v, "untagged", true)? == any_tag[k] { continue }
+        if favorite is .Some(on) && on != s.favorite(key) { continue }
+        if edited is .Some(on) && on != s.is_edited(key) { continue }
+        if untagged is .Some(on) && on == any_tag[k] { continue }
         if !alike.is_empty() && ranks[k] == 0 { continue }
         if !query.is_empty() && !std.text.contains(s.names[k], query) && !std.text.contains(s.title_folds[k], query) { continue }
         if !from.is_empty() || !to.is_empty() {
@@ -294,28 +273,23 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         hits.push(key)
     }
     if sort.is_empty() && !alike.is_empty() { hits = by_fit(hits, ranks) }
-    if sort == "rating" {
-        let by: Vec<u32> = []
-        for down in 0u8..6u8 { for k in hits { if s.mark(k).rating == 5 - down { by.push(k) } } }
-        hits = move by
-    }
+    if sort == "rating" { hits = s.by_rating(hits) }
     let photos = ""
     let end = std.num.min(hits.len(), offset + limit)
     for i in std.num.min(offset, end)..end {
         if !photos.is_empty() { photos.push(",\n") }
         photos.push(s.photo_json(hits[i]))
     }
-    if end > offset { s.list_act(at, app, end - offset) }
+    if end > offset { s.list_act(at, app) }
     let note = if s.names_busy && !query.is_empty() { "\"note\":\"Safelight is still reading filenames, so some matches may be missing.\"," } else if !alike.is_empty() && s.sight.left > 0 { "\"note\":\"Safelight hasn't looked at ${s.sight.left} of the photos yet, so some matches may be missing.\"," } else { "" }
     "{\"total\":${hits.len()},\"offset\":$offset,$note\"photos\":[\n$photos]}"
 }
 
 /// Several lists in a row become one line in the record of what AI apps did.
-priv fn State.list_act(mut s: State, at: i64, app: str, n: u64) {
+priv fn State.list_act(mut s: State, at: i64, app: str) {
     let last = s.acts.len()
     if last > 0 && s.acts[last - 1].app == app && s.acts[last - 1].text.starts_with("Listed") { return }
     let _ = s.log_act(at, app, "Listed names, dates and ratings of photos", [])
-    let _ = n
 }
 
 priv fn marked(keys: [u32], size: u64) -> Vec<bool> {
@@ -377,15 +351,15 @@ priv fn State.update_photos(mut s: State, app: str, v: std.json.Value, at: i64) 
             once(mut kinds, "tags")
         }
         for name in texts_in(c, "remove_tags")? {
-            let want = folded(name)
+            let want = fold(name)
             for t in s.tags { if t.fold == want { for k in keys { changes.push(s.to_be(.Tag, k, t.id, "0")) } } }
             once(mut kinds, "tags")
         }
     }
     if kinds.is_empty() { fail Bad.Because { why: "Nothing to change: give a title, rating, flag, favorite, archived, add_tags or remove_tags." } }
     for (i, name) in new_tags {
-        let fold = folded(name)
-        changes[i].id = s.tag_for(name, fold)
+        let folded = fold(name)
+        changes[i].id = s.tag_for(name, folded)
         changes[i].was = s.value(.Tag, changes[i].key, changes[i].id)
     }
     let was = s.index(s.active)
@@ -399,10 +373,7 @@ priv fn State.update_photos(mut s: State, app: str, v: std.json.Value, at: i64) 
     "Changed ${joined(kinds)} of ${photos_text(hit.len())}."
 }
 
-priv fn once(mut list: Vec<str>, name: str) {
-    for x in list { if x == name { return } }
-    list.push(name.clone())
-}
+priv fn once(mut list: Vec<str>, name: str) { if !list.contains(name) { list.push(name.clone()) } }
 
 priv fn State.organize_album(mut s: State, app: str, v: std.json.Value, at: i64) -> str needs { Native } fails { Bad } {
     only(v, ["album", "add", "remove"])?
@@ -410,17 +381,17 @@ priv fn State.organize_album(mut s: State, app: str, v: std.json.Value, at: i64)
     if title.is_empty() { fail Bad.Because { why: "\"album\" is missing." } }
     let add = s.photos_in(v, "add", CHANGE_MOST)?
     let remove = s.photos_in(v, "remove", CHANGE_MOST)?
-    let fold = folded(title)
+    let folded = fold(title)
     let id: u32 = 0
-    for a in s.own { if a.fold == fold { id = a.id } }
+    for a in s.own { if a.fold == folded { id = a.id } }
     let changes: Vec<Change> = []
     let made = id == 0
     if made {
-        for a in s.albums { if a.fold == fold { fail Bad.Because { why: "\"$title\" is an album in Apple Photos, which Safelight can’t change. Use another name to make a Safelight album." } } }
+        for a in s.albums { if a.fold == folded { fail Bad.Because { why: "\"$title\" is an album in Apple Photos, which Safelight can’t change. Use another name to make a Safelight album." } } }
         if !remove.is_empty() { fail Bad.Because { why: "There is no Safelight album called \"$title\"." } }
         id = s.next_album()
         s.todo.push(.SaveAlbum { id, title: title.clone(), kind: 0 })
-        s.own.push(Album { id, title: title.clone(), keys: [], fold })
+        s.own.push(Album { id, title: title.clone(), keys: [], fold: folded })
         s.checks.push(0)  // "Add to album" may be open
         changes.push(Change { what: .Made, id, was: "0", now: "1" })
     }
@@ -474,14 +445,14 @@ priv const NOTES: [str; 7] = [
 ]
 
 priv fn State.edits_json(s: State, key: u32) -> str needs { Native } {
-    let e = if s.saved(key) is .Some(x) { x.edit.clone() } else { Edit.new() }
+    let e = s.edit_of(key)
     let settings = ""
     for ix in 0..SETTINGS {
         if e.p[ix] == setting_default(ix) { continue }
         if !settings.is_empty() { settings.push(",") }
         settings.push("\"${setting_word(ix)}\":${number(e.p[ix])}")
     }
-    let out = "{\"id\":${quoted(own_id(key))},\"edited\":${!e.is_plain()},\"settings\":{$settings}"
+    let out = "{\"id\":${quoted(id_of(key))},\"edited\":${!e.is_plain()},\"settings\":{$settings}"
     if e.curve != straight_curve() {
         let curve = ""
         for p in e.curve {
@@ -521,7 +492,7 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     let preset: Option<u64> = .None
     if has(v, "preset") {
         let name = text_in(v, "preset")?
-        let want = folded(name)
+        let want = fold(name)
         for i in 0..s.presets.len() { if s.presets[i].fold == want { preset = .Some(i) } }
         if preset is .None { fail Bad.Because { why: "There is no preset called \"$name\". editing_options lists them." } }
     }
@@ -537,7 +508,7 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     s.wrap_up()
     let changes: Vec<Change> = []
     for k in keys {
-        let e = if s.saved(k) is .Some(x) { x.edit.clone() } else { Edit.new() }
+        let e = s.edit_of(k)
         // The user made the repairs by hand, and an app can't make them again.
         if reset { e = Edit { repairs: e.repairs.clone(), ..Edit.new() } }
         if preset is .Some(i) { e = e.applied(s.presets[i], strength) }

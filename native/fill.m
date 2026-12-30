@@ -9,6 +9,7 @@
 #include "safelight.h"
 #import "render.h"
 #import "repair.h"
+#import "shared.h"
 
 #define MOST 1024   // the longest side the model works at; larger pictures drift from what was there
 #define REST 120    // seconds without work until the program ends
@@ -51,8 +52,7 @@ static uint32_t g_turn;
 static dispatch_queue_t queue(void) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
-    dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.fill", dispatch_queue_attr_make_with_qos_class(
-        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
+    dispatch_once(&once, ^{ q = sl_queue("safelight.fill", QOS_CLASS_USER_INITIATED); });
     return q;
 }
 
@@ -226,7 +226,7 @@ static NSData *fill_in(id tex, uint32_t pw, uint32_t ph, const float *spots, uin
         memcpy(px, head, 16);
         px += 16;
         for (int i = 0; i < w * h; i++) for (int c = 0; c < 3; c++)
-            px[i * 3 + c] = hole[i] ? 128 : (uint8_t)(MIN(MAX(seen[i * 4 + c], 0), 1) * 255 + .5f);
+            px[i * 3 + c] = hole[i] ? 128 : sl_byte(seen[i * 4 + c]);
         NSData *body = put(ask_for.bytes, ask_for.length) ? answer(head) : nil;
         while (body && head[0] == STEP) {
             sl_push_event((sl_event){.kind = SL_EV_REPAIRING, .status = ask, .count = head[1], .total = head[2]});

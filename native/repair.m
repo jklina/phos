@@ -10,6 +10,7 @@
 #include "safelight.h"
 #import "render.h"
 #import "repair.h"
+#import "shared.h"
 
 #define SIDE 800         // the square picture the model takes
 #define PATCH_MOST 1600  // the longest side of a patch in pixels
@@ -23,67 +24,40 @@ static BOOL g_no_gpu;    // it failed there
 static dispatch_queue_t queue(void) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
-    dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.repair", dispatch_queue_attr_make_with_qos_class(
-        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
+    dispatch_once(&once, ^{ q = sl_queue("safelight.repair", QOS_CLASS_USER_INITIATED); });
     return q;
 }
 
 static MLModel *model(void) {
-    if (g_model) return g_model;
-    NSURL *at = [NSBundle.mainBundle URLForResource:@"Repair" withExtension:@"mlmodelc"];
-    if (!at) at = [NSURL fileURLWithPath:@"native/repair-model/Repair.mlmodelc"];  // tests run outside the app
-    NSError *e = nil;
-    MLModelConfiguration *how = [MLModelConfiguration new];
-    if (g_no_gpu) how.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
-    g_model = [MLModel modelWithContentsOfURL:at configuration:how error:&e];
-    if (!g_model) fprintf(stderr, "repair model: %s\n", e.localizedDescription.UTF8String ?: "not found");
+    if (!g_model) g_model = sl_model(@"Repair", @"repair-model", g_no_gpu);
     return g_model;
 }
 
-static CVPixelBufferRef buffer(OSType kind) {
-    CVPixelBufferRef b = NULL;
-    CVPixelBufferCreate(NULL, SIDE, SIDE, kind, (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &b);
-    return b;
-}
-
-static uint8_t byte_of(float v) { return (uint8_t)(MIN(MAX(v, 0), 1) * 255 + .5f); }
-
 // rgba: SIDE by SIDE, 0-1. mask: the same size, what to fill in. Returns RGB, 0-1, yours to free.
 static float *fill_in(const float *rgba, const uint8_t *mask) {
-    CVPixelBufferRef in = buffer(kCVPixelFormatType_32BGRA), hole = buffer(kCVPixelFormatType_OneComponent8);
+    CVPixelBufferRef in = sl_buffer(SIDE, SIDE, kCVPixelFormatType_32BGRA), hole = sl_buffer(SIDE, SIDE, kCVPixelFormatType_OneComponent8);
     float *out = NULL;
     if (in && hole) {
         CVPixelBufferLockBaseAddress(in, 0);
         CVPixelBufferLockBaseAddress(hole, 0);
+        sl_buffer_fill(in, rgba, SIDE, SIDE);
         for (int y = 0; y < SIDE; y++) {
-            uint8_t *a = (uint8_t *)CVPixelBufferGetBaseAddress(in) + y * CVPixelBufferGetBytesPerRow(in);
             uint8_t *b = (uint8_t *)CVPixelBufferGetBaseAddress(hole) + y * CVPixelBufferGetBytesPerRow(hole);
-            for (int x = 0; x < SIDE; x++) {
-                const float *p = rgba + (y * SIDE + x) * 4;
-                for (int c = 0; c < 3; c++) a[x * 4 + c] = byte_of(p[2 - c]);
-                a[x * 4 + 3] = 255;
-                b[x] = mask[y * SIDE + x] ? 255 : 0;
-            }
+            for (int x = 0; x < SIDE; x++) b[x] = mask[y * SIDE + x] ? 255 : 0;
         }
         CVPixelBufferUnlockBaseAddress(hole, 0);
         CVPixelBufferUnlockBaseAddress(in, 0);
         id<MLFeatureProvider> got = nil;
-        NSError *e = nil;
-        for (int i = 0; i < 2 && !got; i++) {  // like depth.m: it can throw on the graphics chip
+        for (int i = 0; i < 2 && !got; i++) {
             MLModel *m = model();
             if (!m) break;
-            @try {
-                MLDictionaryFeatureProvider *ask = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{
-                    @"image": [MLFeatureValue featureValueWithPixelBuffer:in],
-                    @"mask": [MLFeatureValue featureValueWithPixelBuffer:hole]} error:&e];
-                if (ask) got = [m predictionFromFeatures:ask error:&e];
-            } @catch (NSException *why) { fprintf(stderr, "repair: %s\n", why.reason.UTF8String); }
+            got = sl_ask(m, @{@"image": [MLFeatureValue featureValueWithPixelBuffer:in], @"mask": [MLFeatureValue featureValueWithPixelBuffer:hole]}, "repair");
             if (!got) { g_model = nil; g_no_gpu = YES; }
         }
         CVPixelBufferRef to = [got featureValueForName:@"output"].imageBufferValue;
         if (to && CVPixelBufferGetWidth(to) == SIDE && CVPixelBufferGetHeight(to) == SIDE
             && CVPixelBufferGetPixelFormatType(to) == kCVPixelFormatType_32BGRA) out = malloc(SIDE * SIDE * 3 * sizeof *out);
-        else fprintf(stderr, "repair: %s\n", e.localizedDescription.UTF8String ?: "no picture came out");
+        else fprintf(stderr, "repair: no picture came out\n");
         if (out) {
             CVPixelBufferLockBaseAddress(to, kCVPixelBufferLock_ReadOnly);
             for (int y = 0; y < SIDE; y++) {
@@ -192,8 +166,6 @@ uint8_t *sl_brushed(const float *spots, uint64_t n, BOOL fill, CGRect area, CGSi
 
 // ---- grain ----
 
-static int by_size(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
-
 // How strong the finest variation is where want says so. Half of all spots vary less: lines and leaves
 // hardly count. at: the brightness of a spot.
 static float grain_of(int w, int h, BOOL (^want)(int x, int y), float (^at)(int x, int y)) {
@@ -203,7 +175,7 @@ static float grain_of(int w, int h, BOOL (^want)(int x, int y), float (^at)(int 
     for (int y = 1; v && y < h - 1; y += step) for (int x = 1; x < w - 1; x += step)
         if (want(x, y)) v[n++] = fabsf(at(x, y) - (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4);
     float out = 0;
-    if (n > 50) { qsort(v, n, sizeof *v, by_size); out = v[n / 2] * 1.4826f / sqrtf(1.25f); }
+    if (n > 50) { qsort(v, n, sizeof *v, sl_by_size); out = v[n / 2] * 1.4826f / sqrtf(1.25f); }
     free(v);
     return out;
 }
@@ -365,7 +337,7 @@ static void sharpen(float *px, const uint8_t *hole, int w, int h, float soft, fl
                 strong[i] = spots[near[i]].strong;
                 for (int c = 0; c < 2; c++) fine[c] += spots[near[i]].fine[c] / count;
             }
-            qsort(strong, count, sizeof *strong, by_size);
+            qsort(strong, count, sizeof *strong, sl_by_size);
             // Twigs that look like the fog behind them once blurred are not fog: take what is usual here.
             for (int i = 0; i < count; i++) {
                 float c = cost[i] + TURN * apart(spots[near[i]].fine, fine);
@@ -532,7 +504,7 @@ NSData *sl_patch_from(id tex, sl_hole at, BOOL fill, const float *got, int gw, i
             int i = y * w + x, j = (y + nt) * nw + x + nl;
             float g = some_noise(&seed) * add * sqrtf(1 - share[j] * share[j]);
             const float *p = not[j] ? all + j * 3 : big + i * 3;
-            for (int c = 0; c < 3; c++) rgb[i * 4 + c] = byte_of(p[c] + g);
+            for (int c = 0; c < 3; c++) rgb[i * 4 + c] = sl_byte(p[c] + g);
             rgb[i * 4 + 3] = 255;
         }
         NSData *color = file_of(rgb, w, h, NO), *mask = file_of(edge, w, h, YES);

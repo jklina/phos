@@ -231,7 +231,7 @@ priv fn Link.start(mut l: Link, mut s: State) needs { Native, std.sys.Net, std.s
         let args = v.get("args")?
         // A description takes the model a moment. This call is tried again when it is done.
         if tool == "find_photos" {
-            let text = s.looks_like(args)
+            let text = looks_like(args)
             if s.sight.wants(text) { s.todo.push(.ReadText { text: text.clone() }) }
             if text.len() >= DESCRIBED_LEAST && !s.sight.broken && !s.sight.knows(text) && std.perf.now_ns() - l.calls[0].since < WAIT_NS { return }
         }
@@ -262,7 +262,7 @@ priv fn Link.draw(mut l: Link, mut s: State, mut looks: Looks, mut d: Disk) need
     let key = j.keys[j.at]
     let name = s.called(key)
     let now = std.perf.now_ns()
-    let edit = if j.edited && s.saved(key) is .Some(e) { e.edit.clone() } else { Edit.new() }
+    let edit = if j.edited { s.edit_of(key) } else { Edit.new() }
     let a = s.asset(key) ?? Asset {}
     let g = edit.geometry(a.w, a.h, false)
     let long = std.f64.max(g.w, g.h)

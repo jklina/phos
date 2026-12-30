@@ -292,19 +292,9 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
     }
     if e.is_plain() {
         if out.is_empty() { fail .Because { why: "It doesn’t change anything." } }
-        fail .Because { why: "It only changes things Safelight doesn’t support yet: ${listed(out)}." }
+        fail .Because { why: "It only changes things Safelight doesn’t support yet: ${joined(out)}." }
     }
     let name = s.text("Name")
     if s.lists.get_view("Name") is .Some(l) && !l.is_empty() && !l[0].is_empty() { name = l[0].clone() }
     Found { name: std.text.trim(name).clone(), edit: e, left_out: out }
-}
-
-/// "texture, the Adobe profile"
-pub fn listed(items: [str]) -> str {
-    let out = ""
-    for t in items {
-        if !out.is_empty() { out.push(", ") }
-        out.push(t)
-    }
-    out
 }

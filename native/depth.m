@@ -7,6 +7,7 @@
 #include <simd/simd.h>
 #include <stdatomic.h>
 #import "depth.h"
+#import "shared.h"
 
 static _Atomic int g_state = 1;
 static MLModel *g_model;                                    // guarded by g_one, like its use
@@ -17,54 +18,30 @@ int sl_depth_model(void) { return atomic_load(&g_state); }
 static BOOL g_no_gpu;                                       // it failed there; guarded by g_one
 
 static MLModel *model(void) {
-    if (g_model || atomic_load(&g_state) == 0) return g_model;
-    NSURL *at = [NSBundle.mainBundle URLForResource:@"Depth" withExtension:@"mlmodelc"];
-    if (!at) at = [NSURL fileURLWithPath:@"native/depth-model/Depth.mlmodelc"];  // tests run outside the app
-    NSError *e = nil;
-    MLModelConfiguration *how = [MLModelConfiguration new];
-    if (g_no_gpu) how.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
-    g_model = [MLModel modelWithContentsOfURL:at configuration:how error:&e];
-    if (!g_model) fprintf(stderr, "depth model: %s\n", e.localizedDescription.UTF8String ?: "not found");
+    if (!g_model && atomic_load(&g_state) != 0) g_model = sl_model(@"Depth", @"depth-model", g_no_gpu);
     return g_model;
 }
 
 // DEPTH_W by DEPTH_H numbers, larger is nearer.
 static BOOL predict(const float *small, float *out) {
-    CVPixelBufferRef in = NULL;
-    CVPixelBufferCreate(NULL, DEPTH_W, DEPTH_H, kCVPixelFormatType_32BGRA,
-        (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}}, &in);
+    CVPixelBufferRef in = sl_buffer(DEPTH_W, DEPTH_H, kCVPixelFormatType_32BGRA);
     if (!in) return NO;
     CVPixelBufferLockBaseAddress(in, 0);
-    for (int y = 0; y < DEPTH_H; y++) {
-        uint8_t *row = (uint8_t *)CVPixelBufferGetBaseAddress(in) + y * CVPixelBufferGetBytesPerRow(in);
-        for (int x = 0; x < DEPTH_W; x++) {
-            const float *p = small + (y * DEPTH_W + x) * 4;
-            for (int c = 0; c < 3; c++) row[x * 4 + c] = (uint8_t)(simd_clamp(p[2 - c], 0.f, 1.f) * 255 + .5f);
-            row[x * 4 + 3] = 255;
-        }
-    }
+    sl_buffer_fill(in, small, DEPTH_W, DEPTH_H);
     CVPixelBufferUnlockBaseAddress(in, 0);
-    NSError *e = nil;
     pthread_mutex_lock(&g_one);
     MLModel *m = nil;
     id<MLFeatureProvider> got = nil;
-    // Core ML now and then throws on the graphics chip, so far only when the Mac was busy just after a
-    // build. The second try leaves that out.
     for (int i = 0; i < 2 && !got; i++) {
         m = model();
         if (!m) break;
-        @try {
-            MLDictionaryFeatureProvider *ask = [[MLDictionaryFeatureProvider alloc]
-                initWithDictionary:@{@"image": [MLFeatureValue featureValueWithPixelBuffer:in]} error:&e];
-            if (ask) got = [m predictionFromFeatures:ask error:&e];
-        } @catch (NSException *why) { fprintf(stderr, "depth: %s\n", why.reason.UTF8String); }
+        got = sl_ask(m, @{@"image": [MLFeatureValue featureValueWithPixelBuffer:in]}, "depth");
         if (!got) { g_model = nil; g_no_gpu = YES; }
     }
     // Loaded only counts once it has run: that is when macOS prepares it for this Mac.
     atomic_store(&g_state, m ? 2 : 0);
     pthread_mutex_unlock(&g_one);
     CVPixelBufferRelease(in);
-    if (e) fprintf(stderr, "depth: %s\n", e.localizedDescription.UTF8String);
     CVPixelBufferRef map = [got featureValueForName:@"depth"].imageBufferValue;
     if (!map || CVPixelBufferGetPixelFormatType(map) != kCVPixelFormatType_OneComponent16Half
         || CVPixelBufferGetWidth(map) != DEPTH_W || CVPixelBufferGetHeight(map) != DEPTH_H) return NO;
@@ -124,10 +101,6 @@ float *sl_depth_given(CGImageSourceRef src, size_t ix, double aspect) {
     }
 }
 
-static int up(const void *a, const void *b) {
-    float x = *(const float *)a, y = *(const float *)b;
-    return (x > y) - (x < y);
-}
 
 // Stretches the map to 0-1, leaving the outermost 1% out. floor: what 0 was, as a part of what 1 was;
 // near 0 when the farthest things are as good as endlessly far.
@@ -136,7 +109,7 @@ static BOOL stretch(float *d, float *floor) {
     float *s = malloc(N * sizeof *s);
     if (!s) return NO;
     for (int i = 0; i < N; i++) s[i] = d[i * STEP];
-    qsort(s, N, sizeof *s, up);
+    qsort(s, N, sizeof *s, sl_by_size);
     float lo = s[N / 100], hi = s[N * 99 / 100];
     free(s);
     *floor = hi > 0 ? simd_clamp(lo / hi, 0.f, 1.f) : 0;

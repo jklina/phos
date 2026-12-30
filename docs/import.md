@@ -15,7 +15,7 @@ Becomes a **look**, in the group "Looks", named after the file. Save the table i
 
 - Ignore blank lines, lines starting with `#`, `TITLE`, and unknown keywords. Accept any line ending.
 - `LUT_3D_SIZE` 2–129. Rows are red, green, blue, with red changing fastest.
-- `LUT_1D_SIZE` 2 or more: one curve per channel, interpolated linearly. The mockup expands it to a 64-step 3D table; applying it directly is more exact.
+- `LUT_1D_SIZE` 2 or more: one curve per channel, interpolated linearly.
 - `DOMAIN_MIN` and `DOMAIN_MAX` give the input range, default 0 to 1. `LUT_3D_INPUT_RANGE` and `LUT_1D_INPUT_RANGE` give one range for all channels.
 - Output values outside 0–1 are allowed and clipped at the end of the pipeline.
 

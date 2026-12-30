@@ -7,22 +7,17 @@ priv fn roll(n: u32) -> State {
     s
 }
 
-priv fn tap(mut s: State, move msg: Msg) {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    on(mut s, move msg, mut cmds)
-}
-
 test "archived photos show only in the archive, and are in no count" {
     let s = roll(10)
     s.only(6)
-    tap(mut s, .Rate { n: 4 })
-    tap(mut s, .Archive)
+    tell(mut s, .Rate { n: 4 })
+    tell(mut s, .Archive)
     assert s.archived(6) && s.archive == 1 && s.shown.len() == 9 && s.index(6) is .None
     // The photo that took its place is selected, so that A can be pressed again.
     assert s.active == 5 && s.picked.len() == 1 && s.albums[0].hidden == 1
-    tap(mut s, .Archive)
+    tell(mut s, .Archive)
     assert s.archived(5) && s.active == 4 && s.archive == 2
-    tap(mut s, .Go { to: .Library })
+    tell(mut s, .Go { to: .Library })
     s.source = .Album { id: 7 }
     s.refresh()
     assert s.shown.len() == 2
@@ -31,7 +26,7 @@ test "archived photos show only in the archive, and are in no count" {
     assert s.shown.len() == 2
     s.only(6)
     assert s.all_archived()
-    tap(mut s, .Archive)
+    tell(mut s, .Archive)
     assert !s.archived(6) && s.mark(6).rating == 4 && s.shown.len() == 1
 }
 
@@ -42,28 +37,28 @@ test "an AI app can make an album while the user is adding photos to one" {
         s.source = .All
         s.refresh()
         s.only(2)
-        tap(mut s, .Ask { dialog: .Albums })
-        tap(mut s, .Check { ix: 0 })
+        tell(mut s, .Ask { dialog: .Albums })
+        tell(mut s, .Check { ix: 0 })
         let args = std.json.Value.parse("{\"album\":\"Theirs\"}")?
         assert s.answer("App", "organize_album", args, 0) is .Say { .. }
         assert s.own.len() == 2 && s.checked(0) && !s.checked(1)
-        tap(mut s, .AiUndoAll)
+        tell(mut s, .AiUndoAll)
         assert s.own.len() == 1 && s.checks.len() == 1 && s.checked(0)
     }
 }
 
 test "selected photos that a filter hides aren't deleted" {
     let s = roll(4)
-    tap(mut s, .All)
-    tap(mut s, .Archive)
+    tell(mut s, .All)
+    tell(mut s, .Archive)
     s.source = .Archived
     s.refresh()
-    tap(mut s, .Star { key: 2, n: 5 })
-    tap(mut s, .All)
-    tap(mut s, .MinStars { n: 5 })
+    tell(mut s, .Star { key: 2, n: 5 })
+    tell(mut s, .All)
+    tell(mut s, .MinStars { n: 5 })
     assert s.shown.len() == 1 && s.picked.len() == 4
     s.todo = []
-    tap(mut s, .DeletePhotos)
+    tell(mut s, .DeletePhotos)
     assert s.todo.len() == 1 && s.todo[0] == .DeletePhotos { keys: [2] }
 }
 
@@ -71,22 +66,22 @@ test "only archived photos can be deleted, seen in the archive, once at a time" 
     let s = roll(4)
     s.only(4)
     s.todo = []
-    tap(mut s, .DeletePhotos)
+    tell(mut s, .DeletePhotos)
     assert !s.deleting && s.todo.is_empty()
-    tap(mut s, .Archive)
+    tell(mut s, .Archive)
     s.source = .Archived
     s.refresh()
     s.only(4)
     s.todo = []
-    tap(mut s, .DeletePhotos)
-    tap(mut s, .DeletePhotos)
+    tell(mut s, .DeletePhotos)
+    tell(mut s, .DeletePhotos)
     assert s.todo.len() == 1 && s.todo[0] == .DeletePhotos { keys: [4] }
     // Saying no changes nothing, and it can be tried again.
     s.apply(NativeEvent { kind: EV_DELETED, status: 1, count: 1 })
     assert !s.deleting && s.archived(4) && s.shown.len() == 1 && s.to_say.is_empty()
-    tap(mut s, .DeletePhotos)
+    tell(mut s, .DeletePhotos)
     s.apply(NativeEvent { kind: EV_DELETED, status: 0, count: 1 })
-    tap(mut s, .Say)
+    tell(mut s, .Say)
     assert s.toast == "Moved 1 photo to Recently Deleted in Photos" && !s.can_take_back()
     // Then Photos reports that it is gone.
     s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..3], [])
@@ -94,7 +89,7 @@ test "only archived photos can be deleted, seen in the archive, once at a time" 
     // Nothing that isn't archived may slip in with the others.
     s.picked.clear()
     s.only(1)
-    tap(mut s, .DeletePhotos)
+    tell(mut s, .DeletePhotos)
     assert !s.deleting
 }
 
@@ -103,13 +98,13 @@ test "undo after archiving brings the photos back, and nothing hidden stays sele
     s.only(3)
     s.pick(1, .Range)
     assert s.picked.len() == 3
-    tap(mut s, .Archive)
+    tell(mut s, .Archive)
     assert s.shown.is_empty() && s.picked.is_empty() && s.active == 0 && s.can_take_back()
     // With nothing selected these do nothing.
-    tap(mut s, .Rate { n: 5 })
-    tap(mut s, .Archive)
+    tell(mut s, .Rate { n: 5 })
+    tell(mut s, .Archive)
     assert s.mark(1).rating == 0 && s.archive == 3
-    tap(mut s, .UndoBatch)
+    tell(mut s, .UndoBatch)
     assert s.shown.len() == 3 && s.archive == 0 && !s.can_take_back()
 }
 
@@ -122,8 +117,8 @@ test "undoing an AI change leaves alone what the user changed since" {
     let n = s.log_act(0, "Test", "Changed stars", done)
     assert s.mark(1).rating == 5 && s.titled(1) == "Dawn" && s.mark(3).flag is .Reject
     s.only(2)
-    tap(mut s, .Rate { n: 3 })
-    tap(mut s, .AiUndo { n })
+    tell(mut s, .Rate { n: 3 })
+    tell(mut s, .AiUndo { n })
     assert s.mark(1).rating == 0 && s.titled(1).is_empty() && s.mark(3).flag is .None
     assert s.mark(2).rating == 3 && s.acts[0].undone && !s.can_undo_acts()
 }
@@ -131,7 +126,7 @@ test "undoing an AI change leaves alone what the user changed since" {
 test "an AI edit is one step in the history, also of the open photo, and undo is another" {
     let s = roll(5)
     s.only(5)
-    tap(mut s, .Go { to: .Edit })
+    tell(mut s, .Go { to: .Edit })
     s.set_steps([])
     let e = Edit.new()
     e.set(CONTRAST, 25.0)

@@ -92,11 +92,7 @@ priv fn preset_tile(s: State, mut v: ui.View<Msg>, ix: u64) {
         v.on_click(tell_shelf(.Choose { id }))
         if !s.presets[ix].is_built_in() { v.on_right_click(.Open { menu: .Tile { id } }) }
         v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
-            if on {
-                v.col("ring", ui.Box { pad: ui.Insets.all(1.0), ..ui.Box.fill() }) { mut v =>
-                    v.rect("ring", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 6.0 }), ..ui.Box.fill() })
-                }
-            }
+            if on { chosen_ring(mut v, false) }
             v.col("in", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
                 if s.shelf.tiles.get_view(id) is .Some(image) {
                     v.image_styled("image", ui.Size { w, h }, image, v.style(ui.Style { radius: 3.0 }))
@@ -115,20 +111,8 @@ priv fn preset_tile(s: State, mut v: ui.View<Msg>, ix: u64) {
 }
 
 priv fn tile_menu(mut v: ui.View<Msg>, id: u32) {
-    let st = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: 8.0, border_w: 1.0, bg: .Some(rgb(RAISE)), border: .Some(rgb(FIELD)), shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4, overlay: true })
-    v.col("menu", ui.Box { h: .Hug, style: st }) { mut v =>
-        menu_item(mut v, "rename", "Rename", tell_shelf(.Rename { id }))
-        menu_item(mut v, "delete", "Delete", .Ask { dialog: .DeletePreset { id } })
-    }
-}
-
-priv fn menu_item(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
-    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE2)), radius: 5.0, focus_for: v.scope_id().child(key) })
-    v.row(key, ui.Box { h: pt(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-        v.on_click(msg.clone())
-        words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT)
-    }
-    v.describe_label(label)
+    let none: u64 = 2
+    options_list(mut v, ["Rename", "Delete"], none) { i => if i == 0 { tell_shelf(.Rename { id }) } else { .Ask { dialog: .DeletePreset { id } } } }
 }
 
 // ---- under the preview ----

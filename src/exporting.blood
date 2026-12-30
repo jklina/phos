@@ -51,8 +51,6 @@ pub struct Outbox {
     pub over: bool = false
 }
 
-fn Outbox.new() -> Outbox { Outbox {} }
-
 pub fn Outbox.png(o: Outbox) -> bool { o.format == 1 }
 pub fn Outbox.ext(o: Outbox) -> str { if o.png() { "png" } else { "jpg" } }
 
@@ -73,18 +71,13 @@ pub fn Geometry.export_size(g: Geometry, edge: u32) -> (u32, u32) {
 
 priv const PHOTO_EXTS: [str; 24] = ["jpg", "jpeg", "heic", "heif", "hif", "png", "tif", "tiff", "gif", "webp", "avif", "bmp", "jp2", "psd", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw"]
 
-priv fn is_photo_ext(ext: str) -> bool {
-    for e in PHOTO_EXTS { if e == ext { return true } }
-    false
-}
-
 /// `name` without the ending of a picture file. Other dots belong to the name.
 pub fn stem_of(name: str) -> str {
     let parts = std.text.split(name, ".")
     if parts.len() < 2 { return name.clone() }
     let ext = std.text.lower(parts[parts.len() - 1])
     let stem = std.text.trim(std.text.join(parts[0..parts.len() - 1].to_vec(), "."))
-    if stem.is_empty() || !is_photo_ext(ext) { name.clone() } else { stem }
+    if stem.is_empty() || !PHOTO_EXTS.to_vec().contains(ext) { name.clone() } else { stem }
 }
 
 /// A chosen path as its folder and the name without its ending.
