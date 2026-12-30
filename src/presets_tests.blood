@@ -142,3 +142,67 @@ test "renaming checks names, built-in presets stay, and deleting the chosen one 
     pre(mut s, .Delete { id })
     assert s.presets.len() == 16 && s.shelf.chosen == GOLDEN_HOUR
 }
+
+/// Hands the photos of a drop over to macOS.
+priv fn dropped(mut s: State, photos: [str]) -> u64 {
+    s.take_files(photos)
+    s.intake.waiting = []
+    for p in photos { s.intake.photos.push(p.clone()) }
+    s.photos_to_add().1.len()
+}
+
+test "dropped photos are added, and selected once the library has them" {
+    let s = shelf_of(5)
+    s.source = .Picks
+    s.min_stars = 3
+    tell(mut s, .Go { to: .Library })
+    assert dropped(mut s, ["/a/Lake.JPG", "/a/b.heic"]) == 2 && s.toast == "Adding 2 photos to Apple Photos"
+    assert s.photos_to_add().1.is_empty() && !s.import_done()
+    s.apply(NativeEvent { kind: EV_ADDED, status: 0, count: 0, total: 6 })
+    assert !s.import_done() && s.toast == "Adding 1 photo to Apple Photos"
+    s.apply(NativeEvent { kind: EV_ADDED, status: 0, count: 1, total: 7 })
+    assert s.import_done()
+    tell(mut s, .ImportEnd)
+    assert s.toast == "Added 2 photos to Apple Photos" && !s.import_done() && !s.picked.contains(6)
+    // The library may come in two steps.
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..6], [])
+    assert !s.picked.contains(6)
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..7], [])
+    assert s.source is .All && s.picked.len() == 2 && s.picked.contains(6) && s.picked.contains(7)
+    // Only once.
+    s.only(1)
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..7], [])
+    assert s.picked.len() == 1
+}
+
+test "photos that can't be added are listed, and a second drop meanwhile joins the first" {
+    let s = shelf_of(5)
+    assert dropped(mut s, ["/a/Lake.JPG"]) == 1
+    s.take_files(["/a/c.png"])
+    s.intake.waiting = []
+    s.intake.photos.push("/a/c.png")
+    let (first, more) = s.photos_to_add()
+    assert first == 1 && more.len() == 1
+    s.apply(NativeEvent { kind: EV_ADDED, status: 1, count: 0 })
+    s.apply(NativeEvent { kind: EV_ADDED, status: 0, count: 1, total: 6 })
+    tell(mut s, .Ask { dialog: .Keys })
+    assert !s.import_done()
+    tell(mut s, .Ask { dialog: .None })
+    assert s.import_done()
+    tell(mut s, .ImportEnd)
+    assert s.dialog is .Imported && s.intake.results.len() == 1 && s.intake.results[0].name == "Lake.jpg" && s.toast.is_empty()
+    // The next drop starts afresh.
+    tell(mut s, .Ask { dialog: .None })
+    assert dropped(mut s, ["/a/d.png"]) == 1 && s.intake.results.is_empty() && s.intake.new.is_empty()
+    // A dropped file nobody could read ends too.
+    s.apply(NativeEvent { kind: EV_ADDED, status: 4, count: 0 })
+    assert s.import_done()
+}
+
+test "what a dropped file is" {
+    provide { Native } {
+        for (path, kind) in [("mockups/assets/stock/bikes.jpg", 1u32), ("fixtures", 3u32), ("fixtures/README.md", 0u32), ("fixtures/none.jpg", 0u32), ("", 0u32)] {
+            assert Native.file_kind(std.bytes.of_str(path).view_of()) == kind
+        }
+    }
+}

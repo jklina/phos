@@ -27,7 +27,7 @@ If two sources disagree: the app and `docs/` win, except for image math, where `
 
 ## Rules
 
-1. **Never change the Apple Photos library.** No edits, albums, favorites, deletions or metadata writes. One exception, which the user asked for on 29 December 2026: the user can move archived photos to Recently Deleted, through PhotoKit, with macOS asking each time. Nothing else may use it, AI access included. Never run it on the user's library to test it. Never open files inside the `.photoslibrary` package; go through PhotoKit. Safelight's data lives in its own folder.
+1. **Never change the Apple Photos library.** No edits, albums, favorites, deletions or metadata writes. Two exceptions, which the user asked for. On 29 December 2026: the user can move archived photos to Recently Deleted, through PhotoKit, with macOS asking each time. On 30 December 2026: photos the user drops on the window are added, through PhotoKit, as copies. Nothing else may use either, AI access included. Never run them on the user's library to test them; with `-stock`, dropped photos only join the stock ones. Never open files inside the `.photoslibrary` package; go through PhotoKit. Safelight's data lives in its own folder.
 2. **Ask the user before** installing Blood or anything else, changing language or UI approach, sending any photo data or location off the Mac, or adding a dependency that isn't part of Blood or macOS.
 3. **Don't guess Blood syntax or APIs.** It changes almost daily and won't match your training. Use `blood guide`, `blood show`, and the source at the pinned version. If something isn't there, say so.
 4. **Pin the Blood version** (0.0.26 was the version researched). Upgrade only as its own step, never mixed with feature work.

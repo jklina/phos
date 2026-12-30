@@ -31,6 +31,12 @@ pub fn file_parts(path: str) -> (str, str) {
     (if name.is_empty() { "Untitled" } else { name.clone() }, ext)
 }
 
+/// "a/b/Lake.JPG" as "Lake.jpg".
+pub fn path_name(path: str) -> str {
+    let (name, ext) = file_parts(path)
+    if ext.is_empty() { name } else { "$name.$ext" }
+}
+
 priv fn is_blank(b: u8) -> bool { b <= 32 }
 
 /// Leaves out the mark some editors put at the start of a text file.

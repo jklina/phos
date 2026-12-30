@@ -391,13 +391,18 @@ priv fn take_names(mut s: State, mut d: Disk, all: bool, mut waiting: Vec<SavedN
 priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
     let .Some(path) = try { .Some(s.intake.waiting.pop()?) } catch { std.NotFound { .. } => .None } else { return }
     let (name, ext) = file_parts(path)
-    let shown = if ext.is_empty() { name.clone() } else { "$name.$ext" }
+    let shown = path_name(path)
     if ext == "lrtemplate" {
         s.refuse_file(shown, "This is Lightroom’s older preset format. Open it in Lightroom and export it as .xmp first.")
         return
     }
     if ext != "cube" && ext != "xmp" {
-        s.refuse_file(shown, "Only .cube and .xmp files can be imported.")
+        match Native.file_kind(std.bytes.of_str(path).view_of()) {
+            1 => s.intake.photos.push(path.clone())
+            2 => s.refuse_file(shown, "Safelight doesn’t show videos, so it doesn’t add them either.")
+            3 => s.refuse_file(shown, "Folders can’t be added. Open it and drag the photos in it.")
+            _ => s.refuse_file(shown, "Only photos, and .cube and .xmp files, can be imported.")
+        }
         return
     }
     try {
@@ -1151,7 +1156,16 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             // One file a turn, so the window stays alive.
             import_next(mut s)
             let left = s.intake.waiting.len()
-            if left == 0 { let _ = r.send(mut s, ui.app.MAIN, .ImportEnd, on) } else { s.toast = "Importing, $left to go" }
+            s.toast = if left == 0 { "" } else { "Importing, $left to go" }
+            if left == 0 {
+                let (first, paths) = s.photos_to_add()
+                for i in 0..paths.len() { Native.add_photo(std.bytes.of_str(paths[i]).view_of(), first + i) }
+            }
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
+        if s.import_done() {
+            let _ = r.send(mut s, ui.app.MAIN, .ImportEnd, on)
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }

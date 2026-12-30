@@ -1,8 +1,10 @@
 // The photo list, albums, names and thumbnails. READ ONLY towards Photos but for
-// sl_delete_photos, which macOS asks the user about every time.
+// sl_delete_photos, which macOS asks the user about every time, and sl_add_photo, only for photos
+// the user drops on the window.
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #import <Photos/Photos.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <os/lock.h>
 #include <stdatomic.h>
 #include "safelight.h"
@@ -188,6 +190,20 @@ static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
 }
 @end
 
+// A file of the developer library with its size, or nil when it isn't a picture.
+static SLItem *stock_item(NSString *path) {
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!src) return nil;
+    NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+    CFRelease(src);
+    SLItem *it = [SLItem new];
+    it->path = path;
+    it->w = [p[(id)kCGImagePropertyPixelWidth] unsignedIntValue];
+    it->h = [p[(id)kCGImagePropertyPixelHeight] unsignedIntValue];
+    if ([p[(id)kCGImagePropertyOrientation] intValue] > 4) { uint32_t t = it->w; it->w = it->h; it->h = t; }
+    return it->w && it->h ? it : nil;
+}
+
 // Developer library: a file with "path <tab> yyyy-mm-dd <tab> favorite 0/1 <tab> name" lines (and <tab> 1 for a screenshot), repeated
 // up to -stock-count photos. Paths start from the file's own folder. It never touches Photos.
 static BOOL read_stock(void) {
@@ -203,19 +219,12 @@ static BOOL read_stock(void) {
         NSArray<NSString *> *f = [line componentsSeparatedByString:@"\t"];
         if (f.count < 4) continue;
         NSString *path = f[0].absolutePath ? f[0] : [list.stringByDeletingLastPathComponent stringByAppendingPathComponent:f[0]];
-        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
-        if (!src) continue;
-        NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
-        CFRelease(src);
-        SLItem *it = [SLItem new];
-        it->path = path;
+        SLItem *it = stock_item(path);
+        if (!it) continue;
         it->date = [df dateFromString:f[1]];
         it->favorite = f[2].boolValue;
         it->name = f[3];
         it->shot = f.count > 4 && f[4].boolValue;
-        it->w = [p[(id)kCGImagePropertyPixelWidth] unsignedIntValue];
-        it->h = [p[(id)kCGImagePropertyPixelHeight] unsignedIntValue];
-        if ([p[(id)kCGImagePropertyOrientation] intValue] > 4) { uint32_t t = it->w; it->w = it->h; it->h = t; }
         [base addObject:it];
     }
     if (!base.count) return NO;
@@ -720,7 +729,7 @@ void sl_peek(uint32_t key, uint32_t long_edge) {
     }
 }
 
-// ---- deleting, the only thing that changes the Photos library ----
+// ---- deleting and adding, the only things that change the Photos library ----
 
 void sl_delete_photos(const uint32_t *keys, uint64_t n) {
     @autoreleasepool {
@@ -741,4 +750,72 @@ void sl_delete_photos(const uint32_t *keys, uint64_t n) {
             sl_push_event((sl_event){.kind = SL_EV_DELETED, .status = done ? 0 : no ? 1 : 3, .count = n});
         }];
     }
+}
+
+static NSURL *url_of(const uint8_t *path, uint64_t len) {
+    NSString *s = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+    return s.length ? [NSURL fileURLWithPath:s] : nil;
+}
+
+uint32_t sl_file_kind(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        UTType *t;
+        if (![url_of(path, len) getResourceValue:&t forKey:NSURLContentTypeKey error:nil] || !t) return 0;
+        if ([t conformsToType:UTTypeImage]) return 1;
+        if ([t conformsToType:UTTypeMovie]) return 2;
+        return [t conformsToType:UTTypeDirectory] ? 3 : 0;
+    }
+}
+
+// The new photo's key, or 0 and why.
+static uint32_t add_photo(NSURL *url, uint32_t *why) {
+    *why = SL_ADD_NO_PHOTO;
+    // Reading the size also turns down files that only have a photo's name.
+    SLItem *it = url ? stock_item(url.path) : nil;
+    if (!it) return 0;
+    *why = SL_ADD_DONE;
+    if (sl_is_stock()) {
+        static int n;
+        it->date = NSDate.date;
+        it->name = url.lastPathComponent;
+        it->lid = [NSString stringWithFormat:@"stock/new/%d", n++];
+        it->key = id_for(g_key_of, it->lid);
+        dispatch_sync(g_lib_q, ^{
+            NSMutableDictionary *by = [g_by_key mutableCopy];
+            by[@(it->key)] = it;
+            LOCKED(g_items = [g_items arrayByAddingObject:it]; g_by_key = by);
+        });
+        sl_push_event((sl_event){.kind = SL_EV_LIBRARY, .count = g_items.count});
+        return it->key;
+    }
+    __block NSString *lid;
+    NSError *e;
+    // From the file itself, so Photos keeps its date, place and name. It is copied, never moved.
+    BOOL done = [PHPhotoLibrary.sharedPhotoLibrary performChangesAndWait:^{
+        PHAssetCreationRequest *r = [PHAssetCreationRequest creationRequestForAsset];
+        [r addResourceWithType:PHAssetResourceTypePhoto fileURL:url options:nil];
+        lid = r.placeholderForCreatedAsset.localIdentifier;
+    } error:&e];
+    if (done && lid) return id_for(g_key_of, lid);
+    printf("adding a photo: %s %ld\n", e.domain.UTF8String ?: "no error", (long)e.code);
+    fflush(stdout);
+    BOOL ours = [e.domain isEqualToString:PHPhotosErrorDomain];
+    *why = ours && e.code == PHPhotosErrorNotEnoughSpace ? SL_ADD_NO_SPACE
+        : ours && e.code == PHPhotosErrorInvalidResource ? SL_ADD_NO_PHOTO
+        : ours && (e.code == PHPhotosErrorAccessUserDenied || e.code == PHPhotosErrorAccessRestricted) ? SL_ADD_NO_ACCESS : SL_ADD_FAILED;
+    return 0;
+}
+
+void sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = sl_queue("safelight.add", QOS_CLASS_USER_INITIATED); });
+    setup();
+    NSURL *url = url_of(path, len);
+    dispatch_async(q, ^{
+        @autoreleasepool {
+            uint32_t why, key = add_photo(url, &why);
+            sl_push_event((sl_event){.kind = SL_EV_ADDED, .status = why, .count = ix, .total = key});
+        }
+    });
 }

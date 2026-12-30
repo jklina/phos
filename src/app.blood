@@ -645,7 +645,7 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
 }
 
 /// Shows a different list from its top.
-priv fn State.start_over(mut s: State) {
+fn State.start_over(mut s: State) {
     s.refilter()
     s.relayout_at(0, 0.0)
 }
@@ -689,6 +689,7 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
         }
     }
     if s.active != 0 { s.todo.push(.ReadInfo { key: s.active }) }
+    if !s.intake.busy { s.show_added() }
 }
 
 // ---- selection ----
@@ -728,7 +729,7 @@ pub fn State.pick(mut s: State, key: u32, how: How) {
     }
 }
 
-priv fn State.reveal(mut s: State, i: u64) {
+fn State.reveal(mut s: State, i: u64) {
     s.scroll = s.grid.reveal(s.grid.row_of(i), s.scroll, s.grid_h().to_f64())
 }
 
@@ -961,6 +962,8 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         s.export_event(ev)
     } else if ev.kind == EV_PINCH {
         s.pinch(ev.status.to_f32() / 1000000.0, ev.count.to_f32(), ev.total.to_f32())
+    } else if ev.kind == EV_ADDED {
+        s.photo_added(ev.count, ev.status, ev.total.to_u32())
     } else if ev.kind == EV_DELETED {
         s.deleted(ev.status, ev.count)
     } else if ev.kind == EV_INFO {

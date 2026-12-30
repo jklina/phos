@@ -7,7 +7,9 @@ Reference code: `mockups/js/import.js`. Sample files and expected results: `fixt
 - Accept `.cube` and `.xmp`, any letter case, up to 80 MB.
 - Names already in use get " 2", " 3" and so on, ignoring case.
 - `.lrtemplate`: "This is Lightroom's older preset format. Open it in Lightroom and export it as .xmp first."
-- Anything else: "Only .cube and .xmp files can be imported."
+- Photos dropped on the window are added to Apple Photos, one at a time. macOS decides what is a photo.
+- Videos and folders are turned down, each with its own message.
+- Anything else: "Only photos, and .cube and .xmp files, can be imported."
 
 ## `.cube`
 

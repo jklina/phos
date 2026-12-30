@@ -28,7 +28,8 @@ In Safelight:
 - Quick was tried on 11 full-size stock photos, at the 4,096 pixels Edit works with. The first one after opening the tool takes about a second longer.
 - Other models were tried on the same photos in December 2026. MI-GAN (small) was worse than LaMa. Stable Diffusion XL took about 15 seconds and now and then put the thing back; RORem smeared. FLUX.2 klein at 1,536 pixels, or with a second pass at full size, drifted out of line with the photo.
 - Changing a photo in Apple Photos after repairing it in Safelight leaves the patches where they were.
-- Never tried: deleting archived photos for real, photos that are only in iCloud, and a Mac that is really hot.
+- Dropping a photo that is already in the library adds it again; Duplicates finds it. A Live Photo's video isn't added with it. Photos dragged straight out of an app that has no file for them yet, such as some browsers, can't be dropped.
+- Never tried: deleting archived photos for real, adding dropped photos to a real library, photos that are only in iCloud, and a Mac that is really hot.
 
 The model that removes things, LaMa, is under the Apache License 2.0 (`native/Repair-LICENSE.txt`), which allows any use.
 
@@ -40,7 +41,7 @@ The search model's license (`native/Search-LICENSE.txt`) allows using and passin
 
 - Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
 - For the user's own Mac. No App Store, accounts, sync or cloud.
-- Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted.
+- Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted, and add photos by dropping them on the window.
 - Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
 
 ## Defaults the user can still change

@@ -30,7 +30,9 @@ enum {
     SL_EV_REPAIR = 22,   // status: the number given to sl_repair; count: the patch's length, 0 when it failed
     SL_EV_REPAIRING = 23, // status: the same number; count: steps done, of total
     SL_EV_PINCH = 24,    // two fingers on the trackpad. status: how much larger, in millionths; count and total: where, in points from the top left
+    SL_EV_ADDED = 25,    // count: the ix given to sl_add_photo; status: one of SL_ADD_*; total: the new photo's key
 };
+enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
 
@@ -174,6 +176,12 @@ void     sl_export_stop(uint32_t wait);
 // ---- dropped files ----
 void     sl_drops_allow(uint64_t host, uint32_t on);         // Blood's window, or 0 when there is none yet
 uint32_t sl_file_next(uint8_t *out, uint64_t cap, uint64_t *len);  // 1 per path
+
+uint32_t sl_file_kind(const uint8_t *path, uint64_t len);  // 1 a photo by its name, 2 a video, 3 a folder, 0 anything else
+// Copies a file into Apple Photos; the file stays where it is. Only for photos the user drops on the
+// window. One after another; each is answered with SL_EV_ADDED. With the developer library it only
+// joins that.
+void     sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix);
 
 uint64_t sl_app_path(uint8_t *out, uint64_t cap);   // where Safelight.app is
 void     sl_copy_text(const uint8_t *text, uint64_t len);  // to the clipboard

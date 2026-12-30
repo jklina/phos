@@ -76,7 +76,10 @@ priv fn delete_preset(s: State, mut v: ui.View<Msg>, id: u32) {
 /// What became of each imported file.
 priv fn imported(s: State, mut v: ui.View<Msg>) {
     let n = s.intake.results.len()
-    title(mut v, if s.intake.added.is_empty() { "Nothing was imported" } else { "Imported ${s.intake.added.len()} of ${if n == 1 { "1 file" } else { "$n files" }}" })
+    let photos = s.intake.new.len()
+    let came = s.intake.added.len() + photos
+    title(mut v, if came == 0 { "Nothing was imported" } else { "Imported $came of ${files_text(n + photos)}" })
+    if photos > 0 { note(mut v, "photos", "Added ${photos_text(photos)} to Apple Photos.", MUTED) }
     if n <= 5 { outcomes(s, mut v) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => outcomes(s, mut v) } }
     done(mut v)
 }
@@ -186,7 +189,8 @@ priv fn snags(s: State, mut v: ui.View<Msg>) {
 fn drop_here(mut v: ui.View<Msg>) {
     v.col("drop", ui.Box { pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(BG, 0.9)), border_w: 2.0, border: .Some(rgb(ACCENT)), radius: 12.0 })
-        v.col("box", ui.Box { align: .Center, justify: .Center, style: st, ..ui.Box.fill() }) { mut v => words(mut v, "Drop .cube or .xmp files to import", 15.0, ui.FACE_SEMIBOLD, TEXT) }
+        v.col("box", ui.Box { align: .Center, justify: .Center, gap: 6.0, style: st, ..ui.Box.fill() }) { mut v => words(mut v, "Drop photos to add them to Apple Photos", 15.0, ui.FACE_SEMIBOLD, TEXT)
+            words(mut v, "or .cube and .xmp files to import them as looks and presets", 13.0, ui.FACE_REGULAR, MUTED) }
     }
 }
 
