@@ -28,10 +28,29 @@ pub fn Access.from_status(s: u32) -> Access {
 pub fn Access.can_read(a: Access) -> bool { a is .Allowed | .Limited }
 
 @derive(Copy, Eq, Show)
-pub enum Source { All, Favorites, Edited, Picks, Rejected, Album { id: u32 } }
+pub enum Source {
+    All
+    Favorites
+    Edited
+    Picks
+    Rejected
+    /// An album in Photos, which Safelight can only show.
+    Album { id: u32 }
+    /// An album made in Safelight.
+    Own { id: u32 }
+}
 
 @derive(Copy, Eq, Show)
-pub enum Sort { Newest, Oldest, Name }
+pub enum Sort { Newest, Oldest, Rating, Name }
+
+@derive(Copy, Eq, Show)
+pub enum FlagFilter { Any, Picks, Unflagged, Rejected }
+
+@derive(Copy, Eq, Show)
+pub enum Menu { None, Flag, Sort }
+
+@derive(Copy, Eq, Show)
+pub enum Dialog { None, NewAlbum, Albums, Keys }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -39,11 +58,24 @@ pub enum Way { Left, Right, Up, Down }
 @derive(Copy, Eq, Show)
 pub enum How { Only, Toggle, Range }
 
-/// Work that needs macOS.
-@derive(Copy, Eq, Show)
-pub enum Todo { AskAccess, CheckAccess, OpenSettings, OpenLibrary, ReadLibrary, ReadInfo { key: u32 }, ReadNames, SortNames }
+/// Work that needs macOS or the database.
+@derive(Eq, Show)
+pub enum Todo {
+    AskAccess
+    CheckAccess
+    OpenSettings
+    OpenLibrary
+    ReadLibrary
+    ReadInfo { key: u32 }
+    SortNames
+    SaveMarks { keys: Vec<u32> }
+    /// Folds the typed name, then calls `State.create_album`.
+    NameAlbum
+    SaveAlbum { id: u32, title: str }
+    SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
+    SavePrefs
+}
 
-@derive(Copy, Eq)
 pub enum Msg {
     Wake
     Connect
@@ -53,8 +85,28 @@ pub enum Msg {
     Quit
     Side
     Show { source: Source }
-    SortMenu
+    Open { menu: Menu }
     SortBy { sort: Sort }
+    FlagBy { flag: FlagFilter }
+    MinStars { n: u8 }
+    Search { text: str }
+    ClearFilters
+    /// Rates one photo; its current rating again clears it.
+    Star { key: u32, n: u8 }
+    /// Rates the selection.
+    Rate { n: u8 }
+    SetFlag { flag: Flag }
+    /// Like `SetFlag`, but clears a flag the whole selection already has.
+    FlipFlag { flag: Flag }
+    FlipFavorite
+    Ask { dialog: Dialog }
+    AlbumName { text: str }
+    AlbumCreate
+    Check { ix: u64 }
+    AlbumsSave
+    ToastEnd { n: u32 }
+    PrefsDue { n: u32 }
+    Noop
     Size { pt: f32 }
     Scroll { dy: f32 }
     ScrollTo { y: f64 }
@@ -65,7 +117,8 @@ pub enum Msg {
     Escape
 }
 
-pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32> }
+/// `fold` is the title without case or accents, for searching and comparing.
+pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "" }
 
 pub struct State {
     pub access: Access = .NotAsked
@@ -87,7 +140,36 @@ pub struct State {
 
     pub source: Source = .All
     pub sort: Sort = .Newest
-    pub sort_open: bool = false
+    pub menu: Menu = .None
+    pub min_stars: u8 = 0
+    pub flag_by: FlagFilter = .Any
+    /// What is typed in the search field, and its folded form that names are matched with.
+    pub query: str = ""
+    pub query_fold: str = ""
+
+    /// What the user said about each photo, by key.
+    pub marks: Vec<Mark> = []
+    /// Folded filenames by key; empty until read.
+    pub names: Vec<str> = []
+    /// Safelight's own albums, in the order they were made.
+    pub own: Vec<Album> = []
+    pub picks: u64 = 0
+    pub rejected: u64 = 0
+
+    pub dialog: Dialog = .None
+    pub album_name: str = ""
+    pub album_error: str = ""
+    /// The new album was asked for from the Add to album dialog, which should come back.
+    pub album_back: bool = false
+    /// For each own album in the Add to album dialog: 0 untouched, 1 checked, 2 unchecked.
+    pub checks: Vec<u8> = []
+
+    pub toast: str = ""
+    pub toast_n: u32 = 0
+    /// Shown until it stops being true, such as when changes can't be saved.
+    pub trouble: str = ""
+    pub prefs_n: u32 = 0
+
     pub target: f32 = 210.0
     pub side_toggled: bool = false
 
@@ -139,6 +221,22 @@ pub fn State.index(s: State, key: u32) -> Option<u64> {
     if k >= s.place.len() || s.place[k] == 0 { .None } else { .Some(s.place[k].to_u64() - 1) }
 }
 
+/// What the user said about `key`.
+pub fn State.mark(s: State, key: u32) -> Mark { if key.to_u64() < s.marks.len() { s.marks[key.to_u64()] } else { Mark {} } }
+
+/// Photos' favorites count until the user says otherwise here.
+pub fn State.favorite(s: State, key: u32) -> bool {
+    let m = s.mark(key)
+    if m.favorite == 0 { s.asset(key) is .Some(a) && a.favorite == 1 } else { m.favorite == 1 }
+}
+
+pub fn State.own_ix(s: State, id: u32) -> Option<u64> {
+    for i in 0..s.own.len() { if s.own[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn State.filtered(s: State) -> bool { s.min_stars > 0 || !(s.flag_by is .Any) || !s.query.is_empty() }
+
 pub fn State.album_ix(s: State, id: u32) -> Option<u64> {
     for i in 0..s.albums.len() { if s.albums[i].id == id { return .Some(i) } }
     .None
@@ -152,6 +250,7 @@ pub fn State.title(s: State) -> str {
         .Picks => "Picks"
         .Rejected => "Rejected"
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
+        .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
     }
 }
 
@@ -182,8 +281,11 @@ fn State.refilter(mut s: State) {
     let n = s.assets.len()
     let member: Vec<u32> = match s.source {
         .Album { id } => if s.album_ix(id) is .Some(i) { positions(s.albums[i].keys, s.at.len()) } else { [] }
+        .Own { id } => if s.own_ix(id) is .Some(i) { positions(s.own[i].keys, s.at.len()) } else { [] }
         _ => []
     }
+    let found = s.search()
+    let searching = !s.query_fold.is_empty()
     let by_name = s.sort is .Name && !s.name_order.is_empty()
     let count = if by_name { s.name_order.len() } else { n }
     for i in 0..count {
@@ -191,27 +293,80 @@ fn State.refilter(mut s: State) {
         let .Some(a) = s.asset(key) else { continue }
         let keep = match s.source {
             .All => true
-            .Favorites => a.favorite == 1
-            .Album { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
-            _ => false  // editing, flags and ratings come with milestone 3
+            .Favorites => s.favorite(key)
+            .Album { .. } | .Own { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
+            .Picks => s.mark(key).flag is .Pick
+            .Rejected => s.mark(key).flag is .Reject
+            .Edited => false  // edits come with milestone 5
         }
-        if keep { keys.push(key) }
+        if !keep || (searching && !found[key.to_u64()]) { continue }
+        let m = s.mark(key)
+        let flag_ok = match s.flag_by {
+            .Any => true
+            .Picks => m.flag is .Pick
+            .Unflagged => m.flag is .None
+            .Rejected => m.flag is .Reject
+        }
+        if flag_ok && m.rating >= s.min_stars { keys.push(key) }
+    }
+    if s.sort is .Rating {
+        // One pass per rating keeps the newest first within each.
+        let by: Vec<u32> = Vec.with_capacity<u32>(keys.len())
+        for down in 0u8..6u8 { for k in keys { if s.mark(k).rating == 5 - down { by.push(k) } } }
+        keys = move by
     }
     s.place = positions(keys, s.at.len())
     s.shown = move keys
 }
 
+/// Which keys the search matches, by name or by the title of an album they are in.
+priv fn State.search(s: State) -> Vec<bool> {
+    if s.query_fold.is_empty() { return [] }
+    let out = Vec.filled<bool>(s.at.len(), false)
+    for k in 0..std.num.min(s.names.len(), out.len()) { out[k] = std.text.contains(s.names[k], s.query_fold) }
+    s.search_albums(s.albums, mut out)
+    s.search_albums(s.own, mut out)
+    out
+}
+
+priv fn State.search_albums(s: State, albums: [Album], mut out: Vec<bool>) {
+    for a in albums {
+        if std.text.contains(a.fold, s.query_fold) { for k in a.keys { if k.to_u64() < out.len() { out[k.to_u64()] = true } } }
+    }
+}
+
+/// Counts for the sidebar.
+fn State.recount(mut s: State) {
+    let fav: u64 = 0
+    let picks: u64 = 0
+    let rejected: u64 = 0
+    for a in s.assets {
+        if s.favorite(a.key) { fav += 1 }
+        match s.mark(a.key).flag { .Pick => picks += 1, .Reject => rejected += 1, .None => {} }
+    }
+    s.favorites = fav
+    s.picks = picks
+    s.rejected = rejected
+}
+
+/// The list may have changed, but the photo at the top of the window stays put.
+fn State.refresh(mut s: State) {
+    let (top, part) = s.anchor()
+    s.refilter()
+    s.relayout_at(top, part)
+}
+
+/// The photo at the top of the window, and how far into its row the window starts.
+priv fn State.anchor(s: State) -> (u32, f64) {
+    if s.scroll <= 0.0 || s.grid.rows.is_empty() { return (0, 0.0) }
+    let row = s.grid.rows[s.grid.row_at(s.scroll)]
+    if row.first >= s.shown.len() { return (0, 0.0) }
+    (s.shown[row.first], (s.scroll - row.y) / (row.h + UNDER_H + ROW_GAP).to_f64())
+}
+
 /// Lays the grid out again, keeping the photo at the top where it is.
 pub fn State.relayout(mut s: State) {
-    let hold: u32 = 0
-    let off: f64 = 0.0
-    let part: f64 = 0.0
-    if s.scroll > 0.0 && !s.grid.rows.is_empty() {
-        let row = s.grid.rows[s.grid.row_at(s.scroll)]
-        off = s.scroll - row.y
-        part = off / (row.h + UNDER_H + ROW_GAP).to_f64()
-        if row.first < s.shown.len() { hold = s.shown[row.first] }
-    }
+    let (hold, part) = s.anchor()
     s.relayout_at(hold, part)
 }
 
@@ -236,26 +391,20 @@ priv fn State.start_over(mut s: State) {
 /// Takes a new reading of the library. Selection survives by key; when the active photo is gone,
 /// its neighbour takes over.
 pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec<Album>) {
-    let top: u32 = 0
-    let part: f64 = 0.0
-    if s.scroll > 0.0 && !s.grid.rows.is_empty() {
-        let row = s.grid.rows[s.grid.row_at(s.scroll)]
-        part = (s.scroll - row.y) / (row.h + UNDER_H + ROW_GAP).to_f64()
-        top = s.shown[row.first]
-    }
+    let (top, part) = s.anchor()
     let was = s.index(s.active) ?? 0
     let most: u32 = 0
-    s.favorites = 0
-    for a in assets {
-        most = std.num.max(most, a.key)
-        if a.favorite == 1 { s.favorites += 1 }
-    }
+    for a in assets { most = std.num.max(most, a.key) }
     s.at = Vec.filled<u32>(most.to_u64() + 1, 0)
     for i in 0..assets.len() { s.at[assets[i].key.to_u64()] = (i + 1).to_u32() }
+    while s.marks.len() < s.at.len() { s.marks.push(Mark {}) }
+    while s.names.len() < s.at.len() { s.names.push("") }
     s.assets = move assets
     s.albums = move albums
     if s.source is .Album { id } && s.album_ix(id) is .None { s.source = .All }
-    if s.sort is .Name { s.todo.push(.ReadNames) } else { s.name_order = [] }
+    s.name_order = []
+    s.names_busy = true  // `main.blood` reads the names of new photos after this
+    s.recount()
     s.refilter()
     s.relayout_at(top, part)
     s.open = true
@@ -331,6 +480,130 @@ priv fn State.move_to(mut s: State, way: Way, extend: bool) {
     s.reveal(to)
 }
 
+// ---- rating, flags, favorites ----
+
+@derive(Copy)
+priv enum Part { Rating, Flag, Favorite }
+
+/// The selected photos that still exist, even those a filter hides.
+pub fn State.chosen(s: State) -> Vec<u32> { [k for k in s.picked.items_view() if s.asset(k) is .Some(_)] }
+
+pub fn State.all_flagged(s: State, flag: Flag) -> bool {
+    for k in s.picked.items_view() { if s.mark(k).flag != flag { return false } }
+    !s.picked.is_empty()
+}
+
+pub fn State.all_favorite(s: State) -> bool {
+    for k in s.picked.items_view() { if !s.favorite(k) { return false } }
+    !s.picked.is_empty()
+}
+
+priv fn State.change_picked(mut s: State, to: Mark, part: Part) {
+    let keys = s.chosen()
+    s.change(keys, to, part)
+}
+
+/// Copies one part of `to` to every key, and has it saved.
+priv fn State.change(mut s: State, keys: [u32], to: Mark, part: Part) {
+    if keys.is_empty() { return }
+    for k in keys {
+        let m = s.marks[k.to_u64()]
+        s.marks[k.to_u64()] = match part {
+            .Rating => Mark { rating: to.rating, ..m }
+            .Flag => Mark { flag: to.flag, ..m }
+            .Favorite => Mark { favorite: to.favorite, ..m }
+        }
+    }
+    s.todo.push(.SaveMarks { keys: keys.to_vec() })
+    s.recount()
+    let sorted_by_it = s.sort is .Rating && part is .Rating
+    if s.filtered() || sorted_by_it || s.source is .Favorites | .Picks | .Rejected { s.refresh() }
+}
+
+// ---- Safelight albums ----
+
+pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
+    s.toast = move text
+    s.toast_n += 1
+    cmds.after(std.time.seconds(4), .ToastEnd { n: s.toast_n })
+}
+
+priv fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
+    s.menu = .None
+    s.album_back = dialog is .NewAlbum && s.dialog is .Albums
+    if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
+    s.dialog = dialog
+    if dialog is .NewAlbum {
+        s.album_name = ""
+        s.album_error = ""
+        cmds.focus(album_field())
+    }
+}
+
+/// How many selected photos are in own album `ix`.
+pub fn State.already_in(s: State, ix: u64) -> u64 {
+    let n: u64 = 0
+    for k in s.own[ix].keys { if s.picked.contains(k) { n += 1 } }
+    n
+}
+
+pub fn State.checked(s: State, ix: u64) -> bool {
+    match s.checks[ix] { 1 => true, 2 => false, _ => !s.picked.is_empty() && s.already_in(ix) == s.picked.len() }
+}
+
+/// Makes the album typed in the dialog. `fold` is its title without case or accents.
+pub fn State.create_album(mut s: State, move title: str, move fold: str) {
+    if title.is_empty() {
+        s.album_error = "Enter a name to save it."
+        return
+    }
+    let id: u32 = 1
+    for a in s.own {
+        id = std.num.max(id, a.id + 1)
+        if a.fold == fold { s.album_error = "You already have an album with that name." }
+    }
+    for a in s.albums { if a.fold == fold { s.album_error = "You already have an album with that name." } }
+    if !s.album_error.is_empty() { return }
+    s.todo.push(.SaveAlbum { id, title: title.clone() })
+    s.own.push(Album { id, title: move title, keys: [], fold: move fold })
+    if s.album_back {
+        s.checks.push(1)
+        s.dialog = .Albums
+    } else {
+        s.dialog = .None
+        s.source = .Own { id }
+        s.start_over()
+    }
+}
+
+/// Applies the boxes that were changed; the others leave their album alone.
+priv fn State.save_albums(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let chosen = s.chosen()
+    let any = false
+    for ix in 0..s.own.len() {
+        let on = s.checked(ix)
+        if s.checks[ix] == 0 || on == (s.already_in(ix) == s.picked.len()) { continue }
+        any = true
+        let inside: Set<u32> = Set.new()
+        for k in s.own[ix].keys { if on || !s.picked.contains(k) { let _ = inside.insert(k) } }
+        if on { for k in chosen { let _ = inside.insert(k) } }
+        s.own[ix].keys = [k for k in inside.items_view()]
+        s.todo.push(.SaveMembers { id: s.own[ix].id, keys: chosen.clone(), inside: on })
+    }
+    s.dialog = .None
+    if any {
+        s.refresh()
+        s.say("Albums updated", mut cmds)
+    }
+}
+
+/// Shows what the search field asks for, once folded.
+pub fn State.found(mut s: State, move fold: str) {
+    if fold == s.query_fold { return }
+    s.query_fold = move fold
+    s.start_over()
+}
+
 // ---- messages ----
 
 /// Records an access status and opens the library once Photos can be read.
@@ -356,7 +629,8 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         s.names_read = ev.count
         if ev.status == 1 {
             s.names_busy = false
-            s.todo.push(.SortNames)
+            if s.sort is .Name { s.todo.push(.SortNames) }
+            if !s.query.is_empty() { s.refresh() }
         }
     }
 }
@@ -399,29 +673,64 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Show { source } => {
             s.source = source
-            s.sort_open = false
+            s.menu = .None
             if s.narrow() { s.side_toggled = false }
             s.start_over()
         }
-        .SortMenu => s.sort_open = !s.sort_open
+        .Open { menu } => s.menu = if s.menu == menu { .None } else { menu }
         .SortBy { sort } => {
             s.sort = sort
-            s.sort_open = false
-            if sort is .Name && s.name_order.len() != s.assets.len() && !s.names_busy {
-                s.names_busy = true
-                s.names_read = 0
-                s.todo.push(.ReadNames)
-            }
+            s.menu = .None
+            s.todo.push(.SavePrefs)
+            if sort is .Name && s.name_order.is_empty() && !s.names_busy { s.todo.push(.SortNames) }
             s.start_over()
         }
+        .FlagBy { flag } => {
+            s.flag_by = flag
+            s.menu = .None
+            s.start_over()
+        }
+        .MinStars { n } => {
+            s.min_stars = if s.min_stars == n { 0 } else { n }
+            s.start_over()
+        }
+        .Search { text } => s.query = move text  // `main.blood` folds it and calls `State.found`
+        .ClearFilters => {
+            s.min_stars = 0
+            s.flag_by = .Any
+            s.query = ""
+            s.query_fold = ""
+            s.start_over()
+        }
+        .Star { key, n } => {
+            let m = s.mark(key)
+            s.change([key], Mark { rating: if m.rating == n { 0 } else { n }, ..m }, .Rating)
+        }
+        .Rate { n } => s.change_picked(Mark { rating: n }, .Rating)
+        .SetFlag { flag } => s.change_picked(Mark { flag }, .Flag)
+        .FlipFlag { flag } => s.change_picked(Mark { flag: if s.all_flagged(flag) { .None } else { flag } }, .Flag)
+        .FlipFavorite => s.change_picked(Mark { favorite: if s.all_favorite() { 2 } else { 1 } }, .Favorite)
+        .Ask { dialog } => s.open_dialog(dialog, mut cmds)
+        .AlbumName { text } => {
+            s.album_name = move text
+            s.album_error = ""
+        }
+        .AlbumCreate => s.todo.push(.NameAlbum)
+        .Check { ix } => if ix < s.checks.len() { s.checks[ix] = if s.checked(ix) { 2 } else { 1 } }
+        .AlbumsSave => s.save_albums(mut cmds)
+        .ToastEnd { n } => if n == s.toast_n { s.toast = "" }
+        .PrefsDue { n } => if n == s.prefs_n { s.todo.push(.SavePrefs) }
+        .Noop => {}
         .Size { pt } => {
             s.target = pt
             s.relayout()
+            s.prefs_n += 1
+            cmds.after(std.time.millis(400), .PrefsDue { n: s.prefs_n })
         }
         .Scroll { dy } => s.scroll_to(s.scroll + dy.to_f64())
         .ScrollTo { y } => s.scroll_to(y)
         .Pick { key, how } => {
-            s.sort_open = false
+            s.menu = .None
             s.pick(key, how)
         }
         .Move { way, extend } => s.move_to(way, extend)
@@ -434,7 +743,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.index(s.active) is .None && !s.shown.is_empty() { s.activate(s.shown[0]) }
         }
         .Escape => {
-            if s.sort_open { s.sort_open = false } else if s.active != 0 { s.only(s.active) }
+            if !(s.menu is .None) { s.menu = .None } else if s.active != 0 { s.only(s.active) }
         }
     }
 }

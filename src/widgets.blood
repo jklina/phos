@@ -13,6 +13,7 @@ pub const TEXT: u32 = 0xeeeeee
 pub const MUTED: u32 = 0xb0b0b0
 pub const ACCENT: u32 = 0xff6f4f
 pub const ACCENT_HOVER: u32 = 0xff8569
+pub const ERROR: u32 = 0xff9c86
 pub const ON_ACCENT: u32 = 0x1c0a05
 
 /// How far controls that arrive in later milestones are dimmed.
@@ -38,6 +39,8 @@ pub struct ButtonLook {
     pub symbol: str = ""
     pub fill: bool = false
     pub primary: bool = false
+    /// Pressed in, as a flag every selected photo has.
+    pub lit: bool = false
     pub off: bool = false
     pub h: f32 = 32.0
     pub size: f32 = 13.0
@@ -46,10 +49,10 @@ pub struct ButtonLook {
 
 /// A button. With `look.off` it is dimmed and does nothing.
 fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg) {
-    let over = rgb(if look.primary { ACCENT_HOVER } else { RAISE2 })
-    let ink = if look.primary { ON_ACCENT } else { TEXT }
+    let over = rgb(if look.lit { 0xffffff } else if look.primary { ACCENT_HOVER } else { RAISE2 })
+    let ink = if look.lit { BG } else if look.primary { ON_ACCENT } else { TEXT }
     let face = if look.primary { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-    let bg = rgb(if look.primary { ACCENT } else { RAISE })
+    let bg = rgb(if look.lit { TEXT } else if look.primary { ACCENT } else { RAISE })
     let st = if look.off {
         v.style(ui.Style { bg: .Some(bg), radius: 6.0, opacity: OFF })
     } else {
@@ -57,12 +60,12 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg)
     }
     let w: ui.Sizing = if look.fill { .Fill } else { .Hug }
     v.row(key, ui.Box { w, h: pt(look.h), align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(look.side, 0.0), style: st }) { mut v =>
-        if !look.off { v.on_click(msg) }
+        if !look.off { v.on_click(msg.clone()) }
         if !look.symbol.is_empty() { glyph(mut v, "icon", look.symbol, 16.0, 12.0, ink) }
         words(mut v, label, look.size, face, ink)
     }
     v.describe_label(label)
-    if look.off { v.describe(ui.DISABLED, "") }
+    if look.off { v.describe(ui.DISABLED, "") } else if look.lit { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
 }
 
 @derive(Copy, Eq)
@@ -75,7 +78,7 @@ fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: 
     let st = v.style(ui.Style { bg: .Some(rgb(BG)), hover_bg: .Some(rgb(if off { BG } else { RAISE })), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, opacity: if off { OFF } else { 1.0 } })
     v.col(key, ui.Box { gap: 4.0, ..fixed(w, 22.0) }) { mut v =>
         v.row("now", ui.Box { h: pt(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-            if !off { v.on_click(toggle) }
+            if !off { v.on_click(toggle.clone()) }
             words(mut v, options[at], 13.0, ui.FACE_REGULAR, TEXT)
             v.space()
             glyph(mut v, "arrows", "chevron.up.chevron.down", 12.0, 10.0, TEXT)
@@ -108,7 +111,7 @@ fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, label: str, off: bool
     v.stack(key, ui.Box { style: st, ..fixed(32.0, 32.0) }) { mut v =>
         if !off {
             let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), pressed_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: id })
-            v.button_box("hit", "", .Fill, .Fill, hit, msg)
+            v.button_box("hit", "", .Fill, .Fill, hit, msg.clone())
             v.describe_label(label)
         }
         v.col("mid", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => glyph(mut v, "icon", symbol, 18.0, 14.0, TEXT) }

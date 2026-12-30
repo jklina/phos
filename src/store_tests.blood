@@ -1,0 +1,56 @@
+namespace safelight
+
+priv fn fill(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.set_marks([
+        SavedMark { photo: "A/L0/001", mark: Mark { rating: 4, flag: .Pick, favorite: 1 } }
+        SavedMark { photo: "B/L0/001", mark: Mark { rating: 0, flag: .Reject, favorite: 2 } }
+    ])?
+    s.set_marks([SavedMark { photo: "A/L0/001", mark: Mark { rating: 5, flag: .Pick, favorite: 1 } }])?
+    s.add_album(1, "Trip à Paris")?
+    s.add_album(2, "Empty")?
+    s.set_members(1, ["A/L0/001", "B/L0/001", "C/L0/001"], true)?
+    s.set_members(1, ["B/L0/001", "A/L0/001"], true)?
+    s.set_members(1, ["C/L0/001"], false)?
+    s.add_names([SavedName { photo: "A/L0/001", name: "IMG_1.HEIC" }])?
+    s.set_pref("thumb", "210")?
+    s.set_pref("thumb", "260")?
+}
+
+priv fn verify(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let marks = s.marks()?
+    assert marks.len() == 2
+    assert marks[0].photo == "A/L0/001" && marks[0].mark == Mark { rating: 5, flag: .Pick, favorite: 1 }
+    assert marks[1].mark == Mark { rating: 0, flag: .Reject, favorite: 2 }
+    let albums = s.albums()?
+    assert albums.len() == 2 && albums[0].title == "Trip à Paris" && albums[0].photos.len() == 2
+    assert albums[1].photos.is_empty()
+    assert s.names()?.len() == 1 && s.names()?[0].name == "IMG_1.HEIC"
+    assert s.pref("thumb")? == "260" && s.pref("other")? == ""
+}
+
+/// Opens the file, as starting the app does, and closes it again.
+priv fn with_file(path: str, first: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let s = Store.open(path)?
+    defer s.close()
+    if first { fill(mut s)? } else { verify(mut s)? }
+}
+
+test "what is saved reads back" {
+    provide { std.sys.SystemFs } {
+        let s = Store.in_memory()?
+        defer s.close()
+        fill(mut s)?
+        verify(mut s)?
+    }
+}
+
+test "a closed file opens again with everything in it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${std.r#test.TempDir.path(tmp)}/store.sqlite"
+        with_file(path, true)?
+        with_file(path, false)?
+        with_file(path, false)?
+    }
+}

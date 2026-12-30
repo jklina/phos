@@ -110,9 +110,9 @@ test "the sidebar and the sort menu work with the mouse" {
     r.click(80.0, 137.0)
     assert r.s.source == .Favorites && r.s.shown.len() == 20
     r.click(876.0, 88.0)
-    assert r.s.sort_open
+    assert r.s.menu == .Sort
     r.click(870.0, 149.0)
-    assert r.s.sort == .Oldest && !r.s.sort_open && r.s.shown[0] == 2
+    assert r.s.sort == .Oldest && r.s.menu == .None && r.s.shown[0] == 2
 }
 
 test "the size slider changes the rows" {
@@ -128,4 +128,81 @@ test "a narrow window hides the sidebar until asked" {
     assert !s.side_shown() && s.grid_w() == 900.0 - 240.0 - 32.0
     s.side_toggled = true
     assert s.side_shown() && s.grid_w() == 900.0 - 240.0 - 32.0
+}
+
+/// The middle of star `n` under shown photo `i`.
+priv fn star_at(s: State, i: u64, n: u64) -> (f32, f32) {
+    let (x, y) = middle(s, i)
+    let row = s.grid.rows[s.grid.row_of(i)]
+    (x - s.grid.ratios[i] * row.h / 2.0 + 7.0 + 14.0 * (n - 1).to_f32(), y + row.h / 2.0 + EDGE + 9.0)
+}
+
+test "clicking a star rates that photo without selecting it, and again clears it" {
+    let r = Rig.new(photos_of(40))
+    let (x, y) = star_at(r.s, 2, 4)
+    r.click(x, y)
+    let key = r.s.shown[2]
+    assert r.s.mark(key).rating == 4 && r.s.active == r.s.shown[0]
+    assert r.s.todo.len() > 0 && r.s.todo[r.s.todo.len() - 1] == .SaveMarks { keys: [key] }
+    r.click(x, y)
+    assert r.s.mark(key).rating == 0
+}
+
+test "number and letter keys rate and flag the whole selection" {
+    let r = Rig.new(photos_of(40))
+    r.key(.Right, ui.Mods { shift: true })
+    r.key(.Char { ch: '3' }, ui.Mods {})
+    r.key(.Char { ch: 'p' }, ui.Mods {})
+    assert r.s.mark(40) == Mark { rating: 3, flag: .Pick, favorite: 0 } && r.s.mark(39) == r.s.mark(40)
+    assert r.s.picks == 2
+    r.key(.Char { ch: 'x' }, ui.Mods {})
+    assert r.s.rejected == 2 && r.s.picks == 0
+    r.key(.Char { ch: 'u' }, ui.Mods {})
+    r.key(.Char { ch: '0' }, ui.Mods {})
+    assert r.s.mark(39) == Mark {}
+}
+
+test "letters typed in the search field don't flag or rate" {
+    let r = Rig.new(photos_of(40))
+    r.click(1100.0, 27.0)
+    r.send(.Key { key: .Char { ch: 'p' } })
+    r.send(.Key { key: .Char { ch: '5' } })
+    assert r.s.query == "p5" && r.s.picks == 0 && r.s.mark(40) == Mark {}
+}
+
+test "a dialog keeps clicks and shortcuts from what is behind it" {
+    let r = Rig.new(photos_of(40))
+    r.click(1238.0, 27.0)
+    assert r.s.dialog == .Keys
+    let (x, y) = middle(r.s, 0)
+    r.click(x, y + 60.0)
+    r.key(.Char { ch: '5' }, ui.Mods {})
+    r.key(.Right, ui.Mods {})
+    assert r.s.active == 40 && r.s.mark(40).rating == 0
+    r.key(.Escape, ui.Mods {})
+    assert r.s.dialog == .None
+}
+
+test "every dialog, message and empty state draws" {
+    for d in [Dialog.NewAlbum, Dialog.Albums, Dialog.Keys] {
+        let s = photos_of(40)
+        s.own = [Album { id: 1, title: "Trip", keys: [3] }]
+        s.checks = [0]
+        s.dialog = d
+        s.album_error = "Enter a name to save it."
+        s.toast = "Albums updated"
+        assert draws(s)
+    }
+}
+
+test "New album takes typing at once, Return saves it, and the album opens" {
+    let r = Rig.new(photos_of(40))
+    r.click(80.0, 304.0)
+    assert r.s.dialog == .NewAlbum
+    r.key(.Char { ch: 'p' }, ui.Mods {})
+    assert r.s.album_name == "p" && r.s.picks == 0
+    r.key(.Enter, ui.Mods {})
+    assert r.s.todo[r.s.todo.len() - 1] == .NameAlbum
+    r.s.create_album("p", "p")
+    assert r.s.source == .Own { id: 1 } && r.s.dialog == .None
 }

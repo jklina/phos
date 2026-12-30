@@ -72,8 +72,15 @@ void sl_photos_open_settings(void) {
 
 uint64_t sl_dev_text(uint32_t which, uint8_t *out, uint64_t cap) {
     if (!dev(@"stock")) return 0;  // never save a picture of the user's own photos
-    const char *s = dev(which == 0 ? @"snapshot" : @"scene").UTF8String;
+    const char *s = dev(@[@"snapshot", @"scene", @"data"][MIN(which, 2u)]).UTF8String;
     uint64_t n = s ? MIN(strlen(s), cap) : 0;
     if (n) memcpy(out, s, n);
     return n;
+}
+
+uint32_t sl_is_stock(void) { return dev(@"stock") != nil; }
+
+void sl_log(const uint8_t *line, uint64_t len) {
+    printf("%.*s\n", (int)len, line);
+    fflush(stdout);
 }

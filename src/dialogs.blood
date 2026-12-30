@@ -1,0 +1,112 @@
+/// Dialogs and the message at the bottom of the window.
+namespace safelight
+
+/// The new album's name field, so that it can have the keyboard as soon as it shows.
+pub fn album_field() -> ui.Id {
+    ui.Id.root().child("root").child("all").child("dialog").child("center").child("panel").child("name")
+}
+
+fn dialog(s: State, mut v: ui.View<Msg>) {
+    // Covering the whole window keeps clicks and shortcuts away from what is behind.
+    let back = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)) })
+    v.stack("dialog", ui.Box { style: back, ..ui.Box.fill() }) { mut v =>
+        v.col("center", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x2b2b2b)), border_w: 1.0, border: .Some(rgb(0x4a4a4a)), radius: 12.0 })
+            v.col("panel", ui.Box { w: pt(400.0), h: .Hug, gap: 16.0, pad: ui.Insets.all(24.0), style: st }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .Ask { dialog: .None })
+                match s.dialog {
+                    .NewAlbum => new_album(s, mut v)
+                    .Albums => add_to_album(s, mut v)
+                    .Keys => shortcuts(mut v)
+                    .None => {}
+                }
+            }
+        }
+    }
+}
+
+priv fn title(mut v: ui.View<Msg>, text: str) {
+    words(mut v, text, 15.0, ui.FACE_SEMIBOLD, TEXT)
+    v.describe_heading()
+}
+
+/// Cancel and the button that does it, at the right.
+priv fn ends(mut v: ui.View<Msg>, cancel: Dialog, label: str, msg: Msg) {
+    v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        button(mut v, "cancel", "Cancel", ButtonLook {}, .Ask { dialog: cancel })
+        button(mut v, "ok", label, ButtonLook { primary: true }, msg)
+    }
+}
+
+priv fn new_album(s: State, mut v: ui.View<Msg>) {
+    title(mut v, "New album")
+    words(mut v, "Album name", 13.0, ui.FACE_REGULAR, MUTED)
+    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.field("name", "Album name", s.album_name, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.AlbumName { text } }
+    if !s.album_error.is_empty() { words(mut v, s.album_error, 13.0, ui.FACE_REGULAR, ERROR) }
+    v.key(.Enter, ui.Mods {}, .AlbumCreate)
+    ends(mut v, if s.album_back { .Albums } else { .None }, "Save", .AlbumCreate)
+}
+
+priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
+    title(mut v, "Albums for ${photos_text(s.picked.len())}")
+    if s.own.is_empty() { words(mut v, "You haven’t made any albums in Safelight yet.", 13.0, ui.FACE_REGULAR, MUTED) }
+    let tall = std.num.min(s.own.len().to_f32() * 32.0, 320.0)
+    if tall > 0.0 {
+        v.scroll("list", ui.Box { w: .Fill, h: pt(tall) }) { mut v =>
+            for ix in 0..s.own.len() { album_row(s, mut v, ix) }
+        }
+    }
+    v.row("more", ui.Box {}) { mut v => button(mut v, "new", "New album", ButtonLook { symbol: "plus" }, .Ask { dialog: .NewAlbum }) }
+    v.key(.Enter, ui.Mods {}, .AlbumsSave)
+    ends(mut v, .None, "Save", .AlbumsSave)
+}
+
+priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
+    let on = s.checked(ix)
+    let some = s.already_in(ix)
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0 })
+    v.row_ix(ix, ui.Box { h: pt(32.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Check { ix })
+        let box = v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { BG })), border_w: 1.0, border: .Some(rgb(if on { ACCENT } else { FIELD })), radius: 4.0 })
+        v.col("box", ui.Box { align: .Center, justify: .Center, style: box, ..fixed(16.0, 16.0) }) { mut v => if on { glyph(mut v, "tick", "checkmark", 12.0, 9.5, ON_ACCENT) } }
+        words(mut v, s.own[ix].title, 13.0, ui.FACE_REGULAR, TEXT)
+        v.space()
+        if s.checks[ix] == 0 && some > 0 && some < s.picked.len() { words(mut v, "${grouped(some)} already in", 13.0, ui.FACE_REGULAR, MUTED) }
+    }
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Only shortcuts that work are listed; more join with the Edit screen.
+priv fn shortcuts(mut v: ui.View<Msg>) {
+    title(mut v, "Keyboard shortcuts")
+    let rows: [(str, str); 7] = [
+        ("Arrow keys", "Move between photos")
+        ("⇧ and arrow keys", "Select more photos")
+        ("0 to 5", "Set star rating")
+        ("P / X / U", "Pick, reject, unflag")
+        ("⌘A", "Select all shown")
+        ("Esc", "Select only the active photo")
+        ("⌘Q", "Quit")
+    ]
+    v.col("rows", ui.Box { h: .Hug, gap: 9.0 }) { mut v =>
+        for i in 0..rows.len() {
+            v.row_ix(i, ui.Box { h: pt(17.0) }) { mut v =>
+                v.col("k", ui.Box { w: pt(141.0) }) { mut v => words(mut v, rows[i].0, 13.0, ui.FACE_SEMIBOLD, TEXT) }
+                words(mut v, rows[i].1, 13.0, ui.FACE_REGULAR, MUTED)
+            }
+        }
+    }
+    v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
+    v.row("ends", ui.Box { justify: .End }) { mut v => button(mut v, "ok", "Done", ButtonLook { primary: true }, .Ask { dialog: .None }) }
+}
+
+fn toast(s: State, mut v: ui.View<Msg>) {
+    v.col("toast", ui.Box { align: .Center, justify: .End, pad: ui.Insets.all(24.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(0xf0f0f0)), radius: 8.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
+        v.row("box", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
+            words(mut v, if s.trouble.is_empty() { s.toast } else { s.trouble }, 13.0, ui.FACE_MEDIUM, BG)
+        }
+    }
+}

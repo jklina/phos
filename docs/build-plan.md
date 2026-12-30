@@ -6,8 +6,8 @@ Work in order. A milestone is finished when everything in its "done when" list h
 |---|---|---|
 | 0 | Setup | Done |
 | 1 | Two experiments, then a decision | Done, except the open checks below. Decision: continue with Blood |
-| 2 | Browse the real library | Built; needs the user's checks below |
-| 3 | Organize, and remember it | Not started |
+| 2 | Browse the real library | In use and approved by the user; two checks open below |
+| 3 | Organize, and remember it | Built; needs the user's checks below |
 | 4 | Image engine | Not started |
 | 5 | Edit screen | Not started |
 | 6 | Presets and imports | Not started |
@@ -90,10 +90,10 @@ Connect screens, sidebar, grid, sort, thumbnail size, selection, keyboard moveme
 - Of about 21,000 thumbnails loaded, none lacked a picture and 2 came out a slightly different shape.
 - Reading the library takes about 0.75 s, so the Reading screen shows only briefly.
 - About half the library is only in iCloud. Photos has no sharp local picture of those above a long edge of 360 to 480 pixels, so the grid asks again for a smaller one. It never downloads. Large thumbnails of those photos look softer.
-- Photos gives filenames at 1.2 ms each, so the first sort by Name in a session takes about 36 s here; the count under the title shows progress. Milestone 3's database should remember them.
+- Photos gives filenames at 1.2 ms each. Milestone 3 reads them once in the background and remembers them.
 - Library was compared with `screens/04` and `05` using the mockup's stock photos.
 
-Needs a person: the real permission prompt with "Don't Allow", "Limited" and "Allow"; a photo added and deleted in Photos; how it feels.
+The user tried it with "Allow" and said it looks good. Still open, because the app's log shows neither happened: choosing "Don't Allow" in the real prompt, and a photo added or deleted in Photos while Safelight is open. "Limited" was only seen in a snapshot.
 
 Not there yet, shown dimmed: stars, flags, search, Edit, Presets, Export and the info panel's buttons. "Highest rated" joins the sort menu with ratings. The connect screens show plain tiles where the mockup has a stock photo.
 
@@ -105,6 +105,21 @@ Ratings, flags, favorites, Safelight albums, search, filters, empty states, and 
 - Ratings, flags, favorites and albums survive quitting and force-quitting.
 - Every filter, shortcut and empty state in the product spec works.
 - The Photos app shows no change at all after a full session.
+
+### Results, 29 December 2026
+
+Data is in `~/Library/Application Support/Safelight/Safelight.sqlite`, through Blood's own `bsqlite`. Each change is one transaction, on disk before the app goes on.
+
+- Force-quit test with stock photos: `kill -9` while running, then SQLite's integrity check passed and a relaunch showed every rating, flag and album.
+- One change takes about 15 ms to save. Changing every photo of a large library at once takes about 1.3 s, and the window waits for it.
+- With all names read and saved during the scroll benchmark, frames stayed at 8.4 ms typical with single ones up to 22 ms (first 30 s; the window was covered after that).
+- Favorites start from Photos and can be changed here; Photos never hears about it.
+- Search ignores case and accents. Until the names are read once, about a minute after the first launch, it finds only what has been read.
+- If the database can't be opened or written, a message says changes will be lost; the file is left alone.
+
+Needs a person: rate, flag and make albums on the real library, quit, reopen, and look in Photos to see that nothing changed there.
+
+Not in the spec, so not built: renaming or deleting a Safelight album. Double-click and the keys G, E, D, R, \\ and ⌘Z, ⌘C, ⌘V come with the screens they act on. "Edited" stays empty until milestone 5.
 
 ## 4. Image engine
 

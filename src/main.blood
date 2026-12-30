@@ -21,12 +21,163 @@ priv fn read_library(mut s: State) needs { Native } {
         let keys = Vec.filled<u32>(head.count.to_u64(), 0)
         let have = Native.album_keys(i, mut keys)
         keys.truncate(have)
-        albums.push(Album { id: head.id, title: text_of(title, head.title_len.to_u64()), keys })
+        let name = text_of(title, head.title_len.to_u64())
+        let folded = fold(name)
+        albums.push(Album { id: head.id, title: name, keys, fold: folded })
     }
     s.set_library(move assets, move albums)
 }
 
-priv fn carry_out(mut s: State) needs { Native } {
+priv fn fold(text: str) -> str needs { Native } {
+    let buf = Vec.filled<u8>(text.len() * 4 + 16, 0)
+    let n = Native.fold(std.bytes.of_str(text).view_of(), mut buf)
+    text_of(buf, n)
+}
+
+priv fn id_of(key: u32) -> str needs { Native } {
+    let buf = Vec.filled<u8>(256, 0)
+    let n = Native.id_of(key, mut buf)
+    text_of(buf, n)
+}
+
+priv fn learn_name(mut s: State, key: u32, name: str) needs { Native } {
+    let k = key.to_u64()
+    if k >= s.names.len() { return }  // not in the library any more
+    s.names[k] = fold(name)
+}
+
+/// Brings in what was saved about the photos now in the library.
+priv fn recall(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    let marks = Vec.filled<Mark>(s.at.len(), Mark {})
+    for m in st.marks()? {
+        let k = Native.key_of(std.bytes.of_str(m.photo).view_of()).to_u64()
+        if k != 0 && k < marks.len() { marks[k] = m.mark }
+    }
+    s.marks = move marks
+    let own: Vec<Album> = []
+    for a in st.albums()? {
+        let keys: Vec<u32> = []
+        for p in a.photos {
+            let k = Native.key_of(std.bytes.of_str(p).view_of())
+            if s.asset(k) is .Some(_) { keys.push(k) }
+        }
+        let folded = fold(a.title)
+        own.push(Album { id: a.id, title: a.title.clone(), keys, fold: folded })
+    }
+    s.own = move own
+    s.recount()
+    s.refresh()
+}
+
+/// Names read in earlier runs, so only new photos need theirs read.
+priv fn recall_names(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    for n in st.names()? {
+        let k = Native.key_of(std.bytes.of_str(n.photo).view_of())
+        if k == 0 { continue }
+        Native.name_put(k, std.bytes.of_str(n.name).view_of())
+        learn_name(mut s, k, n.name)
+    }
+}
+
+priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
+    s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
+    s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
+    let w = std.num.parse_u32(st.pref("window_w")?) ?? 1360
+    let h = std.num.parse_u32(st.pref("window_h")?) ?? 840
+    s.win = ui.Size { w: std.num.max(w.to_f32(), WINDOW_MIN_W), h: std.num.max(h.to_f32(), WINDOW_MIN_H) }
+}
+
+/// Writes one change. Anything that isn't a change does nothing.
+priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    match t {
+        .SaveMarks { keys } => {
+            let marks: Vec<SavedMark> = []
+            for k in keys { marks.push(SavedMark { photo: id_of(k), mark: s.mark(k) }) }
+            st.set_marks(marks)?
+        }
+        .SaveAlbum { id, title } => st.add_album(id, title)?
+        .SaveMembers { id, keys, inside } => {
+            let ids: Vec<str> = []
+            for k in keys { ids.push(id_of(k)) }
+            st.set_members(id, ids, inside)?
+        }
+        .SavePrefs => {
+            st.set_pref("thumb", "${s.target.to_u32()}")?
+            st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
+            st.set_pref("window_w", "${s.win.w.to_u32()}")?
+            st.set_pref("window_h", "${s.win.h.to_u32()}")?
+        }
+        _ => {}
+    }
+}
+
+/// Safelight's database. `store` is empty when it can't be used.
+priv struct Disk { path: str, store: Option<Store> = .None }
+
+priv const CANT_SAVE: str = "Safelight can’t save right now. Changes you make will be lost when you quit."
+
+priv fn Disk.open(mut d: Disk) -> bool needs { Native, std.sys.Fs } {
+    d.keep(.None)
+    let got: Option<Store> = try {
+        .Some(if d.path.is_empty() { Store.in_memory()? } else { Store.open(d.path)? })
+    } catch { e => { log("database: $e"); .None } }
+    d.keep(move got)
+    d.store is .Some(_)
+}
+
+priv fn Disk.close(move d: Disk) needs { std.sys.Fs } {
+    d.keep(.None)
+    let Disk { store, .. } = move d
+    match move store { .Some(st) => st.close(), .None => {} }
+}
+
+/// Puts the store back after `store.take()`.
+priv fn Disk.keep(mut d: Disk, move store: Option<Store>) needs { std.sys.Fs } {
+    if std.mem.replace(mut d.store, move store) is .Some(old) { old.close() }
+}
+
+/// Saves a change, reopening the file once if that fails, and says so when it can't.
+priv fn Disk.save(mut d: Disk, mut s: State, t: Todo) needs { Native, std.sys.Fs } {
+    for _try in 0u32..2u32 {
+        if d.store.take() is .Some(got) {
+            let st = got
+            let ok = try {
+                write(mut st, s, t)?
+                true
+            } catch { e => { log("database: $e"); false } }
+            d.keep(.Some(st))
+            if ok {
+                s.trouble = ""
+                return
+            }
+        }
+        let _ = d.open()
+    }
+    s.trouble = CANT_SAVE
+}
+
+/// The names Photos has given since last time, saved in batches so a quit loses little.
+priv fn take_names(mut s: State, mut d: Disk, all: bool, mut waiting: Vec<SavedName>) needs { Native, std.sys.Fs } {
+    let buf = Vec.filled<u8>(2048, 0)
+    let key: u32 = 0
+    let len: u64 = 0
+    while Native.name_next(mut key, mut buf, mut len) == 1 {
+        let name = text_of(buf, len)
+        learn_name(mut s, key, name)
+        waiting.push(SavedName { photo: id_of(key), name })
+    }
+    if waiting.is_empty() || (!all && waiting.len() < 500) { return }
+    // Losing these only means reading them again, so a failure isn't worth a message.
+    if d.store.take() is .Some(got) {
+        let st = got
+        try { st.add_names(waiting)? } catch { e => log("names: $e") }
+        d.keep(.Some(st))
+    }
+    waiting.clear()
+}
+
+priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
     let todo = std.mem.take(mut s.todo)
     for t in todo {
         match t {
@@ -34,30 +185,53 @@ priv fn carry_out(mut s: State) needs { Native } {
             .CheckAccess => s.set_access(Native.photos_status())
             .OpenSettings => Native.photos_open_settings()
             .OpenLibrary => Native.library_open()
-            .ReadLibrary => read_library(mut s)
+            .ReadLibrary => {
+                let first = !s.open
+                let start = std.perf.now_ns()
+                read_library(mut s)
+                if d.store.take() is .Some(got) {
+                    let st = got
+                    try {
+                        recall(mut s, mut st)?
+                        if first { recall_names(mut s, mut st)? }
+                    } catch { e => {
+                        log("database: $e")
+                        s.trouble = "Safelight couldn’t read your saved ratings and albums."
+                    } }
+                    d.keep(.Some(st))
+                }
+                log("library shown after ${(std.perf.now_ns() - start) / 1_000_000} ms, ${s.own.len()} albums of our own")
+                Native.names_load()
+            }
             .ReadInfo { key } => Native.info_request(key)
-            .ReadNames => Native.names_load()
             .SortNames => {
                 let order = Vec.filled<u32>(s.assets.len(), 0)
                 order.truncate(Native.names_order(mut order))
                 s.set_name_order(move order)
             }
+            .NameAlbum => {
+                let title = std.text.trim(s.album_name)
+                let folded = fold(title)
+                s.create_album(title, folded)
+            }
+            _ => d.save(mut s, t)
         }
     }
 }
 
-priv fn drain(mut s: State) -> bool needs { Native } {
+priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
     while Native.next_event(mut ev) == 1 {
         any = true
+        if ev.kind == EV_NAMES { take_names(mut s, mut d, ev.status == 1, mut waiting) }
         s.apply(ev)
         if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
             let n = Native.info_text(0, mut buf)
             s.info_name = text_of(buf, n)
-            let d = Native.info_text(1, mut buf)
-            s.info_date = text_of(buf, d)
+            let len = Native.info_text(1, mut buf)
+            s.info_date = text_of(buf, len)
         }
     }
     any
@@ -103,10 +277,36 @@ priv fn dev_text(which: u32) -> str needs { Native } {
     text_of(buf, n)
 }
 
-priv fn run() -> u8 needs { Native, ui.WindowHost } {
+priv fn log(line: str) needs { Native } { Native.log(std.bytes.of_str(line).view_of()) }
+
+/// Where the database is: Application Support, or what `-data` says in a developer run.
+priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
+    if Native.is_stock() == 1 { return dev_text(2) }
+    let home = std.sys.home_dir() ?? ""
+    if home.is_empty() { return "" }
+    let dir = "$home/Library/Application Support/Safelight"
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => log("folder: $e") }
+    "$dir/Safelight.sqlite"
+}
+
+priv fn run() -> u8 needs { Native, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let wake = Native.init()
     if wake < 0 { return 3 }
     let s = State {}
+    let d = Disk { path: data_path() }
+    defer d.close()
+    if d.open() {
+        if d.store.take() is .Some(got) {
+            let st = got
+            try { recall_prefs(mut s, mut st)? } catch { e => log("database: $e") }
+            d.keep(.Some(st))
+        }
+    } else {
+        s.trouble = CANT_SAVE
+    }
+    let opening = s.win
+    let waiting: Vec<SavedName> = []
+    let query = ""
     s.set_access(Native.photos_status())
     let shot = dev_text(0)
     let scene = dev_text(1)
@@ -122,7 +322,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost } {
         mut s,
         |_s, mut sh| {
             sh.window_with(ui.app.MAIN, "Safelight", ui.app.WindowSpec { kind: .Standard {
-                initial_size: ui.Size { w: WINDOW_W, h: WINDOW_H }
+                initial_size: opening
                 min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
             } })
             sh.fd(wake, .Wake)
@@ -130,9 +330,14 @@ priv fn run() -> u8 needs { Native, ui.WindowHost } {
         |_w, s, mut v| draw(s, mut v),
         |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
     ) {
-        if drain(mut s) { r.invalidate(ui.app.MAIN) }
+        if drain(mut s, mut d, mut waiting) { r.invalidate(ui.app.MAIN) }
         while !s.todo.is_empty() {
-            carry_out(mut s)
+            carry_out(mut s, mut d)
+            r.invalidate(ui.app.MAIN)
+        }
+        if s.query != query {
+            query = s.query.clone()
+            s.found(fold(std.text.trim(query)))
             r.invalidate(ui.app.MAIN)
         }
         let .Some(win) = r.window(ui.app.MAIN) else { continue }
@@ -166,13 +371,54 @@ priv fn run() -> u8 needs { Native, ui.WindowHost } {
             settled += 1
             r.invalidate(ui.app.MAIN)
             r.wake_now()
+            if settled == 5 { stage_later(mut s, scene) }
+            if settled == 30 { log("scene ready") }
             if settled == 90 {
                 let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(shot) }
                 return 0
             }
         }
     }
+    if s.open { d.save(mut s, .SavePrefs) }
     0
+}
+
+/// Scene steps that need the first ones carried out.
+priv fn stage_later(mut s: State, scene: str) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    if scene == "marks" || scene == "albums" || scene == "newalbum" {
+        for i in 0..s.shown.len() {
+            let key = s.shown[i]
+            on(mut s, .Star { key, n: (5 - i % 6).to_u8() }, mut cmds)
+            s.only(key)
+            if i % 4 == 1 { on(mut s, .SetFlag { flag: .Pick }, mut cmds) }
+            if i % 7 == 5 { on(mut s, .SetFlag { flag: .Reject }, mut cmds) }
+        }
+        s.create_album("Print these", "print these")
+        s.create_album("Übersicht", "ubersicht")
+        s.source = .All
+        s.refresh()
+        s.only(s.shown[1])
+        s.pick(s.shown[5], .Range)
+        on(mut s, .Ask { dialog: .Albums }, mut cmds)
+        on(mut s, .Check { ix: 1 }, mut cmds)
+        on(mut s, .AlbumsSave, mut cmds)
+        s.only(s.shown[1])
+    }
+    if scene == "albums" {
+        s.pick(s.shown[8], .Range)
+        on(mut s, .Ask { dialog: .Albums }, mut cmds)
+    } else if scene == "newalbum" {
+        on(mut s, .Ask { dialog: .NewAlbum }, mut cmds)
+        s.album_name = "print These"
+        s.todo.push(.NameAlbum)
+    } else if scene == "keys" {
+        on(mut s, .Ask { dialog: .Keys }, mut cmds)
+    } else if scene == "nomatch" {
+        s.query = "zzz"
+    } else if scene == "search" {
+        s.query = "BÝ"
+    }
 }
 
 /// Developer scenes for `-snapshot`, matching `docs/screens`.
@@ -184,7 +430,7 @@ priv fn stage_scene(mut s: State, scene: str) {
         s.pick(s.shown[row.end - 1], .Toggle)
         s.scroll_to(row.y - 4.0)
     } else if scene == "sort" {
-        s.sort_open = true
+        s.menu = .Sort
     } else if scene == "limited" {
         s.access = .Limited
         s.relayout()
@@ -197,4 +443,4 @@ priv fn stage_scene(mut s: State, scene: str) {
     }
 }
 
-pub fn main() -> u8 { provide { ui.WindowHost, Native } { run() } }
+pub fn main() -> u8 { provide { ui.WindowHost, Native, std.sys.SystemFs, std.sys.SystemEnv } { run() } }

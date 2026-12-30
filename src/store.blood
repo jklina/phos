@@ -1,0 +1,111 @@
+/// What Safelight remembers, in its own SQLite file. Photos are known here by their Photos
+/// `localIdentifier`. Every change is one transaction, on disk before the call returns.
+namespace safelight
+
+/// What the user said about one photo. `favorite` is 0 to follow Photos, 1 for yes, 2 for no.
+@derive(Copy, Eq, Show)
+pub struct Mark { pub rating: u8 = 0, pub flag: Flag = .None, pub favorite: u8 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum Flag { None, Pick, Reject }
+
+pub struct SavedMark { pub photo: str, pub mark: Mark }
+pub struct SavedAlbum { pub id: u32, pub title: str, pub photos: Vec<str> }
+pub struct SavedName { pub photo: str, pub name: str }
+
+priv const SCHEMA: str = "
+CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY NOT NULL, rating INTEGER NOT NULL, flag INTEGER NOT NULL, favorite INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS album(id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS album_photo(album INTEGER NOT NULL, photo TEXT NOT NULL, PRIMARY KEY(album, photo)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS name(photo TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
+"
+
+pub struct Store { priv db: bsqlite.Database }
+
+pub fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(SCHEMA)?
+    Store { db }
+}
+
+/// A store that forgets everything, for developer runs.
+pub fn Store.in_memory() -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_memory([], .Exclusive)?
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec(SCHEMA)?
+    Store { db }
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } { bsqlite.Database.close(move s.db) }
+
+priv fn text_at(r: bsqlite.OutRow, i: u64) -> str { r.vals[i].as_str() ?? "" }
+priv fn int_at(r: bsqlite.OutRow, i: u64) -> i64 { r.vals[i].as_i64() ?? 0 }
+
+pub fn Store.marks(mut s: Store) -> Vec<SavedMark> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT id, rating, flag, favorite FROM photo")?
+    let out: Vec<SavedMark> = []
+    for r in rows.rows {
+        let flag: Flag = match int_at(r, 2) { 1 => .Pick, 2 => .Reject, _ => .None }
+        let mark = Mark { rating: std.num.clamp(int_at(r, 1), 0, 5).to_u8(), flag, favorite: std.num.clamp(int_at(r, 3), 0, 2).to_u8() }
+        out.push(SavedMark { photo: text_at(r, 0), mark })
+    }
+    out
+}
+
+/// Saves all of `marks`, or none of them if it fails.
+pub fn Store.set_marks(mut s: Store, marks: [SavedMark]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        for m in marks {
+            let flag: i64 = match m.mark.flag { .None => 0, .Pick => 1, .Reject => 2 }
+            let _ = tx.exec_params("INSERT OR REPLACE INTO photo(id, rating, flag, favorite) VALUES(?, ?, ?, ?)",
+                [bsqlite.OwnedVal.text(m.photo), .Int(m.mark.rating.to_i64()), .Int(flag), .Int(m.mark.favorite.to_i64())])?
+        }
+    })?
+}
+
+pub fn Store.albums(mut s: Store) -> Vec<SavedAlbum> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<SavedAlbum> = []
+    let rows = s.db.query("SELECT id, title FROM album ORDER BY id")?
+    for r in rows.rows {
+        let id = int_at(r, 0)
+        let members = s.db.query_params("SELECT photo FROM album_photo WHERE album = ?", [.Int(id)])?
+        out.push(SavedAlbum { id: id.to_u32(), title: text_at(r, 1), photos: [text_at(m, 0) for m in members.rows] })
+    }
+    out
+}
+
+pub fn Store.add_album(mut s: Store, id: u32, title: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("INSERT INTO album(id, title) VALUES(?, ?)", [.Int(id.to_i64()), bsqlite.OwnedVal.text(title)])?
+}
+
+/// Puts `photos` in the album, or takes them out when `inside` is false.
+pub fn Store.set_members(mut s: Store, album: u32, photos: [str], inside: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sql = if inside { "INSERT OR IGNORE INTO album_photo(album, photo) VALUES(?, ?)" } else { "DELETE FROM album_photo WHERE album = ? AND photo = ?" }
+    s.db.transaction(|mut tx| {
+        for p in photos { let _ = tx.exec_params(sql, [.Int(album.to_i64()), bsqlite.OwnedVal.text(p)])? }
+    })?
+}
+
+pub fn Store.names(mut s: Store) -> Vec<SavedName> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT photo, name FROM name")?
+    [SavedName { photo: text_at(r, 0), name: text_at(r, 1) } for r in rows.rows]
+}
+
+pub fn Store.add_names(mut s: Store, names: [SavedName]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        for n in names {
+            let _ = tx.exec_params("INSERT OR REPLACE INTO name(photo, name) VALUES(?, ?)", [bsqlite.OwnedVal.text(n.photo), bsqlite.OwnedVal.text(n.name)])?
+        }
+    })?
+}
+
+pub fn Store.pref(mut s: Store, key: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params("SELECT value FROM pref WHERE key = ?", [bsqlite.OwnedVal.text(key)])?
+    if rows.is_empty() { "" } else { text_at(rows.rows[0], 0) }
+}
+
+pub fn Store.set_pref(mut s: Store, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("INSERT OR REPLACE INTO pref(key, value) VALUES(?, ?)", [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)])?
+}

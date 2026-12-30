@@ -12,7 +12,8 @@
 @public
     uint32_t key;
     PHAsset *asset;
-    NSString *path, *name;  // path: only for the developer stock library
+    NSString *lid;          // localIdentifier
+    NSString *path, *name;  // only for the developer stock library
     NSDate *date;
     uint32_t w, h;
     BOOL favorite;
@@ -50,6 +51,7 @@ static NSMutableDictionary<NSNumber *, NSString *> *g_names;
 static NSMutableDictionary<NSNumber *, NSNumber *> *g_requests;
 static NSMutableArray<SLThumb *> *g_thumbs;
 static NSString *g_info[2];
+static NSMutableArray<NSNumber *> *g_fresh;  // keys whose names were read this run
 static dispatch_queue_t g_lib_q, g_pix_q;
 
 #define LOCKED(...) do { os_unfair_lock_lock(&g_mu); __VA_ARGS__; os_unfair_lock_unlock(&g_mu); } while (0)
@@ -61,6 +63,7 @@ static void setup(void) {
         g_key_of = [NSMutableDictionary new];
         g_album_id = [NSMutableDictionary new];
         g_names = [NSMutableDictionary new];
+        g_fresh = [NSMutableArray new];
         g_requests = [NSMutableDictionary new];
         g_thumbs = [NSMutableArray new];
         g_lib_q = dispatch_queue_create("safelight.library", dispatch_queue_attr_make_with_qos_class(
@@ -77,8 +80,8 @@ static PHFetchResult<PHAssetCollection *> *g_colls;
 static NSArray<PHFetchResult<PHAsset *> *> *g_members;
 
 static uint32_t id_for(NSMutableDictionary<NSString *, NSNumber *> *d, NSString *lid) {
-    NSNumber *n = d[lid];
-    if (!n) { n = @(d.count + 1); d[lid] = n; }
+    NSNumber *n;
+    LOCKED(n = d[lid]; if (!n) { n = @(d.count + 1); d[lid] = n; });
     return n.unsignedIntValue;
 }
 
@@ -100,7 +103,8 @@ static void read_library(void) {
     NSMutableDictionary<NSNumber *, SLItem *> *by = [NSMutableDictionary dictionaryWithCapacity:g_all.count];
     [g_all enumerateObjectsUsingBlock:^(PHAsset *a, NSUInteger i, BOOL *stop) {
         SLItem *it = [SLItem new];
-        it->key = id_for(g_key_of, a.localIdentifier);
+        it->lid = a.localIdentifier;
+        it->key = id_for(g_key_of, it->lid);
         it->asset = a;
         it->date = a.creationDate;
         it->w = (uint32_t)a.pixelWidth;
@@ -124,7 +128,8 @@ static void read_library(void) {
         [members addObject:in];
         NSMutableData *keys = [NSMutableData dataWithCapacity:in.count * 4];
         for (PHAsset *a in in) {
-            NSNumber *k = g_key_of[a.localIdentifier];
+            NSNumber *k;
+            LOCKED(k = g_key_of[a.localIdentifier]);
             if (k) { uint32_t v = k.unsignedIntValue; [keys appendBytes:&v length:4]; }
         }
         SLAlbum *al = [SLAlbum new];
@@ -194,7 +199,9 @@ static BOOL read_stock(void) {
     for (NSUInteger i = 0; i < n; i++) {
         SLItem *b = base[i % base.count], *it = [SLItem new];
         it->path = b->path; it->date = b->date; it->favorite = b->favorite; it->name = b->name;
-        it->w = b->w; it->h = b->h; it->key = (uint32_t)i + 1;
+        it->w = b->w; it->h = b->h;
+        it->lid = [NSString stringWithFormat:@"stock/%lu", i];
+        it->key = id_for(g_key_of, it->lid);
         [items addObject:it];
         by[@(it->key)] = it;
     }
@@ -281,11 +288,11 @@ static SLItem *item_for(uint32_t key) {
 }
 
 static NSString *name_of(SLItem *it) {
-    if (it->name) return it->name;
     NSString *n;
     LOCKED(n = g_names[@(it->key)]);
     if (n) return n;
-    for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:it->asset]) {
+    if (it->name) n = it->name;
+    else for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:it->asset]) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"  // its replacement needs macOS 27
         if (!n || r.type == PHAssetResourceTypePhoto) n = r.originalFilename;
@@ -293,14 +300,20 @@ static NSString *name_of(SLItem *it) {
         if (r.type == PHAssetResourceTypePhoto) break;
     }
     n = n ?: @"Untitled";
-    LOCKED(g_names[@(it->key)] = n);
+    LOCKED(if (!g_names[@(it->key)]) { g_names[@(it->key)] = n; [g_fresh addObject:@(it->key)]; });
     return n;
 }
 
 void sl_info_request(uint32_t key) {
     setup();
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        SLItem *it = item_for(key);
+    // One at a time, skipping all but the newest, so quick selection changes end on the right photo.
+    static dispatch_once_t once;
+    static dispatch_queue_t q;
+    static _Atomic uint32_t newest;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.info", DISPATCH_QUEUE_SERIAL); });
+    atomic_store(&newest, key);
+    dispatch_async(q, ^{
+        SLItem *it = atomic_load(&newest) == key ? item_for(key) : nil;
         if (!it) return;
         NSString *n = name_of(it);
         NSString *d = it->date ? [NSDateFormatter localizedStringFromDate:it->date dateStyle:NSDateFormatterLongStyle
@@ -314,6 +327,48 @@ uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap) {
     NSString *s;
     LOCKED(s = which < 2 ? g_info[which] : nil);
     return copy_text(s, out, cap);
+}
+
+static NSString *string_of(const uint8_t *s, uint64_t len) {
+    return [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
+}
+
+uint32_t sl_key_of(const uint8_t *id, uint64_t len) {
+    @autoreleasepool {
+        NSString *s = string_of(id, len);
+        NSNumber *k;
+        LOCKED(k = s ? g_key_of[s] : nil);
+        return k.unsignedIntValue;
+    }
+}
+
+uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap) {
+    SLItem *it = item_for(key);
+    return it ? copy_text(it->lid, out, cap) : 0;
+}
+
+uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        NSString *s = [string_of(text, len) stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
+                                                                locale:NSLocale.currentLocale];
+        return copy_text(s, out, cap);
+    }
+}
+
+void sl_name_put(uint32_t key, const uint8_t *name, uint64_t len) {
+    setup();
+    NSString *s = string_of(name, len);
+    if (s) LOCKED(g_names[@(key)] = s);
+}
+
+uint32_t sl_name_next(uint32_t *key, uint8_t *out, uint64_t cap, uint64_t *len) {
+    NSNumber *k;
+    NSString *s;
+    LOCKED(k = g_fresh.lastObject; if (k) { [g_fresh removeLastObject]; s = g_names[k]; });
+    if (!k) return 0;
+    *key = k.unsignedIntValue;
+    *len = copy_text(s, out, cap);
+    return 1;
 }
 
 void sl_names_load(void) {

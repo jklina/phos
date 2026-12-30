@@ -5,7 +5,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let _ = v.width()  // rebuild when the window changes size
     let root = v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(TEXT)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.col("root", ui.Box { style: root, ..ui.Box.fill() }) { mut v =>
-        if s.open { library(s, mut v) } else { connect(s, mut v) }
+        v.stack("all", ui.Box.fill()) { mut v =>
+            v.col("page", ui.Box.fill()) { mut v => if s.open { library(s, mut v) } else { connect(s, mut v) } }
+            if !s.toast.is_empty() || !s.trouble.is_empty() { toast(s, mut v) }
+            if !(s.dialog is .None) { dialog(s, mut v) }
+        }
     }
     v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
 }
@@ -110,7 +114,7 @@ priv fn mosaic(mut v: ui.View<Msg>, w: f32, h: f32) {
 // ---- library ----
 
 priv fn library(s: State, mut v: ui.View<Msg>) {
-    top_bar(mut v)
+    top_bar(s, mut v)
     v.stack("body", ui.Box.fill()) { mut v =>
         v.row("panes", ui.Box.fill()) { mut v =>
             if s.side_shown() && !s.narrow() { sidebar(s, mut v) }
@@ -130,9 +134,13 @@ priv fn library(s: State, mut v: ui.View<Msg>) {
     v.key(.End, ui.Mods {}, .ScrollTo { y: s.grid.height })
     v.key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .All)
     v.key(.Escape, ui.Mods {}, .Escape)
+    for n in 0u8..6u8 { v.key(.Char { ch: 48 + n.to_u32() }, ui.Mods {}, .Rate { n }) }
+    v.key(.Char { ch: 'p' }, ui.Mods {}, .SetFlag { flag: .Pick })
+    v.key(.Char { ch: 'x' }, ui.Mods {}, .SetFlag { flag: .Reject })
+    v.key(.Char { ch: 'u' }, ui.Mods {}, .SetFlag { flag: .None })
 }
 
-priv fn top_bar(mut v: ui.View<Msg>) {
+priv fn top_bar(s: State, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.stack("top", ui.Box { h: pt(TOP_H), style: bar }) { mut v =>
         // 78 clears the window's close, minimize and zoom buttons.
@@ -140,9 +148,9 @@ priv fn top_bar(mut v: ui.View<Msg>) {
             icon_button(mut v, "side", "sidebar.left", "Show or hide the sidebar", false, .Side)
             words(mut v, "Safelight", 15.0, ui.FACE_BOLD, TEXT)
             v.space()
-            search_box(mut v)
-            icon_button(mut v, "keys", "keyboard", "Keyboard shortcuts", true, .Wake)
-            button(mut v, "export", "Export", ButtonLook { off: true, symbol: "square.and.arrow.up" }, .Wake)
+            search_box(s, mut v)
+            icon_button(mut v, "keys", "keyboard", "Keyboard shortcuts", false, .Ask { dialog: .Keys })
+            button(mut v, "export", "Export", ButtonLook { off: true, symbol: "square.and.arrow.up" }, .Noop)
         }
         v.row("mid", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => tabs(mut v) }
         v.col("edge", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v => rule(mut v) }
@@ -155,11 +163,19 @@ priv fn rule(mut v: ui.View<Msg>) {
     v.decorative()
 }
 
-priv fn search_box(mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, opacity: OFF, pad: ui.Insets.xy(9.0, 0.0) })
-    v.row("search", ui.Box { align: .Center, style: st, ..fixed(183.0, 32.0) }) { mut v =>
-        v.describe(ui.DISABLED, "")
-        words(mut v, "Name or album", 13.0, ui.FACE_REGULAR, MUTED)
+priv fn search_box(s: State, mut v: ui.View<Msg>) {
+    v.stack("search", fixed(183.0, 32.0)) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(if s.query.is_empty() { MUTED } else { TEXT })), pad: ui.Insets { left: 9.0, right: 28.0, top: 7.0, bottom: 7.0, specified: true }, font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        v.field("field", "Name or album", s.query, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.Search { text } }
+        if !s.query.is_empty() {
+            v.row("end", ui.Box { align: .Center, justify: .End, pad: ui.Insets.xy(7.0, 0.0), ..ui.Box.fill() }) { mut v =>
+                v.col("clear", fixed(18.0, 18.0)) { mut v =>
+                    v.on_click(.Search { text: "" })
+                    glyph(mut v, "x", "xmark.circle.fill", 18.0, 13.0, MUTED)
+                }
+                v.describe_label("Clear search")
+            }
+        }
     }
 }
 
@@ -187,12 +203,21 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         source(s, mut v, "all", .All, "photo", "All photos", s.assets.len())
         source(s, mut v, "fav", .Favorites, "heart", "Favorites", s.favorites)
         source(s, mut v, "edited", .Edited, "slider.horizontal.3", "Edited", 0)
-        source(s, mut v, "picks", .Picks, "flag", "Picks", 0)
-        source(s, mut v, "rejected", .Rejected, "xmark", "Rejected", 0)
+        source(s, mut v, "picks", .Picks, "flag", "Picks", s.picks)
+        source(s, mut v, "rejected", .Rejected, "xmark", "Rejected", s.rejected)
         if !s.albums.is_empty() {
             v.spacer("gap", .Fill, pt(12.0))
             heading(mut v, "Albums in Photos")
             for a in s.albums { source(s, mut v, "album${a.id}", .Album { id: a.id }, "rectangle.stack", a.title, a.keys.len()) }
+        }
+        v.spacer("gap2", .Fill, pt(12.0))
+        heading(mut v, "Albums")
+        for a in s.own { source(s, mut v, "own${a.id}", .Own { id: a.id }, "rectangle.stack", a.title, a.keys.len()) }
+        let st = v.style(ui.Style { hover_bg: .Some(rgb(RAISE)), bg: .Some(ui.Color.clear()), radius: 6.0 })
+        v.row("new", ui.Box { h: pt(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+            v.on_click(.Ask { dialog: .NewAlbum })
+            glyph(mut v, "icon", "plus", 16.0, 12.5, MUTED)
+            words(mut v, "New album", 13.0, ui.FACE_REGULAR, MUTED)
         }
     }
 }
@@ -230,15 +255,17 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
             words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
         }
         if s.main_w() > 700.0 {
-            v.row("stars", ui.Box { w: .Hug, h: pt(24.0), align: .Center, style: v.style(ui.Style { opacity: OFF }) }) { mut v =>
-                v.describe(ui.DISABLED, "")
-                for i in 0u64..5u64 { glyph(mut v, "s$i", "star", 18.0, 11.0, MUTED) }
+            v.row("stars", ui.Box { w: .Hug, h: pt(24.0), align: .Center }) { mut v =>
+                for n in 1u8..6u8 { star(mut v, n, n <= s.min_stars, 18.0, 11.0, if n == 1 { "At least 1 star" } else { "At least $n stars" }, .MinStars { n }) }
             }
-            choice(mut v, "flag", "Flag", 95.0, ["Any flag"], 0, .Off, .Wake) { _i => Msg.Wake }
+            let flag: u64 = match s.flag_by { .Any => 0, .Picks => 1, .Unflagged => 2, .Rejected => 3 }
+            choice(mut v, "flag", "Flag", 95.0, ["Any flag", "Picks", "Unflagged", "Rejected"], flag, menu_state(s, .Flag), .Open { menu: .Flag }) { i =>
+                Msg.FlagBy { flag: if i == 0 { .Any } else if i == 1 { .Picks } else if i == 2 { .Unflagged } else { .Rejected } }
+            }
         }
-        let ix: u64 = match s.sort { .Newest => 0, .Oldest => 1, .Name => 2 }
-        choice(mut v, "sort", "Sort", 116.0, ["Newest first", "Oldest first", "Name"], ix, if s.sort_open { .Open } else { .Closed }, .SortMenu) { i =>
-            Msg.SortBy { sort: if i == 0 { .Newest } else if i == 1 { .Oldest } else { .Name } }
+        let ix: u64 = match s.sort { .Newest => 0, .Oldest => 1, .Rating => 2, .Name => 3 }
+        choice(mut v, "sort", "Sort", 116.0, ["Newest first", "Oldest first", "Highest rated", "Name"], ix, menu_state(s, .Sort), .Open { menu: .Sort }) { i =>
+            Msg.SortBy { sort: if i == 0 { .Newest } else if i == 1 { .Oldest } else if i == 2 { .Rating } else { .Name } }
         }
         slider(mut v, "size", "Thumbnail size", s.target, ui.kit.SliderSpec { min: THUMB_MIN, max: THUMB_TOP, step: 5.0, width: 130.0 }) { x => Msg.Size { pt: x } }
     }
@@ -251,15 +278,36 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
     if s.shown.is_empty() { nothing(s, mut v) } else { photos(s, mut v) }
 }
 
+priv fn menu_state(s: State, menu: Menu) -> MenuState { if s.menu == menu { .Open } else { .Closed } }
+
+/// One clickable star.
+priv fn star(mut v: ui.View<Msg>, n: u8, on: bool, w: f32, size: f32, label: str, msg: Msg) {
+    v.col("s$n", ui.Box { align: .Center, justify: .Center, ..fixed(w, 18.0) }) { mut v =>
+        v.on_click(msg.clone())
+        glyph(mut v, "i", if on { "star.fill" } else { "star" }, w, size, if on { TEXT } else { 0x808080 })
+    }
+    v.describe_label(label)
+    if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+}
+
 priv fn nothing(s: State, mut v: ui.View<Msg>) {
-    v.col("empty", ui.Box { align: .Center, justify: .Center, gap: 8.0, ..ui.Box.fill() }) { mut v =>
-        words(mut v, "Nothing here yet", 15.0, ui.FACE_SEMIBOLD, TEXT)
-        if s.source is .All {
-            words(mut v, "Photos you add to Apple Photos show up here.", 13.0, ui.FACE_REGULAR, MUTED)
-        } else {
-            let why = if s.source is .Album { .. } { "This album has no photos in it." } else { "Photos show up here as you flag, favorite or edit them." }
+    v.col("empty", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { top: 120.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+        if s.filtered() {
+            words(mut v, "No photos match", 15.0, ui.FACE_SEMIBOLD, TEXT)
+            let busy = s.names_busy && !s.query.is_empty()
+            let why = if busy { "Still reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}." } else { "Try a lower rating, a different flag or another search." }
             words(mut v, why, 13.0, ui.FACE_REGULAR, MUTED)
-            button(mut v, "all", "Show all photos", ButtonLook {}, .Show { source: .All })
+            button(mut v, "clear", "Clear filters", ButtonLook {}, .ClearFilters)
+        } else {
+            words(mut v, "Nothing here yet", 15.0, ui.FACE_SEMIBOLD, TEXT)
+            let why = match s.source {
+                .All => "Photos you add to Apple Photos show up here."
+                .Own { .. } => "Select photos in your library, then choose Add to album."
+                .Album { .. } => "This album has no photos in it."
+                _ => "Photos show up here as you flag, favorite or edit them."
+            }
+            words(mut v, why, 13.0, ui.FACE_REGULAR, MUTED)
+            if !(s.source is .All) { button(mut v, "all", "Show all photos", ButtonLook {}, .Show { source: .All }) }
         }
     }
 }
@@ -313,7 +361,13 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
                     v.col("ring2", ui.Box { pad: ui.Insets.all(1.5), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: mid, ..ui.Box.fill() }) }
                 }
             }
-            v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v => picture(s, mut v, key, w, h) }
+            v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
+                let under = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 })
+                let dim = v.style(ui.Style { opacity: if s.mark(key).flag is .Reject { 0.4 } else { 1.0 } })
+                v.col("under", ui.Box { style: under, ..fixed(w, h) }) { mut v =>
+                    v.col("dim", ui.Box { style: dim, ..fixed(w, h) }) { mut v => picture(s, mut v, key, w, h) }
+                }
+            }
             if (over || many) && (over || on) {
                 v.col("check", ui.Box { pad: ui.Insets.all(EDGE + 6.0), ..ui.Box.fill() }) { mut v =>
                     let st = v.style(ui.Style { bg: .Some(if on { rgb(ACCENT) } else { ui.Color.from_rgb(BG, 0.8) }), border_w: 1.5, border: .Some(rgb(0xffffff)), corners: .Circle })
@@ -333,7 +387,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
                 _ => .Pass
             }
         }
-        v.describe_image("Photo ${i + 1} of ${s.shown.len()}")
+        v.describe_image(spoken(s, key, i))
         v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         under(s, mut v, key, w)
     }
@@ -350,13 +404,31 @@ priv fn picture(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
     v.decorative()
 }
 
-/// Stars and marks. Only the heart means anything until milestone 3.
+/// "Photo 3 of 40, 4 stars, pick, favorite".
+fn spoken(s: State, key: u32, i: u64) -> str {
+    let m = s.mark(key)
+    let out = "Photo ${i + 1} of ${s.shown.len()}"
+    if key == s.info_key { out = s.info_name.clone() }
+    out.push(if m.rating == 0 { ", no rating" } else if m.rating == 1 { ", 1 star" } else { ", ${m.rating} stars" })
+    match m.flag { .Pick => out.push(", pick"), .Reject => out.push(", rejected"), .None => {} }
+    if s.favorite(key) { out.push(", favorite") }
+    out
+}
+
+/// Clickable stars, then marks for favorite and flag.
 priv fn under(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
+    let m = s.mark(key)
     v.row("under", ui.Box { w: pt(w + 2.0 * EDGE), h: pt(UNDER_H - 2.0 * EDGE), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        v.decorative()
-        if w > 76.0 { for i in 0u64..5u64 { glyph(mut v, "s$i", "star", 14.0, 10.0, 0x808080) } }
+        if w > 76.0 {
+            for n in 1u8..6u8 { star(mut v, n, n <= m.rating, 14.0, 10.0, if n == 1 { "Rate 1 star" } else { "Rate $n stars" }, .Star { key, n }) }
+        }
         v.space()
-        if s.asset(key) is .Some(a) && a.favorite == 1 { glyph(mut v, "fav", "heart.fill", 16.0, 11.5, MUTED) }
+        if s.favorite(key) { glyph(mut v, "fav", "heart.fill", 18.0, 11.5, MUTED) }
+        match m.flag {
+            .Pick => glyph(mut v, "flag", "flag.fill", 18.0, 11.0, MUTED)
+            .Reject => glyph(mut v, "flag", "xmark", 18.0, 11.0, MUTED)
+            .None => {}
+        }
     }
 }
 
@@ -416,10 +488,12 @@ priv fn facts(s: State, mut v: ui.View<Msg>, a: Asset, room: f32) {
     fact(mut v, "Taken", if ready { s.info_date } else { " " })
     fact(mut v, "Size", "${a.w} × ${a.h}")
     let in: str = ""
-    for al in s.albums {
-        if al.keys.contains(a.key) {
-            if !in.is_empty() { in.push(", ") }
-            in.push(al.title)
+    for list in [s.albums.view_of(), s.own.view_of()] {
+        for al in list {
+            if al.keys.contains(a.key) {
+                if !in.is_empty() { in.push(", ") }
+                in.push(al.title)
+            }
         }
     }
     fact(mut v, "Albums", if in.is_empty() { "None" } else { in })
@@ -434,26 +508,19 @@ priv fn fact(mut v: ui.View<Msg>, name: str, value: str) {
     }
 }
 
-/// What can be done with the selection. All of it arrives with milestones 3 to 6.
+/// What can be done with the selection. Editing, presets and copying arrive with milestones 5 and 6.
 priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
-    let off = ButtonLook { off: true, fill: true }
     v.row("flags", ui.Box { gap: 8.0 }) { mut v =>
-        button(mut v, "a", "Pick", ButtonLook { symbol: "flag", off: true, fill: true }, .Wake)
-        button(mut v, "b", "Reject", ButtonLook { symbol: "xmark", off: true, fill: true }, .Wake)
+        button(mut v, "a", "Pick", ButtonLook { symbol: "flag", fill: true, lit: s.all_flagged(.Pick) }, .FlipFlag { flag: .Pick })
+        button(mut v, "b", "Reject", ButtonLook { symbol: "xmark", fill: true, lit: s.all_flagged(.Reject) }, .FlipFlag { flag: .Reject })
     }
     v.spacer("gap3", .Fill, pt(0.0))
-    button(mut v, "edit", if one { "Edit photo" } else { "Edit first photo" }, ButtonLook { primary: true, off: true, fill: true }, .Wake)
-    button(mut v, "preset", "Apply a preset", off, .Wake)
-    button(mut v, "album", "Add to album", off, .Wake)
-    let all = true
-    for key in s.picked.items_view() { if s.asset(key) is .Some(a) && a.favorite == 0 { all = false } }
-    button(mut v, "fav", if all { "Remove from favorites" } else { "Add to favorites" }, off, .Wake)
-    pair(mut v, "copy", "Copy edits", "Paste edits")
-}
-
-priv fn pair(mut v: ui.View<Msg>, key: str, a: str, b: str) {
-    v.row(key, ui.Box { gap: 8.0 }) { mut v =>
-        button(mut v, "a", a, ButtonLook { off: true, fill: true }, .Wake)
-        button(mut v, "b", b, ButtonLook { off: true, fill: true }, .Wake)
+    button(mut v, "edit", if one { "Edit photo" } else { "Edit first photo" }, ButtonLook { primary: true, off: true, fill: true }, .Noop)
+    button(mut v, "preset", "Apply a preset", ButtonLook { off: true, fill: true }, .Noop)
+    button(mut v, "album", "Add to album", ButtonLook { fill: true }, .Ask { dialog: .Albums })
+    button(mut v, "fav", if s.all_favorite() { "Remove from favorites" } else { "Add to favorites" }, ButtonLook { fill: true }, .FlipFavorite)
+    v.row("copy", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "a", "Copy edits", ButtonLook { off: true, fill: true }, .Noop)
+        button(mut v, "b", "Paste edits", ButtonLook { off: true, fill: true }, .Noop)
     }
 }
