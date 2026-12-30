@@ -221,3 +221,19 @@ test "the prompt that connects an AI app has settings that can be read, whatever
     assert std.json.encode(v) == "{\"mcpServers\":{\"safelight\":{\"command\":\"/My \\\"Apps\\\"/Safelight.app/Contents/MacOS/safelight-mcp\",\"args\":[]}}}"
     assert !std.text.contains(text, "Claude")
 }
+
+test "a pet confirmed in many photos that differ still gets clear matches" {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..60], [])
+    // Five looks of one cat with little in common, 12 photos each.
+    for k in 1u32..61 {
+        let d = animals_found([1], k.to_u64())
+        d[10 + 20 + (k % 5).to_u64()] = 255
+        d[10 + 1] = 190
+        let _ = s.pets.finds.learn(k, d)
+    }
+    s.count_pets()
+    let id = name_all(mut s, [k for k in 1u32..41], "miso")
+    tell_pets(mut s, .PetAuto)
+    assert s.pets.added_to(id) == 20
+}

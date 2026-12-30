@@ -22,9 +22,12 @@ priv const GUESSES_MOST: u64 = 40
 
 /// When an animal is added without asking: how alike it has to be, and by how much more than to any other named
 /// pet. `TOO_ALIKE` is how alike two pets may be before nothing is added to either. Each is for cats, then dogs.
+/// With more examples one is likelier to be alike by chance, so from `MANY` on it takes `CLEAR_MORE` on top.
 /// Tried like above, with 5 to 16 photos named, or 8 for dogs, 40 strangers, and the most alike of the other
-/// animals as the second pet: at least 99% of what is added is right. See docs/notes.md.
+/// animals as the second pet, and on a real library: at least 99% of what is added is right. See docs/notes.md.
 priv const CLEAR: [f32; 2] = [0.52, 0.45]
+priv const CLEAR_MORE: f32 = 0.03
+priv const MANY: u64 = 10
 priv const CLEAR_GAP: f32 = 0.1
 priv const TOO_ALIKE: [f32; 2] = [0.35, 0.25]
 /// Confirmed animals needed before any is added.
@@ -105,8 +108,8 @@ priv fn Pets.fit(p: Pets, face: u64, yes: [u64], no: [u64]) -> f32 {
     if n == 0 { 0.0 } else { sum / n.to_f32() }
 }
 
-/// How well an animal fits all of `yes`. With more examples it gets likelier that one is alike by chance, so
-/// they are taken in groups of 5 to 9.
+/// How well an animal fits all of `yes`, taken in groups of 5 to 9, so that the number doesn't grow with how many
+/// there are. For comparing pets: a pet looks different from photo to photo, so one animal rarely fits all.
 priv fn Pets.fit_all(p: Pets, face: u64, yes: [u64]) -> f32 {
     let groups = std.num.max(yes.len() / ENOUGH, 1)
     let sum: f32 = 0.0
@@ -128,14 +131,14 @@ priv fn Pets.clear(p: Pets, face: u64, yes: Vec<Vec<u64>>) -> Option<(u64, f32)>
     let at: u64 = 0
     for i in 0..p.list.len() {
         if yes[i].is_empty() || p.finds.faces[yes[i][0]].good != f.good || p.nos.contains((face, p.list[i].id)) { continue }
-        let fit = p.fit_all(face, yes[i])
+        let fit = p.fit(face, yes[i], [])
         if fit > best {
             next = best
             best = fit
             at = i
         } else if fit > next { next = fit }
     }
-    if best < CLEAR[f.good.to_u64()] || best - next < CLEAR_GAP { return .None }
+    if best < CLEAR[f.good.to_u64()] + (if yes[at].len() >= MANY { CLEAR_MORE } else { 0.0 }) || best - next < CLEAR_GAP { return .None }
     let x = p.list[at]
     if !x.adds() || p.is_in(x.id, f.photo) { return .None }
     let no: Vec<u64> = [n for (n, id) in p.nos.items_view() if id == x.id]
@@ -429,7 +432,7 @@ fn State.pet_note(s: State, id: u32) -> str {
     let .Some(i) = s.pets.pet(id) else { return "" }
     let x = s.pets.list[i]
     if x.like != 0 && x.told >= ENOUGH { "Looks much like ${s.pets.name(x.like)}, so none are added for you." }
-        else if x.adds() { "Clear matches are added for you." }
+        else if x.adds() { if x.added == 0 { "No clear matches yet. New ones are added for you." } else { "Clear matches are added for you." } }
         else if x.told >= ENOUGH { "Safelight can add clear matches now." }
         else if s.pets.guesses.is_empty() { "No other photos look like this pet." }
         else { "Confirm ${ENOUGH - x.told} more to have clear matches added." }
