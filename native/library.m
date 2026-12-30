@@ -2,9 +2,7 @@
 // sl_delete_photos, which macOS asks the user about every time.
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
-#import <Metal/Metal.h>
 #import <Photos/Photos.h>
-#include <mach/mach.h>
 #include <os/lock.h>
 #include <stdatomic.h>
 #include "safelight.h"
@@ -191,7 +189,7 @@ static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
 @end
 
 // Developer library: a file with "path <tab> yyyy-mm-dd <tab> favorite 0/1 <tab> name" lines (and <tab> 1 for a screenshot), repeated
-// up to -stock-count photos. It never touches Photos.
+// up to -stock-count photos. Paths start from the file's own folder. It never touches Photos.
 static BOOL read_stock(void) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     NSString *list = [ud stringForKey:@"stock"];
@@ -204,12 +202,13 @@ static BOOL read_stock(void) {
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         NSArray<NSString *> *f = [line componentsSeparatedByString:@"\t"];
         if (f.count < 4) continue;
-        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:f[0]], NULL);
+        NSString *path = f[0].absolutePath ? f[0] : [list.stringByDeletingLastPathComponent stringByAppendingPathComponent:f[0]];
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
         if (!src) continue;
         NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
         CFRelease(src);
         SLItem *it = [SLItem new];
-        it->path = f[0];
+        it->path = path;
         it->date = [df dateFromString:f[1]];
         it->favorite = f[2].boolValue;
         it->name = f[3];
@@ -472,10 +471,6 @@ uint64_t sl_names_order(uint32_t *out, uint64_t cap) {
 
 // ---- thumbnails ----
 
-static _Atomic uint32_t g_done, g_cancelled;
-// For --bench-scroll: no picture, wrong shape, smaller than asked, fell back to a smaller size.
-static _Atomic uint32_t g_empty, g_bent, g_small, g_smaller;
-
 // One request for a thumbnail. A photo may be asked for again, larger, before the first one is done; only
 // the latest, the one in g_requests, still counts.
 @interface SLAsk : NSObject { @public uint32_t key; PHImageRequestID rid; } @end
@@ -510,7 +505,6 @@ static void deliver(SLAsk *ask, CGImageRef img, size_t maxw, size_t maxh, BOOL r
         first = g_thumbs.count == 0;
         if (live) [g_thumbs addObject:t];
         if (live && !rough) [g_requests removeObjectForKey:@(key)]);
-    if (live && !rough) atomic_fetch_add(&g_done, 1);
     if (live && first) sl_push_event((sl_event){.kind = SL_EV_THUMBS});
 }
 
@@ -530,14 +524,7 @@ static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int small
         if (img) {
             dispatch_async(g_pix_q, ^{
                 CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
-                if (!cg) return;
-                if (!rough) {
-                    double cw = CGImageGetWidth(cg), ch = CGImageGetHeight(cg);
-                    if (fabs(cw / ch * it->h / it->w - 1) > 0.05) atomic_fetch_add(&g_bent, 1);
-                    double full = MIN(1, MIN((double)w / it->w, (double)h / it->h));
-                    if (cw < it->w * full * 0.7) atomic_fetch_add(&g_small, 1);
-                }
-                deliver(ask, cg, w, h, rough);
+                if (cg) deliver(ask, cg, w, h, rough);
             });
             return;
         }
@@ -549,7 +536,6 @@ static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int small
         double edge = MAX(it->w, it->h) * MIN((double)w / it->w, (double)h / it->h);
         for (int k = smaller; k < 2; k++) {
             if (edge <= kSmaller[k]) continue;
-            atomic_fetch_add(&g_smaller, 1);
             double f = kSmaller[k] / MAX(it->w, it->h);
             dispatch_async(dispatch_get_main_queue(), ^{
                 BOOL wanted;
@@ -558,7 +544,6 @@ static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int small
             });
             return;
         }
-        atomic_fetch_add(&g_empty, 1);
     }];
     LOCKED(ask->rid = rid);
 }
@@ -598,7 +583,6 @@ static void cancel(uint32_t key) {
         [g_requests removeObjectForKey:@(key)];
         for (NSUInteger i = g_thumbs.count; i-- > 0;) if (g_thumbs[i]->t.key == key) [g_thumbs removeObjectAtIndex:i]);
     if (!ask) return;
-    atomic_fetch_add(&g_cancelled, 1);
     if (ask->rid != PHInvalidImageRequestID) [PHImageManager.defaultManager cancelImageRequest:ask->rid];
 }
 
@@ -757,66 +741,4 @@ void sl_delete_photos(const uint32_t *keys, uint64_t n) {
             sl_push_event((sl_event){.kind = SL_EV_DELETED, .status = done ? 0 : no ? 1 : 3, .count = n});
         }];
     }
-}
-
-// ---- --bench-scroll: numbers only ----
-
-typedef void (*post_pass_fn)(void *, void *, void *, void *, uint32_t, uint32_t, float);
-extern void blood_mac_set_post_pass(uint64_t host, post_pass_fn fn, void *ctx);
-extern void *blood_mac_nswindow(uint64_t host);
-static NSMutableArray<NSNumber *> *g_frames;
-static double g_last_frame;
-
-uint32_t sl_bench_scroll(void) {
-    return [NSProcessInfo.processInfo.arguments containsObject:@"--bench-scroll"];
-}
-
-static void frame_hook(void *ctx, void *dev, void *cb, void *tex, uint32_t w, uint32_t h, float scale) {
-    [(__bridge id<MTLCommandBuffer>)cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-        double now = CACurrentMediaTime();
-        LOCKED(if (g_last_frame > 0) [g_frames addObject:@((now - g_last_frame) * 1000)]; g_last_frame = now);
-    }];
-}
-
-static double footprint_mb(void) {
-    task_vm_info_data_t i;
-    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
-    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n) == KERN_SUCCESS
-        ? i.phys_footprint / 1048576.0 : -1;
-}
-
-void sl_bench_frame(uint64_t host, uint32_t seen, uint32_t missing, double at) {
-    static double start, told;
-    static uint64_t turns, blank, tiles, still;
-    static double was, moved;
-    static bool hidden;
-    double now = CACurrentMediaTime();
-    if (start == 0) {
-        start = told = now;
-        g_frames = [NSMutableArray new];
-        blood_mac_set_post_pass(host, frame_hook, NULL);
-    }
-    turns++;
-    blank += missing;
-    tiles += seen;
-    if (at == was) still++;
-    moved += fabs(at - was);
-    was = at;
-    if (now - told < 5) return;
-    told = now;
-    NSWindow *win = (__bridge NSWindow *)blood_mac_nswindow(host);
-    hidden |= (win.occlusionState & NSWindowOcclusionStateVisible) == 0;
-    NSArray<NSNumber *> *s;
-    LOCKED(s = [g_frames sortedArrayUsingSelector:@selector(compare:)]; [g_frames removeAllObjects]);
-    double (^at_)(double) = ^(double q) { return s.count ? s[(NSUInteger)(q * (s.count - 1))].doubleValue : 0; };
-    printf("%4.0f s: %lu frames, gap p50=%.1f p95=%.1f p99=%.1f max=%.1f ms, %.0f MB, thumbs %u, cancelled %u, "
-           "%llu turns (%llu still), %.0f pt a turn, at %.0f, blank %.1f of %.1f tiles, no picture %u, bent %u, small %u, fell back %u, queued %lu%s\n",
-           now - start, s.count, at_(.5), at_(.95), at_(.99), at_(1), footprint_mb(), g_done, g_cancelled, turns, still,
-           moved / turns, at, (double)blank / turns, (double)tiles / turns, g_empty, g_bent, g_small, g_smaller, g_thumbs.count, hidden ? " (INVALID: window was covered)" : "");
-    fflush(stdout);
-    turns = blank = tiles = still = 0;
-    moved = 0;
-    static dispatch_once_t names;
-    if (now - start > 4) dispatch_once(&names, ^{ sl_names_load(); });
-    if (now - start > 55) { printf("bench done\n"); fflush(stdout); [NSApp terminate:nil]; }
 }

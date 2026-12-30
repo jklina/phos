@@ -20,9 +20,10 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `native/fill/`, `scripts/build-fill.sh`, `scripts/get-fill-model.sh` | `safelight-fill`, a Swift program that runs the Repair tool's large model (Generate) with MLX. `run.sh` builds it; its 7.9 GB model goes to Safelight's folder in Application Support with the last script, run once | When changing how Generate works, or building on another Mac |
 | `native/depth-model/` | The model behind depth light, fog and lamp, in git | When changing how depth works |
 | `scripts/check-mcp.py` | Checks AI access with the built app and stock photos; its first lines say how | After changing `src/ai.blood`, `src/link.blood` or `src/helper.blood` |
-| `mockups/index.html` | The clickable mockup; opens in Safari, no server needed | Whenever behaviour is unclear |
+| `mockups/js/` | What is left of the clickable mockup the app was made from: its image math and its file import. The page itself is in the git history before 30 December 2026 | With `image-pipeline.md` or `import.md` |
+| `mockups/assets/` | Stock photos, for trying things without the user's own, and `stock.tsv`, which lists them | When running with `-stock` |
 
-If two sources disagree: the app and `docs/` win over the mockup, except for image math, where `mockups/js/engine.js` wins.
+If two sources disagree: the app and `docs/` win, except for image math, where `mockups/js/engine.js` wins.
 
 ## Rules
 
@@ -31,8 +32,8 @@ If two sources disagree: the app and `docs/` win over the mockup, except for ima
 3. **Don't guess Blood syntax or APIs.** It changes almost daily and won't match your training. Use `blood guide`, `blood show`, and the source at the pinned version. If something isn't there, say so.
 4. **Pin the Blood version** (0.0.26 was the version researched). Upgrade only as its own step, never mixed with feature work.
 5. **Keep native Mac code thin.** Objective-C handles PhotoKit, image decoding, Metal and file encoding behind a small C interface. State, edits, presets, import parsing, storage and screens are Blood.
-6. **Treat the mockup as a reference, not source to translate.** It is a web page with fake data.
-7. **Don't ship `mockups/assets`.** Those are stock photos for the mockup only.
+6. **Treat `mockups/js/` as a reference, not source to translate.**
+7. **Don't ship `mockups/assets`.** Those are stock photos for development only.
 8. **Report honestly.** Say what you ran and what you didn't. Things only a person can do, such as clicking Allow on the Photos prompt, go to the user as a short request.
 
 ## Working loop

@@ -60,7 +60,7 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 | Section heading | 40 high |
 | Dialog | 400 wide, 24 padding |
 
-Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset panels become 240, 280 and 264. The mockup also has a phone-width layout; ignore it. Set the minimum window size to 900 × 600 and open at 1360 × 840.
+Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset panels become 240, 280 and 264. Set the minimum window size to 900 × 600 and open at 1360 × 840.
 
 ## Parts
 

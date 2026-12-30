@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drives safelight-mcp the way an AI app does, against a copy of Safelight that shows stock photos.
 
-    python3 scripts/check-mcp.py STOCK.tsv [FOLDER FOR THE PICTURES]
+    python3 scripts/check-mcp.py [FOLDER FOR THE PICTURES]
 
 Build first with scripts/run.sh --build-only. It opens a window for some seconds. Nothing of the
 user's is read or written: the copy has its own database and socket in a temporary folder.
@@ -10,7 +10,7 @@ import base64, json, os, select, socket, sqlite3, subprocess, sys, tempfile, tim
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = ROOT + "/build/Safelight.app/Contents/MacOS/"
-stock = sys.argv[1]
+stock = ROOT + "/mockups/assets/stock.tsv"
 tmp = tempfile.mkdtemp(prefix="sl", dir="/tmp")
 data, sock = tmp + "/t.sqlite", tmp + "/t.sqlite.sock"
 passed = 0
@@ -69,9 +69,9 @@ class Mcp:
     def good(self, tool, **args):
         bad, text, pics = self.call(tool, **args)
         ok(f"{tool} {json.dumps(args)[:70]}", not bad, text)
-        if len(sys.argv) > 2:  # a folder to keep the pictures in
+        if len(sys.argv) > 1:  # a folder to keep the pictures in
             for p in pics:
-                open(f"{sys.argv[2]}/{passed:03}-{len(p)}.jpg", "wb").write(p)
+                open(f"{sys.argv[1]}/{passed:03}-{len(p)}.jpg", "wb").write(p)
         return pics if pics else text
 
     def bad(self, tool, has, **args):

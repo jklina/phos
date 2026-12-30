@@ -1064,8 +1064,6 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     s.set_access(Native.photos_status())
     let shot = dev_text(0)
     let scene = dev_text(1)
-    let bench = Native.bench_scroll() == 1
-    let speed: f32 = 25.0
     let settled: u32 = 0
 
     let .Some(one) = ui.ExternalSlot.new(1) else { return 4 }
@@ -1182,14 +1180,6 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         }
         let news = s.news(mut said)
         if !news.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.a11y_announce(news, s.trouble.is_empty()) } }
-        if bench && s.open {
-            // Down through the library, faster and faster, then back.
-            s.scroll_to(s.scroll + speed.to_f64())
-            if s.scroll >= s.grid.max_scroll(s.grid_h().to_f64()) || s.scroll == 0.0 { speed = -speed }
-            if std.f32.abs(speed) < 1200.0 { speed *= 1.002 }
-            r.invalidate(ui.app.MAIN)
-            r.wake_now()
-        }
         let wanted = s.wanted(win.scale)
         if wanted != last || s.pool.changed {
             load(mut r, mut s, wanted)
@@ -1199,12 +1189,6 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
         if redraw_late(mut r, mut s, mut looks, mut d, mut late, mut deep) { r.wake_now() }
         if upload(mut r, mut s, mut looks, mut d, mut late, mut px) { r.wake_now() }
-        if bench && s.open {
-            let (a, b) = s.grid.visible(s.scroll, s.grid_h().to_f64(), 0.0)
-            let seen: Vec<Want> = []
-            s.want_rows(a, b, win.scale, mut seen)
-            Native.bench_frame(r.window_handle(ui.app.MAIN), seen.len().to_u32(), s.pool.missing(seen), s.scroll)
-        }
         if !shot.is_empty() && (s.open || settled > 0) {
             if settled == 0 { stage_scene(mut s, scene) }
             settled += 1
