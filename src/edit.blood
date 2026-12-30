@@ -42,7 +42,9 @@ pub const LAMP_SPREAD: u64 = 54
 pub const LAMP_DEPTH: u64 = 55
 pub const LAMP_X: u64 = 56
 pub const LAMP_Y: u64 = 57
-pub const SETTINGS: u64 = 58
+pub const CLOUD: u64 = 58
+pub const CLOUD_HEIGHT: u64 = 59
+pub const SETTINGS: u64 = 60
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -55,6 +57,7 @@ pub fn setting_key(ix: u64) -> str {
         16 => "shHue", 17 => "shAmt", 18 => "hiHue", 19 => "hiAmt"
         44 => "nearLight", 45 => "farLight", 46 => "nearWarm", 47 => "farWarm", 48 => "reach", 49 => "softness"
         50 => "fog", 51 => "fogStart", 52 => "lamp", 53 => "lampWarm", 54 => "lampSpread", 55 => "lampDepth", 56 => "lampX", 57 => "lampY"
+        58 => "cloud", 59 => "cloudHeight"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -73,11 +76,11 @@ pub fn setting_named(key: str) -> Option<u64> {
 pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE }
 
 /// Settings that say where or which, not how much: a preset's strength leaves them alone.
-pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || ix > LAMP }
+pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix != CLOUD) }
 
 pub fn setting_default(ix: u64) -> f64 {
     match ix {
-        48 | 49 | 54 | 56 => return 50.0  // Reach, Softness, Spread, Across
+        48 | 49 | 54 | 56 | 59 => return 50.0  // Reach, Softness, Spread, Across, Cloud height
         51 => return 20.0, 53 => return 40.0, 55 => return 70.0, 57 => return 35.0
         _ => {}
     }
@@ -149,7 +152,7 @@ pub fn Edit.is_plain(e: Edit) -> bool {
 /// Whether drawing it takes a depth map.
 pub fn Edit.wants_depth(e: Edit) -> bool {
     for ix in NEAR_LIGHT..=FAR_WARMTH { if e.p[ix] != 0.0 { return true } }
-    e.p[FOG] != 0.0 || e.p[LAMP] != 0.0
+    e.p[FOG] != 0.0 || e.p[LAMP] != 0.0 || e.p[CLOUD] != 0.0
 }
 
 /// Where the edited picture comes from: position `(vx, vy)` in it, 0-1, shows the photo at
@@ -279,6 +282,7 @@ pub fn setting_label(ix: u64) -> str {
         16 => "Shadow color", 17 => "Shadow amount", 18 => "Highlight color", 19 => "Highlight amount"
         44 => "Near brightness", 45 => "Far brightness", 46 => "Near warmth", 47 => "Far warmth", 48 => "Reach", 49 => "Softness"
         50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
+        58 => "Low clouds", 59 => "Cloud height"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }

@@ -439,7 +439,7 @@ priv fn State.editing_options(s: State) -> str {
 priv const NOTES: [str; 7] = [
     "Exposure is in stops. Most others go from -100 to 100, with 0 for no change; 10 to 30 is a normal amount."
     "shadow_color and highlight_color are hues in degrees and only show when shadow_amount or highlight_amount is above 0."
-    "Near and far settings, fog and the lamp use an estimated depth map. lamp_across and lamp_down place the lamp in percent of the uncropped photo; lamp_depth 100 is closest to the camera."
+    "Near and far settings, fog and the lamp use an estimated depth map. lamp_across and lamp_down place the lamp in percent of the uncropped photo; lamp_depth 100 is closest to the camera. fog is an even haze; low_clouds, 20 to 60, are banks of cloud among distant things, with cloud_height from 0 at the bottom of the photo to 100 at the top; fog_start is how far away both begin."
     "The curve is 2 to 8 points [x, y] from 0 to 1, x going up; [[0,0],[1,1]] is straight."
     "The crop is x, y, width and height as parts, 0 to 1, of the photo after turning and straightening."
     "Presets in Looks are color tables: they add to the settings instead of replacing them."

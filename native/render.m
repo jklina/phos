@@ -34,6 +34,7 @@ struct Job {
     float mix[24];
     float near_light, far_light, near_warm, far_warm, reach, softness;
     float fog, fog_start, lamp, lamp_warm, spread, lamp_depth, lamp_x, lamp_y;
+    float cloud, cloud_height;
     float look_amount;
     uint look;
     uint mended;
@@ -117,6 +118,48 @@ static float lamplight(constant Job &j, texture2d<float> shape, float2 uv, float
     return facing * fall * fall * (1 - .6 * dark) * smoothstep(.01, .08, form.w);
 }
 
+static float lump(float3 p) {
+    float3 i = floor(p), f = p - i;
+    f = f * f * (3 - 2 * f);
+    float2 a = i.xy + i.z * float2(37, 17), b = a + float2(37, 17), r = float2(1, 0);
+    float4 lo = float4(hash(a), hash(a + r), hash(a + r.yx), hash(a + 1)), hi = float4(hash(b), hash(b + r), hash(b + r.yx), hash(b + 1));
+    float4 m = mix(lo, hi, f.z);
+    return mix(mix(m.x, m.y, f.x), mix(m.z, m.w, f.x), f.y);
+}
+
+// How thick the clouds are at a place: across, up from their middle, away. They are flat below and billow above.
+static float cloud_at(float3 p, float cover, bool fine) {
+    float e = p.y / (p.y > 0 ? .1 : .055), less = .53 + .2 * e * e - .13 * cover;
+    if (less >= 1) return 0;
+    // Drawn out along the line of sight, or the lumps behind each other would even out.
+    float3 q = p * float3(6, 15, 2.5) + float3(11, 5, 3);
+    q.xy += (float2(lump(q * .9 + 20), lump(q * 1.3 + 40)) - .5) * float2(1.8, 1.6);
+    float n = lump(q) * .46 + lump(q * float3(2.1, 2.1, 1.4) + 7) * .27;
+    if (n + .27 <= less) return 0;
+    n += !fine ? .135 : lump(q * float3(4.4, 4.4, 1.8) + 3) * .17 + lump(q * float3(9.2, 9.2, 2.2)) * .1;
+    return clamp((n - less) * 7, 0., 1.);
+}
+
+// Low clouds between here and distance `far`, followed along the line of sight. xyz: their light, w: what they let through.
+static float4 clouds(constant Job &j, float2 at, float far, float3 air) {
+    const int N = 28;
+    float from = .065 + .6 * j.fog_start, step = max(far - from, 0.) / N, clear = 1;
+    if (step <= 0) return float4(0, 0, 0, 1);
+    float3 light = 0, white = mix(air, float3(max3(air.r, air.g, air.b)), .5) * 1.5;
+    white /= max(1., max3(white.r, white.g, white.b) / .92);
+    for (int i = 0; i < N && clear > .01; i++) {
+        float t = from + (i + .5) * step;
+        float3 p = float3(at * t, t);
+        float thick = cloud_at(p, j.cloud, true) * smoothstep(0., .12, t - from);
+        if (thick <= 0) continue;
+        float over = cloud_at(p + float3(.012, .03, 0), j.cloud, false);  // the light comes from above
+        float pass = exp(-thick * step * (4 + 16 * j.cloud) * min(j.cloud * 5, 1.));
+        light += clear * (1 - pass) * mix(mix(air, white, .1), white, exp(-2.2 * over));
+        clear *= pass;
+    }
+    return float4(light, clear);
+}
+
 kernel void develop(texture2d<float> img [[texture(0)]],
                     texture3d<float> look [[texture(1)]],
                     texture2d<float, access::write> out [[texture(2)]],
@@ -192,13 +235,24 @@ kernel void develop(texture2d<float> img [[texture(0)]],
             float3 glow = float3(1 + .5 * j.lamp_warm, 1, 1 - .6 * j.lamp_warm);
             lit = paint * glow * j.lamp * 9 * lamplight(j, shape, uv, size / longest, d);
         }
+        // The map is about 1 / distance. This is distance again, 1 for the farthest.
+        float away = .07 / (d + .07);
+        float3 air = pow(float3(j.air[0], j.air[1], j.air[2]), 2.2);
         if (j.fog > 0) {
-            // The map is about 1 / distance. This is distance again, 1 for the farthest.
-            float x = .07 / (d + .07), from = .065 + .6 * j.fog_start;
-            x = clamp((x - from) / (1 - from), 0., 1.);
-            float clear = exp(-3 * j.fog * x);
-            L = mix(pow(float3(j.air[0], j.air[1], j.air[2]), 2.2), L, clear);
+            float from = .065 + .6 * j.fog_start, x = clamp((away - from) / (1 - from), 0., 1.);
+            // With low clouds the fog gathers in them.
+            float clear = exp(-3 * j.fog * (1 - .7 * j.cloud) * x);
+            L = mix(air, L, clear);
             lit *= clear;
+        }
+        if (j.cloud > 0) {
+            // Level in the picture as it is turned now, and at the same place however it is cropped.
+            float2 sides = size / longest, right = normalize(gx * size), up = -normalize(gy * size), at = (uv - .5) * sides;
+            if (gx.x * gy.y < gx.y * gy.x) right = -right;  // a flipped photo takes its clouds along
+            float2 spot = float2(dot(at, right), dot(at, up) - (j.cloud_height - .5) * dot(abs(up), sides));
+            float4 bank = clouds(j, spot, away, air);
+            L = L * bank.w + bank.xyz;
+            lit *= bank.w;
         }
     }
     // 7. Exposure and white balance
@@ -630,7 +684,7 @@ id sl_image_texture(uint32_t image, uint32_t *w, uint32_t *h) {
 
 static BOOL wants_depth(const sl_recipe *r) {
     const float *v = r->v;
-    return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0;
+    return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0 || v[58] != 0;
 }
 
 static float *shrunk(id<MTLTexture> img, const float at[4], uint32_t w, uint32_t h) {

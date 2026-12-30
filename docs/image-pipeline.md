@@ -103,12 +103,18 @@ Depth light is brightness and warmth for what is near and far. Settings `nearLig
 
 **Fog.** Settings `fog` and `fogStart` (0 to 100, default 0 and 20). The map is about 1 ÷ distance, so `x = .07 / (d + .07)` is distance again; `from = .065 + .6·fogStart`; `x = clip((x − from)/(1 − from))`; `L = mix(air, L, e^(−3·fog·x))`. `air` is the average color of the far parts (weight `(1−d)⁴`), 40% toward gray and 35% toward white. Fog comes before exposure and depth light, which therefore also change it.
 
+**Low clouds.** Settings `cloud` and `cloudHeight` (0 to 100, default 0 and 50; not in the mockup). Banks of cloud, followed along the line of sight in 28 steps from where fog starts to the thing seen there, so that near things stand before them.
+- A place is `(across·t, up·t, t)`, `t` being distance as for fog; across and up are in long edges from the middle of the photo, up less `cloudHeight`. Up is up in the picture as turned and straightened; cropping, size and flipping don't change the clouds.
+- How thick it is there: four sizes of smooth noise, wider than high and drawn out along the line of sight, less `.2·e²`, where `e` is the height over .1 above the middle or .055 below: flat undersides, loose tops. More clouds also means more cover.
+- Its light runs from about `air` to a white made from it, by how much cloud is just above.
+- Fog lets go by up to 70% where there are clouds as well: it gathers in them. Clouds dim the lamp as fog does.
+
 **Lamp.** Settings `lamp` (0 to 100), `lampWarm` (−100 to 100, default 40), `lampSpread`, `lampDepth`, `lampX`, `lampY` (0 to 100; percent of the photo before turning and cropping). Lengths are in long edges, and near to far is taken as 0.45 of one.
 - The surface's direction comes from the map's slopes, taken from the side of each spot where depth changes least, so outlines don't count as walls.
 - `light = facing · (1/(1 + (distance/range)²))² · (1 − .6·shadow)`, `range = .06 + .9·spread²`. Shadows look for something in the way in 16 steps to each of 6 places on the bulb. Light ends where depth is within 1 to 8% of endlessly far, so sky and mountains stay dark.
 - What is added: `L before exposure ÷ (.9·surrounding brightness + .12) · .5 · color · lamp · 9 · light`, dimmed by fog. It is added after exposure and depth light, so a darkened scene can be lit.
 
-A preset's strength changes fog and lamp brightness, not where they are or their color.
+A preset's strength changes fog, low clouds and lamp brightness, not where they are or their color.
 
 The model file is in `native/depth-model/`, with its source and license.
 

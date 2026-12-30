@@ -126,9 +126,9 @@ priv fn stage_edit(mut s: State, scene: str) {
         step(mut s, .Compare)
         return
     }
-    if scene == "editfog" || scene == "editlamp" {
-        s.desk.folds = [false, false, false, false, false, false, false, scene == "editfog", scene == "editlamp", false, false]
-        if scene == "editfog" { step(mut s, .Settle { ix: FOG, to: 60.0 }) } else {
+    if scene == "editfog" || scene == "editcloud" || scene == "editlamp" {
+        s.desk.folds = [false, false, false, false, false, false, false, scene != "editlamp", scene == "editlamp", false, false]
+        if scene == "editfog" { step(mut s, .Settle { ix: FOG, to: 60.0 }) } else if scene == "editcloud" { step(mut s, .Settle { ix: CLOUD, to: 50.0 }) } else {
             step(mut s, .Settle { ix: LAMP, to: 80.0 })
             step(mut s, .Settle { ix: LAMP_X, to: 62.0 })
             step(mut s, .Settle { ix: LAMP_Y, to: 72.0 })

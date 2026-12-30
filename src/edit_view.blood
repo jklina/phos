@@ -457,7 +457,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                     4 => mixer(s, mut v, w)
                     5 => for ix in SHADOW_HUE..=HIGHLIGHT_AMOUNT { adjust(s, mut v, ix, w) }
                     6 => for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
-                    7 => for ix in FOG..=FOG_START { adjust(s, mut v, ix, w) }
+                    7 => for ix in [FOG, CLOUD, CLOUD_HEIGHT, FOG_START] { adjust(s, mut v, ix, w) }
                     8 => lamp(s, mut v, w)
                     9 => for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
                     _ => history(s, mut v)
