@@ -33,6 +33,8 @@ pub struct Sight {
     row_keys: Vec<u32> = []
     /// Where each key's row is, plus 1.
     row_at: Vec<u32> = []
+    /// For finding copies.
+    pub prints: Prints = Prints {}
     /// Asked for in this run, by key.
     asked: Vec<bool> = []
     /// Photos passed by, counted from the newest.
@@ -60,11 +62,14 @@ pub fn pack_seen(v: [f32]) -> Vec<u8> {
     [(std.f32.round(x * by) + 128.0).to_u8() for x in v]
 }
 
-pub fn Sight.has(g: Sight, key: u32) -> bool { key.to_u64() < g.row_at.len() && g.row_at[key.to_u64()] != 0 }
+/// Whether everything that is made of a photo is there.
+pub fn Sight.has(g: Sight, key: u32) -> bool { g.placed(key) && g.prints.has(key) }
+
+priv fn Sight.placed(g: Sight, key: u32) -> bool { key.to_u64() < g.row_at.len() && g.row_at[key.to_u64()] != 0 }
 
 /// Takes in what `pack_seen` made.
 pub fn Sight.learn(mut g: Sight, key: u32, data: [u8]) {
-    if data.len() != SIGHT_N || g.has(key) { return }
+    if data.len() != SIGHT_N || g.placed(key) { return }
     let sum: i64 = 0
     for b in data { sum += (b.to_i64() - 128) * (b.to_i64() - 128) }
     if sum == 0 { return }

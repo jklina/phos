@@ -17,6 +17,7 @@
 @public
     uint32_t key, how;
     float v[SL_SEEN_N];
+    uint8_t small[SL_PRINT_N * SL_PRINT_N];
 }
 @end
 @implementation SLSeen
@@ -25,6 +26,8 @@
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<SLSeen *> *g_seen;
 static NSMutableDictionary<NSNumber *, SLSeen *> *g_texts;
+static NSMutableArray<MLModel *> *g_image, *g_text;           // copies not in use
+static _Atomic BOOL g_no_gpu;                                 // a model failed there
 static NSOperationQueue *g_work;
 static dispatch_queue_t g_text_q;
 static _Atomic int g_left;
@@ -58,6 +61,8 @@ static void setup(void) {
     dispatch_once(&once, ^{
         g_seen = [NSMutableArray new];
         g_texts = [NSMutableDictionary new];
+        g_image = [NSMutableArray new];
+        g_text = [NSMutableArray new];
         g_work = [NSOperationQueue new];
         g_work.qualityOfService = NSQualityOfServiceUtility;
         g_text_q = dispatch_queue_create("safelight.text", dispatch_queue_attr_make_with_qos_class(
@@ -72,45 +77,41 @@ static MLModel *load(NSString *name) {
     NSURL *at = [NSBundle.mainBundle URLForResource:name withExtension:@"mlmodelc"];
     if (!at) at = [NSURL fileURLWithPath:[NSString stringWithFormat:@"native/search-model/%@.mlmodelc", name]];  // tests
     NSError *e = nil;
-    MLModel *m = [MLModel modelWithContentsOfURL:at configuration:[MLModelConfiguration new] error:&e];
+    MLModelConfiguration *how = [MLModelConfiguration new];
+    if (atomic_load(&g_no_gpu)) how.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
+    MLModel *m = [MLModel modelWithContentsOfURL:at configuration:how error:&e];
     if (!m) fprintf(stderr, "search model: %s\n", e.localizedDescription.UTF8String ?: "not found");
     return m;
 }
 
-static MLModel *image_model(void) {
-    static MLModel *m;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ m = load(@"Search-image"); });
-    return m;
+// One prediction at a time for each copy of a model, so every worker gets its own.
+static MLModel *borrow(NSMutableArray<MLModel *> *free, NSString *name) {
+    MLModel *m;
+    LOCKED(m = free.lastObject; if (m) [free removeLastObject]);
+    return m ?: load(name);
 }
 
-static MLModel *text_model(void) {
-    static MLModel *m;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ m = load(@"Search-text"); });
-    return m;
-}
-
-// Fills out with the model's answer, at length 1. The kind of prediction used is the one that may
-// run several times at once.
-static BOOL run(MLModel *m, NSString *input, MLFeatureValue *value, float *out) {
-    NSError *e = nil;
-    MLDictionaryFeatureProvider *ask = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{input: value} error:&e];
-    if (!ask) return NO;
-    __block MLMultiArray *got = nil;
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    [m predictionFromFeatures:ask completionHandler:^(id<MLFeatureProvider> r, NSError *why) {
-        got = [r featureValueForName:@"final_emb_1"].multiArrayValue;
-        if (why) fprintf(stderr, "search: %s\n", why.localizedDescription.UTF8String);
-        dispatch_semaphore_signal(done);
-    }];
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-    if (got.count != SL_SEEN_N) return NO;
+// Fills out with the model's answer, at length 1. Core ML can throw, see
+// native/depth.m; the second try leaves out the graphics chip.
+static uint32_t run(NSMutableArray<MLModel *> *free, NSString *name, NSString *input, MLFeatureValue *value, float *out) {
+    MLMultiArray *got = nil;
+    for (int i = 0; i < 2 && !got; i++) {
+        MLModel *m = borrow(free, name);
+        if (!m) return SL_SEEN_NO_MODEL;
+        NSError *e = nil;
+        @try {
+            MLDictionaryFeatureProvider *ask = [[MLDictionaryFeatureProvider alloc] initWithDictionary:@{input: value} error:&e];
+            if (ask) got = [[m predictionFromFeatures:ask error:&e] featureValueForName:@"final_emb_1"].multiArrayValue;
+            if (e) fprintf(stderr, "search: %s\n", e.localizedDescription.UTF8String);
+        } @catch (NSException *why) { fprintf(stderr, "search: %s\n", why.reason.UTF8String); }
+        if (got) LOCKED([free addObject:m]); else atomic_store(&g_no_gpu, YES);
+    }
+    if (got.count != SL_SEEN_N) return SL_SEEN_NO_PICTURE;
     double sum = 0;
     for (int i = 0; i < SL_SEEN_N; i++) { out[i] = got[i].floatValue; sum += (double)out[i] * out[i]; }
-    if (!isfinite(sum) || sum <= 0) return NO;
+    if (!isfinite(sum) || sum <= 0) return SL_SEEN_NO_PICTURE;
     for (int i = 0; i < SL_SEEN_N; i++) out[i] /= sqrt(sum);
-    return YES;
+    return SL_SEEN_OK;
 }
 
 static CGImageRef picture(SLItem *it) CF_RETURNS_RETAINED {
@@ -163,18 +164,34 @@ static CVPixelBufferRef square(CGImageRef img) CF_RETURNS_RETAINED {
     return cx ? out : NULL;
 }
 
-static uint32_t look_at(uint32_t key, float *out) {
+static void shrink(CVPixelBufferRef in, uint8_t *out) {
+    CVPixelBufferLockBaseAddress(in, kCVPixelBufferLock_ReadOnly);
+    const uint8_t *px = CVPixelBufferGetBaseAddress(in);
+    size_t row = CVPixelBufferGetBytesPerRow(in);
+    for (int i = 0; i < SL_PRINT_N * SL_PRINT_N; i++) {
+        int x0 = i % SL_PRINT_N * SIDE / SL_PRINT_N, x1 = (i % SL_PRINT_N + 1) * SIDE / SL_PRINT_N;
+        int y0 = i / SL_PRINT_N * SIDE / SL_PRINT_N, y1 = (i / SL_PRINT_N + 1) * SIDE / SL_PRINT_N;
+        float sum = 0;
+        for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+            const uint8_t *p = px + y * row + x * 4;
+            sum += .114f * p[0] + .587f * p[1] + .299f * p[2];
+        }
+        out[i] = (uint8_t)MIN(255, sum / ((x1 - x0) * (y1 - y0)) + .5f);
+    }
+    CVPixelBufferUnlockBaseAddress(in, kCVPixelBufferLock_ReadOnly);
+}
+
+static uint32_t look_at(uint32_t key, float *out, uint8_t *small) {
     SLItem *it = sl_item(key);
     if (!it) return SL_SEEN_NO_PICTURE;
-    MLModel *m = image_model();
-    if (!m) return SL_SEEN_NO_MODEL;
     CGImageRef img = picture(it);
     if (!img) return SL_SEEN_NO_PICTURE;
     CVPixelBufferRef in = square(img);
     CGImageRelease(img);
-    BOOL ok = in && run(m, @"image", [MLFeatureValue featureValueWithPixelBuffer:in], out);
+    if (in) shrink(in, small);
+    uint32_t how = in ? run(g_image, @"Search-image", @"image", [MLFeatureValue featureValueWithPixelBuffer:in], out) : SL_SEEN_NO_PICTURE;
     CVPixelBufferRelease(in);
-    return ok ? SL_SEEN_OK : SL_SEEN_NO_PICTURE;
+    return how;
 }
 
 void sl_see(uint32_t key) {
@@ -184,7 +201,7 @@ void sl_see(uint32_t key) {
         [g_work addOperationWithBlock:^{ @autoreleasepool {
             SLSeen *r = [SLSeen new];
             r->key = key;
-            r->how = look_at(key, r->v);
+            r->how = look_at(key, r->v, r->small);
             NSUInteger n;
             LOCKED([g_seen addObject:r]; n = g_seen.count);
             // Sixteen at a time, so that the window isn't drawn again for every photo.
@@ -193,13 +210,14 @@ void sl_see(uint32_t key) {
     }
 }
 
-uint32_t sl_seen_next(uint32_t *key, uint32_t *how, float *out, uint64_t cap) {
+uint32_t sl_seen_next(uint32_t *key, uint32_t *how, float *out, uint64_t cap, uint8_t *small, uint64_t small_cap) {
     setup();
     SLSeen *r;
     @autoreleasepool { LOCKED(r = g_seen.lastObject; if (r) [g_seen removeLastObject]); }
     if (!r) return 0;
     *key = r->key;
     *how = r->how;
+    memcpy(small, r->small, MIN(small_cap, sizeof r->small));
     memcpy(out, r->v, MIN(cap, SL_SEEN_N) * sizeof(float));
     return 1;
 }
@@ -210,11 +228,10 @@ void sl_text_want(const int32_t *tokens, uint64_t n, uint32_t ask) {
         NSData *in = [NSData dataWithBytes:tokens length:n * sizeof *tokens];
         dispatch_async(g_text_q, ^{ @autoreleasepool {
             SLSeen *r = [SLSeen new];
-            MLModel *m = text_model();
             MLMultiArray *a = [[MLMultiArray alloc] initWithShape:@[@1, @77] dataType:MLMultiArrayDataTypeInt32 error:NULL];
             const int32_t *t = in.bytes;
             for (NSInteger i = 0; i < 77; i++) a[i] = @(i < (NSInteger)n ? t[i] : 0);
-            r->how = m && a && run(m, @"text", [MLFeatureValue featureValueWithMultiArray:a], r->v) ? SL_SEEN_OK : SL_SEEN_NO_MODEL;
+            r->how = a ? run(g_text, @"Search-text", @"text", [MLFeatureValue featureValueWithMultiArray:a], r->v) : SL_SEEN_NO_MODEL;
             LOCKED(g_texts[@(ask)] = r);
             sl_push_event((sl_event){.kind = SL_EV_TEXT, .status = ask});
         } });

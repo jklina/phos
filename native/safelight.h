@@ -86,11 +86,12 @@ void     sl_peek(uint32_t key, uint32_t long_edge);
 // ---- finding photos by what is in them (search.m) ----
 // Turns pictures and descriptions into SL_SEEN_N numbers, at length 1. The more a description fits a
 // picture, the larger the sum of their products.
-enum { SL_SEEN_N = 512 };
+enum { SL_SEEN_N = 512, SL_PRINT_N = 24 };
 enum { SL_SEEN_NO_PICTURE = 0, SL_SEEN_OK = 1, SL_SEEN_NO_MODEL = 2 };
 // Looks at one photo in the background, from what is on this Mac: nothing is downloaded.
 void     sl_see(uint32_t key);
-uint32_t sl_seen_next(uint32_t *key, uint32_t *how, float *out, uint64_t cap);  // 1 per photo, in any order
+// small: SL_PRINT_N by SL_PRINT_N shades of gray, for finding copies.
+uint32_t sl_seen_next(uint32_t *key, uint32_t *how, float *out, uint64_t cap, uint8_t *small, uint64_t small_cap);  // 1 per photo, in any order
 // How many photos are looked at at once: 0 to stop for now. heat: NSProcessInfoThermalState, 0 to 3;
 // saving: Low Power Mode. Followed by itself; here for the tests.
 uint32_t sl_seen_workers(uint32_t cores, uint32_t heat, uint32_t saving);

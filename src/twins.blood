@@ -1,0 +1,208 @@
+/// Finding the same picture saved more than once. Each photo has a tiny gray version, made while it is
+/// looked at for search; copies, also smaller or re-saved ones, have nearly the same.
+namespace safelight
+
+/// Shades in a tiny version, 24 by 24.
+pub const PRINT_N: u64 = 576
+pub const PRINT_MODEL: str = "print-24"
+
+/// How far copies may differ in all, 1.5 a shade, and in one place. Measured on the stock photos: copies
+/// down to 480 pixels stay under 1.2 and 8; the same scene moved by half a percent, as in a burst,
+/// reaches 20 somewhere, and pages of different text at least 26.
+priv const APART_ALL: u32 = 864
+priv const APART_ONE: u32 = 10
+/// Pictures with less between their darkest and lightest shade are too plain to tell apart.
+priv const PLAIN: u8 = 16
+
+pub struct Prints {
+    shades: Vec<u8> = []
+    pub keys: Vec<u32> = []
+    has: Vec<bool> = []
+}
+
+pub fn Prints.has(p: Prints, key: u32) -> bool { key.to_u64() < p.has.len() && p.has[key.to_u64()] }
+
+pub fn Prints.learn(mut p: Prints, key: u32, data: [u8]) {
+    if data.len() != PRINT_N || p.has(key) { return }
+    while p.has.len() <= key.to_u64() { p.has.push(false) }
+    p.has[key.to_u64()] = true
+    p.keys.push(key)
+    for b in data { p.shades.push(b) }
+}
+
+priv fn same(a: [u8], b: [u8]) -> bool {
+    let sum: u32 = 0
+    let i: u64 = 0
+    // Most pairs are told apart in the first rows.
+    while i < PRINT_N {
+        let worst: u32 = 0
+        for k in i..i + 48 {
+            let x = a[k].to_u32()
+            let y = b[k].to_u32()
+            let d = if x > y { x - y } else { y - x }
+            sum += d
+            worst = std.num.max(worst, d)
+        }
+        if worst > APART_ONE || sum > APART_ALL { return false }
+        i += 48
+    }
+    true
+}
+
+priv fn root(up: [u64], i: u64) -> u64 {
+    let r = i
+    while up[r] != r { r = up[r] }
+    r
+}
+
+/// Sets of two and more photos with the same picture. `ratio` is width over height by key, 0 for a
+/// photo that is gone.
+pub fn Prints.sets(p: Prints, ratio: [f32]) -> Vec<Vec<u32>> {
+    // By how bright they are in all, as copies are about equally bright.
+    let order: Vec<(u32, u64)> = []
+    for i in 0..p.keys.len() {
+        let k = p.keys[i].to_u64()
+        if k >= ratio.len() || ratio[k] <= 0.0 { continue }
+        let sum: u32 = 0
+        let lo: u8 = 255
+        let hi: u8 = 0
+        for b in p.shades[i * PRINT_N..(i + 1) * PRINT_N] {
+            sum += b.to_u32()
+            lo = std.num.min(lo, b)
+            hi = std.num.max(hi, b)
+        }
+        if hi - lo >= PLAIN { order.push((sum, i)) }
+    }
+    order.sort_by { (a: (u32, u64), b: (u32, u64)) -> std.Ordering => a.0.cmp(b.0) }
+    let up: Vec<u64> = [i for i in 0..order.len()]
+    for a in 0..order.len() {
+        let (sum, i) = order[a]
+        let shape = ratio[p.keys[i].to_u64()]
+        let one = p.shades[i * PRINT_N..(i + 1) * PRINT_N]
+        let b = a + 1
+        while b < order.len() && order[b].0 - sum <= APART_ALL {
+            let j = order[b].1
+            let ra = root(up, a)
+            let rb = root(up, b)
+            // Small copies are rounded to whole pixels.
+            if ra != rb && std.f32.abs(ratio[p.keys[j].to_u64()] / shape - 1.0) < 0.02 && same(one, p.shades[j * PRINT_N..(j + 1) * PRINT_N]) {
+                up[std.num.max(ra, rb)] = std.num.min(ra, rb)
+            }
+            b += 1
+        }
+        up[a] = root(up, a)
+    }
+    let at = Vec.filled<u64>(order.len(), 0)
+    let size = Vec.filled<u32>(order.len(), 0)
+    for a in 0..order.len() { size[root(up, a)] += 1 }
+    let out: Vec<Vec<u32>> = []
+    for a in 0..order.len() {
+        let r = root(up, a)
+        if size[r] < 2 { continue }
+        if at[r] == 0 {
+            out.push([])
+            at[r] = out.len()
+        }
+        out[at[r] - 1].push(p.keys[order[a].1])
+    }
+    out
+}
+
+// ---- in the library ----
+
+/// Whether the sets are out of date. While photos are still being looked at, now and then is enough.
+pub fn State.twins_due(s: State) -> bool {
+    let n = s.sight.prints.keys.len()
+    if !s.open || n == 0 || (s.twins_of == n && !s.twins_old) { return false }
+    s.sight.flying == 0 || (s.source is .Duplicates && (s.twins_old || n >= s.twins_of + 1000))
+}
+
+/// The user did something with this photo that a copy of it wouldn't have.
+priv fn State.cared_for(s: State, key: u32) -> bool {
+    let m = s.mark(key)
+    if m.rating > 0 || m.flag is .Pick || s.favorite(key) || s.is_edited(key) || !s.titled(key).is_empty() { return true }
+    for a in s.tags { if a.keys.contains(key) { return true } }
+    for a in s.own { if a.keys.contains(key) { return true } }
+    false
+}
+
+/// Finds the sets again. In each, the one worth keeping comes first: the largest, then one the user did
+/// something with, one in an album, and the oldest. The newest set comes first.
+pub fn State.find_twins(mut s: State) {
+    s.twins_of = s.sight.prints.keys.len()
+    s.twins_old = false
+    let ratio = Vec.filled<f32>(s.at.len(), 0.0)
+    for a in s.assets { if a.w > 0 && a.h > 0 { ratio[a.key.to_u64()] = a.w.to_f32() / a.h.to_f32() } }
+    let sets: Vec<(u32, Vec<u32>)> = []
+    for keys in s.sight.prints.sets(ratio) {
+        let all: Vec<(u64, u64, u32, u32)> = []
+        let newest: u32 = 0
+        for k in keys {
+            let a = s.asset(k) ?? Asset {}
+            let kept: u64 = if s.cared_for(k) { 2 } else { 0 }
+            for al in s.albums { if al.keys.contains(k) { kept = std.num.max(kept, 1) } }
+            all.push((a.w.to_u64() * a.h.to_u64(), kept, s.at[k.to_u64()], k))
+            newest = std.num.max(newest, s.at[k.to_u64()])
+        }
+        all.sort_by { (a: (u64, u64, u32, u32), b: (u64, u64, u32, u32)) -> std.Ordering =>
+            if a.0 != b.0 { b.0.cmp(a.0) } else if a.1 != b.1 { b.1.cmp(a.1) } else { a.2.cmp(b.2) }
+        }
+        sets.push((newest, [x.3 for x in all]))
+    }
+    sets.sort_by { (a: (u32, Vec<u32>), b: (u32, Vec<u32>)) -> std.Ordering => b.0.cmp(a.0) }
+    s.twins = [x.1.clone() for x in sets]
+    s.recount()
+    if s.source is .Duplicates { s.refresh() }
+}
+
+/// Copies besides the one to keep in each set, for the sidebar.
+pub fn State.count_extras(s: State) -> u64 {
+    let out: u64 = 0
+    for set in s.twins {
+        let n: u64 = 0
+        for k in set { if s.asset(k) is .Some(_) && !s.archived(k) { n += 1 } }
+        if n > 1 { out += n - 1 }
+    }
+    out
+}
+
+/// `keys` set by set, without those that are alone, and where each set starts.
+pub fn State.in_sets(s: State, keys: [u32]) -> (Vec<u32>, Vec<u64>) {
+    let in = Vec.filled<bool>(s.at.len(), false)
+    for k in keys { in[k.to_u64()] = true }
+    let out: Vec<u32> = []
+    let starts: Vec<u64> = []
+    for set in s.twins {
+        let here: Vec<u32> = [k for k in set if k.to_u64() < in.len() && in[k.to_u64()]]
+        if here.len() < 2 { continue }
+        starts.push(out.len())
+        for k in here { out.push(k) }
+    }
+    (out, starts)
+}
+
+/// Selects all but the first of each set, except photos the user did something with. Says how it went.
+pub fn State.pick_extras(mut s: State) -> str {
+    let picked: Set<u32> = Set.new()
+    let first: u32 = 0
+    let left: u64 = 0
+    let next: u64 = 0
+    for i in 0..s.shown.len() {
+        if next < s.starts.len() && s.starts[next] == i {
+            next += 1
+            continue
+        }
+        let k = s.shown[i]
+        if s.cared_for(k) {
+            left += 1
+            continue
+        }
+        if first == 0 { first = k }
+        let _ = picked.insert(k)
+    }
+    if first == 0 { return if left > 0 { "Every extra has your stars, tags, album or edits. Select them yourself if you don’t need them." } else { "No extras here" } }
+    let n = picked.len()
+    s.only(first)
+    s.picked = move picked
+    if left == 0 { "${photos_text(n)} selected. Press A to archive." } else { "${photos_text(n)} selected. ${grouped(left)} with your stars, tags, album or edits left out." }
+}

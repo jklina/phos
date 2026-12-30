@@ -17,6 +17,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 10 | Portrait depth, fog, lamp | Built; needs the user's checks below |
 | 11 | AI access, titles, tags, the archive | Built; needs the user's checks below |
 | 12 | Search by content | Built; needs a try on the user's library |
+| 13 | Duplicates | Built; needs a try on the user's library |
 
 ## 0. Setup
 
@@ -314,6 +315,17 @@ Photos are found by what is in them, with MobileCLIP-S2 on this Mac. `native/sea
 - `MLFeatureValue`'s own cropping sets up the graphics chip for every picture; drawing it ourselves was over three times as fast and stopped memory from growing.
 
 **Not tried:** the user's own library, photos only in iCloud, and slowing down on a Mac that is really hot (the rule itself has a test).
+
+## 13. Duplicates
+
+`src/twins.blood` compares a 24 by 24 gray version of every photo, made in the same pass as search and kept in the `seen` table as `print-24`. Libraries looked at before this get one more pass.
+
+- Copies are at most 1.5 shades apart on average and 10 in any one place. On the stock photos, copies down to 480 pixels stayed under 1.2 and 8; a frame moved by half a percent reached 20, and pages of different text at least 26.
+- A large library takes 0.1 seconds to compare.
+- Very plain pictures, such as a blank page, are never called copies.
+- Core ML sometimes throws "Failed to add operation to E5 stream" on the graphics chip when the Mac is busy just after a build. That crashed a test, and could have crashed the app. Both models now try once more without the graphics chip. The cause wasn't found; the second try was tested by forcing the error.
+
+**Not tried:** the user's own library.
 
 ### Known gaps
 

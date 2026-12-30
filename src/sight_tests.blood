@@ -30,6 +30,7 @@ priv fn seen_library() -> State {
     for k in 1u32..41 {
         let part: f32 = match k { 5 => 0.3, 9 => 0.28, 7 => 0.22, 11 => 0.205, _ => 0.05 }
         s.sight.learn(k, pack_seen(arrow(1, 0, part)))
+        s.sight.prints.learn(k, [0 for _i in 0..PRINT_N])
     }
     s.sight.recount(s.assets)
     s

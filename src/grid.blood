@@ -23,7 +23,11 @@ pub fn ratio_of(w: f64, h: f64) -> f32 {
 }
 
 /// Lays `ratios` out in rows at least `target` high (less only for a photo wider than `width`).
-pub fn Grid.build(move ratios: Vec<f32>, width: f32, target: f32) -> Grid {
+pub fn Grid.build(move ratios: Vec<f32>, width: f32, target: f32) -> Grid { Grid.sets(move ratios, width, target, []) }
+
+/// The same with a new row at each of `starts`. The last row of each set isn't stretched.
+pub fn Grid.sets(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) -> Grid {
+    let next: u64 = 0
     let rows: Vec<Row> = []
     let y: f64 = 0.0
     let first: u64 = 0
@@ -33,6 +37,15 @@ pub fn Grid.build(move ratios: Vec<f32>, width: f32, target: f32) -> Grid {
         for i in 0..n {
             let r = ratios[i]
             let gaps = PHOTO_GAP * (i - first).to_f32()
+            while next < starts.len() && starts[next] < i { next += 1 }
+            if i > first && next < starts.len() && starts[next] == i {
+                let h = std.num.min(target, (width - PHOTO_GAP * (i - first - 1).to_f32()) / sum)
+                rows.push(Row { first, end: i, y, h })
+                y += (h + UNDER_H + ROW_GAP).to_f64()
+                first = i
+                sum = r
+                continue
+            }
             if i > first && (sum + r) * target + gaps > width {
                 let h = (width - PHOTO_GAP * (i - first - 1).to_f32()) / sum
                 rows.push(Row { first, end: i, y, h })

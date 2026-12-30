@@ -155,6 +155,10 @@ priv fn recall_seen(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fa
         let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
         if k != 0 { s.sight.learn(k, x.data) }
     }
+    for x in st.seen(PRINT_MODEL)? {
+        let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
+        if k != 0 { s.sight.prints.learn(k, x.data) }
+    }
     s.sight.recount(s.assets)
 }
 
@@ -420,31 +424,40 @@ priv fn read_text(mut s: State, mut words: Option<Words>, text: str) needs { Nat
     }
 }
 
+/// What was made of photos and isn't saved yet.
+priv struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [] }
+
 /// Saves what the model made of photos. Losing it only means looking at them again.
-priv fn keep_seen(mut d: Disk, mut fresh: Vec<SavedSeen>) needs { Native, std.sys.Fs } {
-    if fresh.is_empty() { return }
+priv fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
+    if fresh.seen.is_empty() { return }
     if d.store.take() is .Some(got) {
         let st = got
-        try { st.add_seen(SIGHT_MODEL, fresh)? } catch { e => log("seen: $e") }
+        try {
+            st.add_seen(SIGHT_MODEL, fresh.seen)?
+            st.add_seen(PRINT_MODEL, fresh.prints)?
+        } catch { e => log("seen: $e") }
         d.keep(.Some(st))
     }
-    fresh.clear()
+    fresh = Fresh {}
 }
 
 /// Takes in the photos the model has looked at.
-priv fn take_seen(mut s: State, mut d: Disk, mut fresh: Vec<SavedSeen>) needs { Native, std.sys.Fs } {
+priv fn take_seen(mut s: State, mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
     let key: u32 = 0
     let how: u32 = 0
     let v = Vec.filled<f32>(SIGHT_N, 0.0)
-    while Native.seen_next(mut key, mut how, mut v) == 1 {
+    let small = Vec.filled<u8>(PRINT_N, 0)
+    while Native.seen_next(mut key, mut how, mut v, mut small) == 1 {
         s.sight.landed()
         if how == SEEN_NO_MODEL { s.sight.broken = true }
         if how != SEEN_OK { continue }
         let data = pack_seen(v)
         s.sight.learn(key, data)
-        fresh.push(SavedSeen { photo: id_of(key), data })
+        s.sight.prints.learn(key, small)
+        fresh.seen.push(SavedSeen { photo: id_of(key), data })
+        fresh.prints.push(SavedSeen { photo: id_of(key), data: small.clone() })
     }
-    if fresh.len() >= 500 || s.sight.flying == 0 {
+    if fresh.seen.len() >= 500 || s.sight.flying == 0 {
         keep_seen(mut d, mut fresh)
         if !s.query_fold.is_empty() { s.refresh() }
     }
@@ -798,7 +811,7 @@ priv fn take_dropped(mut s: State) needs { Native } {
     s.take_files(paths)
 }
 
-priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link, mut fresh: Vec<SavedSeen>) -> bool needs { Native, std.sys.Fs } {
+priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link, mut fresh: Fresh) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
     while Native.next_event(mut ev) == 1 {
@@ -946,7 +959,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     for n in 4u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
     let looks = Looks {}
     let words: Option<Words> = .None
-    let fresh: Vec<SavedSeen> = []
+    let fresh = Fresh {}
     let drops: Option<bool> = .None
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -998,6 +1011,12 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             r.invalidate(ui.app.MAIN)
         }
         if s.open && s.recalled { for key in s.sight.more(s.assets) { Native.see(key) } }
+        if s.recalled && s.twins_due() {
+            let start = std.perf.now_ns()
+            s.find_twins()
+            log("${s.twins.len()} sets of copies in ${(std.perf.now_ns() - start) / 1_000_000} ms")
+            r.invalidate(ui.app.MAIN)
+        }
         // As a message, so that what it says goes away again after a while.
         if s.named is .Some(_) { let _ = r.send(mut s, ui.app.MAIN, .PresetNamed, on) }
         if s.out.over {
@@ -1072,8 +1091,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             r.wake_now()
             if settled == 5 { stage_later(mut s, scene) }
             if settled == 30 { log("scene ready") }
-            // The depth scenes also wait for the model.
-            if settled == if scene.starts_with("editdepth") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
+            // These also wait for a model.
+            if settled == if scene == "twins" || scene.starts_with("editdepth") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
                 let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(shot) }
                 return 0
             }
@@ -1294,6 +1313,9 @@ priv fn stage_scene(mut s: State, scene: str) {
         s.pick(s.shown[1], .Toggle)
         s.pick(s.shown[row.end - 1], .Toggle)
         s.scroll_to(row.y - 4.0)
+    } else if scene == "twins" {
+        s.source = .Duplicates
+        s.refresh()
     } else if scene == "sort" {
         s.menu = .Sort
     } else if scene == "limited" {
