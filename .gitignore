@@ -2,3 +2,4 @@ build/
 .DS_Store
 *.app/
 .blood/
+native/search-model/

@@ -190,7 +190,7 @@ priv fn rule(mut v: ui.View<Msg>) {
 priv fn search_box(s: State, mut v: ui.View<Msg>) {
     v.stack("search", fixed(183.0, 32.0)) { mut v =>
         let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(if s.query.is_empty() { MUTED } else { TEXT })), pad: ui.Insets { left: 9.0, right: 28.0, top: 7.0, bottom: 7.0, specified: true }, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("field") })
-        v.field("field", "Name or album", s.query, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.Search { text } }
+        v.field("field", "Search photos", s.query, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.Search { text } }
         if !s.query.is_empty() {
             v.row("end", ui.Box { align: .Center, justify: .End, pad: ui.Insets.xy(7.0, 0.0), ..ui.Box.fill() }) { mut v =>
                 v.col("clear", ui.Box { style: ring(mut v, v.scope_id().child("clear")), ..fixed(18.0, 18.0) }) { mut v =>
@@ -233,6 +233,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         source(s, mut v, "picks", .Picks, "flag", "Picks", s.picks)
         source(s, mut v, "rejected", .Rejected, "xmark", "Rejected", s.rejected)
         source(s, mut v, "archived", .Archived, "archivebox", "Archived", s.archive)
+        looking(s, mut v)
         if !s.albums.is_empty() {
             v.spacer("gap", .Fill, pt(12.0))
             heading(mut v, "Albums in Photos")
@@ -258,6 +259,19 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
             }
             source(s, mut v, "tag${t.id}", .Tag { id: t.id }, "tag", t.title, t.keys.len() - t.hidden)
         }
+    }
+}
+
+/// How far looking at the photos for search has come. A few new photos aren't worth a line.
+priv fn looking(s: State, mut v: ui.View<Msg>) {
+    if s.sight.broken || s.sight.left == 0 || (s.sight.left < 50 && !s.sight.off) { return }
+    let n = s.assets.len()
+    v.row("looking", ui.Box { h: pt(44.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            words(mut v, if s.sight.off { "Search is paused" } else { "Preparing search" }, 12.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, "${grouped(n - std.num.min(s.sight.left, n))} of ${grouped(n)}", 12.0, ui.FACE_REGULAR, MUTED)
+        }
+        button(mut v, "pause", if s.sight.off { "Resume" } else { "Pause" }, ButtonLook { h: 26.0 }, .SeeSwitch)
     }
 }
 
@@ -337,7 +351,7 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
         if s.filtered() {
             words(mut v, "No photos match", 15.0, ui.FACE_SEMIBOLD, TEXT)
             let busy = s.names_busy && !s.query.is_empty()
-            let why = if busy { "Still reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}." } else { "Try a lower rating, a different flag or another search." }
+            let why = if busy { "Still reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}." } else if s.sight.left > 0 && !s.sight.broken && !s.query.is_empty() { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "Try a lower rating, a different flag or another search." }
             words(mut v, why, 13.0, ui.FACE_REGULAR, MUTED)
             button(mut v, "clear", "Clear filters", ButtonLook {}, .ClearFilters)
         } else {

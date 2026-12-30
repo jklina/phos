@@ -25,6 +25,9 @@ pub struct SavedPreset { pub id: u32, pub name: str, pub kind: u32 = 0, pub edit
 pub struct SavedAct { pub n: u32, pub at: i64, pub app: str, pub text: str, pub undone: bool, pub changes: Vec<SavedChange> = [] }
 pub struct SavedChange { pub what: u32, pub photo: str, pub id: u32, pub was: str, pub now: str }
 
+/// What a model made of a photo; see `Sight`. Each model has its own.
+pub struct SavedSeen { pub photo: str, pub data: Vec<u8> }
+
 /// History steps kept for each photo.
 pub const STEPS_KEPT: u64 = 200
 
@@ -40,6 +43,7 @@ CREATE TABLE IF NOT EXISTS look(id INTEGER PRIMARY KEY, dims INTEGER NOT NULL, n
 CREATE TABLE IF NOT EXISTS title(photo TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS act(n INTEGER PRIMARY KEY, at INTEGER NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, undone INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS act_change(act INTEGER NOT NULL, seq INTEGER NOT NULL, what INTEGER NOT NULL, photo TEXT NOT NULL, id INTEGER NOT NULL, was TEXT NOT NULL, now TEXT NOT NULL, PRIMARY KEY(act, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS seen(photo TEXT NOT NULL, model TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(photo, model)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
 
@@ -199,6 +203,22 @@ pub fn Store.pref(mut s: Store, key: str) -> str needs { std.sys.Fs } fails { bs
 
 pub fn Store.set_pref(mut s: Store, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = s.db.exec_params("INSERT OR REPLACE INTO pref(key, value) VALUES(?, ?)", [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)])?
+}
+
+/// What `model` made of each photo.
+pub fn Store.seen(mut s: Store, model: str) -> Vec<SavedSeen> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params("SELECT photo, data FROM seen WHERE model = ?", [bsqlite.OwnedVal.text(model)])?
+    let out: Vec<SavedSeen> = Vec.with_capacity<SavedSeen>(rows.rows.len())
+    for r in rows.rows { if r.vals[1] is .Blob(b) { out.push(SavedSeen { photo: text_at(r, 0), data: b.clone() }) } }
+    out
+}
+
+pub fn Store.add_seen(mut s: Store, model: str, seen: [SavedSeen]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        for x in seen {
+            let _ = tx.exec_params("INSERT OR REPLACE INTO seen(photo, model, data) VALUES(?, ?, ?)", [bsqlite.OwnedVal.text(x.photo), bsqlite.OwnedVal.text(model), .Blob(x.data.clone())])?
+        }
+    })?
 }
 
 /// Every photo's current edit.

@@ -221,9 +221,22 @@ priv fn State.album_keys(s: State, name: str) -> Vec<u32> needs { Native } fails
     out
 }
 
+/// The description `find_photos` is asked for, as `Sight` knows it.
+pub fn State.looks_like(s: State, v: std.json.Value) -> str needs { Native } {
+    let _ = s
+    if v.get_view("looks_like") is .Some(x) { folded(std.text.trim(x.as_str() ?? "")) } else { "" }
+}
+
 priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) -> str needs { Native } fails { Bad } {
-    only(v, ["text", "album", "tag", "from", "to", "min_rating", "max_rating", "flag", "favorite", "edited", "untagged", "archived", "sort", "limit", "offset"])?
+    only(v, ["text", "looks_like", "album", "tag", "from", "to", "min_rating", "max_rating", "flag", "favorite", "edited", "untagged", "archived", "sort", "limit", "offset"])?
     let query = folded(text_in(v, "text")?)
+    let alike = s.looks_like(v)
+    if has(v, "looks_like") {
+        let _ = text_in(v, "looks_like")?
+        if alike.len() < DESCRIBED_LEAST { fail Bad.Because { why: "\"looks_like\" is a short description, such as \"dog on a beach\"." } }
+        if s.sight.broken || !s.sight.knows(alike) { fail Bad.Because { why: "Searching by content isn’t available right now. Use view_photos instead." } }
+    }
+    let ranks = if alike.is_empty() { [] } else { s.sight.rank(alike, s.at.len()) }
     let from = text_in(v, "from")?
     let to = text_in(v, "to")?
     let lo = num_in(v, "min_rating", 0.0, 0.0, 5.0)?.to_u8()
@@ -260,6 +273,7 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         if has(v, "favorite") && bool_in(v, "favorite", true)? != s.favorite(key) { continue }
         if has(v, "edited") && bool_in(v, "edited", true)? != s.is_edited(key) { continue }
         if has(v, "untagged") && bool_in(v, "untagged", true)? == any_tag[k] { continue }
+        if !alike.is_empty() && ranks[k] == 0 { continue }
         if !query.is_empty() && !std.text.contains(s.names[k], query) && !std.text.contains(s.title_folds[k], query) { continue }
         if !from.is_empty() || !to.is_empty() {
             // Dates written this way sort like the times they stand for.
@@ -269,6 +283,7 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         }
         hits.push(key)
     }
+    if sort.is_empty() && !alike.is_empty() { hits = by_fit(hits, ranks) }
     if sort == "rating" {
         let by: Vec<u32> = []
         for down in 0u8..6u8 { for k in hits { if s.mark(k).rating == 5 - down { by.push(k) } } }
@@ -281,7 +296,7 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         photos.push(s.photo_json(hits[i]))
     }
     if end > offset { s.list_act(at, app, end - offset) }
-    let note = if s.names_busy && !query.is_empty() { "\"note\":\"Safelight is still reading filenames, so some matches may be missing.\"," } else { "" }
+    let note = if s.names_busy && !query.is_empty() { "\"note\":\"Safelight is still reading filenames, so some matches may be missing.\"," } else if !alike.is_empty() && s.sight.left > 0 { "\"note\":\"Safelight hasn't looked at ${s.sight.left} of the photos yet, so some matches may be missing.\"," } else { "" }
     "{\"total\":${hits.len()},\"offset\":$offset,$note\"photos\":[\n$photos]}"
 }
 

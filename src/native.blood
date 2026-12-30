@@ -24,6 +24,12 @@ pub const EV_MENU: u32 = 16
 pub const EV_DEPTH: u32 = 17
 pub const EV_PEEK: u32 = 18
 pub const EV_DELETED: u32 = 19
+pub const EV_SEEN: u32 = 20
+pub const EV_TEXT: u32 = 21
+
+/// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
+pub const SEEN_OK: u32 = 1
+pub const SEEN_NO_MODEL: u32 = 2
 
 /// What `Native.depth_want` says, `SL_DEPTH_*` in C.
 pub const DEPTH_NONE: u32 = 0
@@ -78,6 +84,11 @@ pub extern service Native {
     fn photo_close() = "sl_photo_close"
     fn delete_photos(keys: [u32]) = "sl_delete_photos"
     fn peek(key: u32, long_edge: u32) = "sl_peek"
+    fn see(key: u32) = "sl_see"
+    fn seen_next(mut key: u32, mut how: u32, mut out: [f32]) -> u32 = "sl_seen_next"
+    fn seen_workers(cores: u32, heat: u32, saving: u32) -> u32 = "sl_seen_workers"
+    fn text_want(tokens: [i32], ask: u32) = "sl_text_want"
+    fn text_take(ask: u32, mut out: [f32]) -> u32 = "sl_text_take"
     fn render_ms() -> f64 = "sl_render_ms"
     fn export_open(key: u32) -> u32 = "sl_export_open"
     fn export_save(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: [u8], stem: [u8], png: u32, quality: f32) = "sl_export_save"

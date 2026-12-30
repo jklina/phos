@@ -202,7 +202,7 @@ test "Find goes to the search field from any screen" {
     let k = Keys.new(at_screen(.Edit))
     k.send(.Find)
     k.turn()
-    assert k.a.s.screen is .Library && k.said().starts_with("Name or album")
+    assert k.a.s.screen is .Library && k.said().starts_with("Search photos")
 }
 
 test "VoiceOver hears messages, and photos chosen by keyboard" {

@@ -16,6 +16,7 @@ The design exists as a working HTML mockup. The app itself has not been started.
 | `docs/image-pipeline.md` | Adjustment order and formulas, edit format, presets | Milestone 4 |
 | `docs/import.md` | `.cube` and Lightroom `.xmp` rules | Milestone 6 |
 | `fixtures/` | Sample files and expected results; see its README | Milestones 4 and 6 |
+| `native/search-model/` | The search model, not in git; `scripts/get-search-model.sh` gets it | When building on another Mac |
 | `mockups/index.html` | The clickable mockup; opens in Safari, no server needed | Whenever behaviour is unclear |
 
 If two sources disagree: the specs in `docs/` win over the mockup, except for image math, where `mockups/js/engine.js` wins.

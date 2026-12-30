@@ -149,9 +149,19 @@ priv fn recall_names(mut s: State, mut st: Store) needs { Native, std.sys.Fs } f
     }
 }
 
+/// What the search model made of the photos in earlier runs.
+priv fn recall_seen(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    for x in st.seen(SIGHT_MODEL)? {
+        let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
+        if k != 0 { s.sight.learn(k, x.data) }
+    }
+    s.sight.recount(s.assets)
+}
+
 priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
     let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
     s.ai = st.pref("ai")? == "on"
+    s.sight.off = st.pref("search")? == "paused"
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
@@ -199,6 +209,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pref("thumb", "${s.target.to_u32()}")?
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
             st.set_pref("export_dir", s.out.dir)?
+            st.set_pref("search", if s.sight.off { "paused" } else { "" })?
             st.set_pref("ai", if s.ai { "on" } else { "off" })?
             st.set_pref("window_w", "${s.win.w.to_u32()}")?
             st.set_pref("window_h", "${s.win.h.to_u32()}")?
@@ -391,7 +402,55 @@ priv fn export_path() -> str needs { Native } {
     text_of(buf, n)
 }
 
-priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.sys.Fs, ui.desktop.Host } {
+/// Has the model turn a description into numbers, which come back with `EV_TEXT`.
+priv fn read_text(mut s: State, mut words: Option<Words>, text: str) needs { Native, std.sys.Fs } {
+    if words is .None {
+        let buf = Vec.filled<u8>(4096, 0)
+        let n = Native.app_path(mut buf)
+        let app = text_of(buf, n)
+        try { words = .Some(Words.new(std.sys.Fs.read_text("$app/Contents/Resources/Search-merges.txt")?)) } catch { _ => {
+            log("search words: can't be read")
+            s.sight.broken = true
+        } }
+    }
+    if words is .Some(w) {
+        let ask = s.sight.ask(text)
+        // The model was made with captions, so it does better with one.
+        Native.text_want(w.pieces("a photo of $text"), ask)
+    }
+}
+
+/// Saves what the model made of photos. Losing it only means looking at them again.
+priv fn keep_seen(mut d: Disk, mut fresh: Vec<SavedSeen>) needs { Native, std.sys.Fs } {
+    if fresh.is_empty() { return }
+    if d.store.take() is .Some(got) {
+        let st = got
+        try { st.add_seen(SIGHT_MODEL, fresh)? } catch { e => log("seen: $e") }
+        d.keep(.Some(st))
+    }
+    fresh.clear()
+}
+
+/// Takes in the photos the model has looked at.
+priv fn take_seen(mut s: State, mut d: Disk, mut fresh: Vec<SavedSeen>) needs { Native, std.sys.Fs } {
+    let key: u32 = 0
+    let how: u32 = 0
+    let v = Vec.filled<f32>(SIGHT_N, 0.0)
+    while Native.seen_next(mut key, mut how, mut v) == 1 {
+        s.sight.landed()
+        if how == SEEN_NO_MODEL { s.sight.broken = true }
+        if how != SEEN_OK { continue }
+        let data = pack_seen(v)
+        s.sight.learn(key, data)
+        fresh.push(SavedSeen { photo: id_of(key), data })
+    }
+    if fresh.len() >= 500 || s.sight.flying == 0 {
+        keep_seen(mut d, mut fresh)
+        if !s.query_fold.is_empty() { s.refresh() }
+    }
+}
+
+priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Words>) needs { Native, std.sys.Fs, ui.desktop.Host } {
     let todo = std.mem.take(mut s.todo)
     for t in todo {
         match t {
@@ -417,6 +476,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.s
                             recall_names(mut s, mut st)?
                             recall_presets(mut s, mut st)?
                             recall_acts(mut s, mut st)?
+                            recall_seen(mut s, mut st)?
                         }
                     } catch { e => {
                         log("database: $e")
@@ -465,6 +525,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.s
                 if !s.query.is_empty() { s.refresh() }
                 d.save(mut s, t.clone())
             }
+            .ReadText { text } => if s.sight.wants(text) { read_text(mut s, mut words, text) }
             .CopyCommand => Native.copy_text(std.bytes.of_str(s.ai_command).view_of())
             .DeletePhotos { keys } => Native.delete_photos(keys)
             .ChooseFiles => choose_files(mut s)
@@ -737,7 +798,7 @@ priv fn take_dropped(mut s: State) needs { Native } {
     s.take_files(paths)
 }
 
-priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link) -> bool needs { Native, std.sys.Fs } {
+priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link, mut fresh: Vec<SavedSeen>) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
     while Native.next_event(mut ev) == 1 {
@@ -747,6 +808,12 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_MENU { chosen.push(ev.status) }
         if ev.kind == EV_DEPTH { deep.push(ev.count.to_u32()) }
         if ev.kind == EV_FILES { take_dropped(mut s) }
+        if ev.kind == EV_SEEN { take_seen(mut s, mut d, mut fresh) }
+        if ev.kind == EV_TEXT {
+            let v = Vec.filled<f32>(SIGHT_N, 0.0)
+            if Native.text_take(ev.status, mut v) == 0 { v.clear() }
+            s.heard(ev.status, move v)
+        }
         if ev.kind == EV_PEEK { link.peeked(ev) }
         if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
@@ -878,6 +945,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let tiles: Vec<TileSlot> = []
     for n in 4u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
     let looks = Looks {}
+    let words: Option<Words> = .None
+    let fresh: Vec<SavedSeen> = []
     let drops: Option<bool> = .None
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -909,7 +978,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
         ) { break }
         if told == 0 && s.recalled { told = last_act(s) + 1 }
-        if drain(mut s, mut d, mut waiting, mut chosen, mut deep, mut link) { r.invalidate(ui.app.MAIN) }
+        if drain(mut s, mut d, mut waiting, mut chosen, mut deep, mut link, mut fresh) { r.invalidate(ui.app.MAIN) }
         for item in chosen { if s.menu_msg(item) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, m.clone(), on) } }
         chosen.clear()
         if !s.delete_news.is_empty() { let _ = r.send(mut s, ui.app.MAIN, .Deleted, on) }
@@ -924,10 +993,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             r.invalidate(ui.app.MAIN)
         }
         while !s.todo.is_empty() {
-            carry_out(mut s, mut d, mut looks)
+            carry_out(mut s, mut d, mut looks, mut words)
             s.follow()  // the library may have lost the open photo
             r.invalidate(ui.app.MAIN)
         }
+        if s.open && s.recalled { for key in s.sight.more(s.assets) { Native.see(key) } }
         // As a message, so that what it says goes away again after a while.
         if s.named is .Some(_) { let _ = r.send(mut s, ui.app.MAIN, .PresetNamed, on) }
         if s.out.over {
@@ -1011,7 +1081,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     }
     Native.export_stop(1)
     s.wrap_up()
-    carry_out(mut s, mut d, mut looks)
+    carry_out(mut s, mut d, mut looks, mut words)
+    keep_seen(mut d, mut fresh)
     if s.open { d.save(mut s, .SavePrefs) }
     0
 }
@@ -1075,6 +1146,11 @@ priv fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
         on(mut s, .Ask { dialog: .Keys }, mut cmds)
     } else if scene == "nomatch" {
         s.query = "zzz"
+    } else if scene == "content" {
+        s.query = "Coffee"
+    } else if scene == "paused" {
+        s.sight.off = true
+        s.sight.left = 18400
     } else if scene == "search" {
         s.query = "BÝ"
     }

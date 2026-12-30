@@ -302,6 +302,17 @@ Open checks, for the user: connect Claude Code; ask it to tag and edit a few pho
 
 Added after: deleting archived photos, through Recently Deleted. The rules around it have a unit test. **Not tried:** the deletion itself, which needs a real library; open check for the user: delete one unwanted photo, then recover it.
 
+### 12. Search by content
+
+Photos are found by what is in them, with MobileCLIP-S2 on this Mac. `native/search.m` runs the model, `src/sight.blood` does the rest: words to numbers, matching and ranking. Results are in the `seen` table under the model's name, so that another model, such as one that grades photos, can keep its own next to them.
+
+- The model is 200 MB and isn't in git. `scripts/get-search-model.sh` downloads it, checks it against `native/search-model.sha256` and compiles it; `run.sh` calls that when it is missing. Its license is in `native/Search-LICENSE.txt`: this version may be used and passed on, Apple's newer ones are for research only.
+- A photo matches at 0.20 or more and at most 0.09 below the best. This was set on 26 stock photos and may need tuning on a real library.
+- Measured with tens of thousands of copies of the stock photos: about 540 a second with 6 workers, 240 MB of memory, 9 ms a search, 30 MB in the database.
+- `MLFeatureValue`'s own cropping sets up the graphics chip for every picture; drawing it ourselves was over three times as fast and stopped memory from growing.
+
+**Not tried:** the user's own library, photos only in iCloud, and slowing down on a Mac that is really hot (the rule itself has a test).
+
 ### Known gaps
 
 From Blood 0.0.26:
@@ -314,6 +325,7 @@ In Safelight:
 - Depth is an estimate. Glass, mirrors, and thin branches or hair against a bright sky can be lit wrongly at strong settings.
 - Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
+- Search by content guesses. It can miss things or show wrong matches, doesn't know people by name, and reads text in photos poorly. A photo changed in Apple Photos isn't looked at again.
 - Place names aren't shown. Looking them up would send locations off the Mac.
 - Safelight albums can't be renamed or deleted. Undo removes an album an AI app made.
 - Edits can't be moved to another Mac, and there is no backup besides that of the Mac itself.

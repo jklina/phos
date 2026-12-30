@@ -225,6 +225,12 @@ priv fn Link.start(mut l: Link, mut s: State) needs { Native, std.sys.Clock } {
         if app.is_empty() { app = "An AI app" }
         let tool = if v.get_view("tool") is .Some(x) { x.as_str() ?? "" } else { "" }
         let args = v.get("args")?
+        // A description takes the model a moment. This call is tried again when it is done.
+        if tool == "find_photos" {
+            let text = s.looks_like(args)
+            if s.sight.wants(text) { s.todo.push(.ReadText { text: text.clone() }) }
+            if text.len() >= DESCRIBED_LEAST && !s.sight.broken && !s.sight.knows(text) && std.perf.now_ns() - l.calls[0].since < WAIT_NS { return }
+        }
         let got = s.answer(app, tool, args, std.sys.Clock.wall().ns / 1_000_000_000)
         if got is .View { keys, edited, edge } { l.job = .Some(Job { app, keys: keys.clone(), edited, edge }) }
         got

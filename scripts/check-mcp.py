@@ -144,6 +144,23 @@ try:
     ok("without metadata", all(b"Exif" not in p and b"GPS" not in p for p in plain))
     ok("1024 at most", max(size(m.good("view_photos", ids=[ids[0]], size=1024)[0])) == 1024)
 
+    def like(text, **more):
+        """The filenames found, once the copy has looked at all its photos."""
+        end = time.time() + 40
+        while True:
+            r = json.loads(m.good("find_photos", looks_like=text, **more))
+            if "note" not in r or time.time() > end:
+                return [p["file"] for p in r["photos"]]
+            time.sleep(0.5)
+    ok("finds a dog by what it looks like", like("dog running on the beach") == ["Beach run"])
+    ok("finds both cats", set(like("Cat")) == {"Evening sun", "Tabby on the sill"}, like("Cat"))
+    ok("finds both coffees", set(like("coffee")) == {"Morning coffee", "Two coffees"}, like("coffee"))
+    ok("finds no airplane", like("airplane") == [], like("airplane"))
+    ok("together with a date", like("cat", to="1999") == [])
+    m.bad("find_photos", "short description", looks_like="x")
+    n = db("SELECT count(*), min(length(data)), max(length(data)) FROM seen WHERE model = 'mobileclip-s2'")
+    ok("what the model saw is saved", n and n[0] == (total, 512, 512), n)
+
     m.good("update_photos", changes=[{"ids": [ids[0]], "title": "Glimmering shore", "rating": 5}, {"ids": ids, "add_tags": ["Trip", "outdoors"], "flag": "pick"}])
     got = json.loads(m.good("find_photos", tag="trip", min_rating=5))["photos"]
     ok("title, stars, tags and flag are set", len(got) == 1 and got[0]["title"] == "Glimmering shore" and got[0]["tags"] == ["Trip", "outdoors"] and got[0]["flag"] == "pick", got)

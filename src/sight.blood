@@ -1,0 +1,269 @@
+/// Finding photos by what is in them. A model (native/search.m) turns every photo, once, and what is
+/// typed into `SIGHT_N` numbers; the more they point the same way, the better they fit together.
+/// The photos' numbers are kept in the database under the model's name, so other models can keep theirs
+/// next to them.
+namespace safelight
+
+pub const SIGHT_N: u64 = 512
+pub const SIGHT_MODEL: str = "mobileclip-s2"
+
+/// A photo has to fit at least this well, and not much worse than the best one. Tried on the stock
+/// photos: what fits scores 0.20 to 0.34, what doesn't mostly under 0.19.
+priv const FIT_LEAST: f32 = 0.2
+priv const FIT_BEHIND: f32 = 0.09
+
+/// Photos being looked at at once, and when to add more.
+priv const FLYING_MOST: u64 = 96
+priv const FLYING_LOW: u64 = 48
+/// Descriptions remembered.
+priv const HEARD_MOST: u64 = 24
+/// Fewer letters than this say too little.
+pub const DESCRIBED_LEAST: u64 = 3
+
+pub struct Heard { pub text: str, pub v: Vec<f32> }
+
+pub struct Sight {
+    /// The user paused it.
+    pub off: bool = false
+    /// The model doesn't work on this Mac.
+    pub broken: bool = false
+    /// `SIGHT_N` bytes for each photo seen, 128 being zero, and how long each row is.
+    rows: Vec<u8> = []
+    long: Vec<f32> = []
+    row_keys: Vec<u32> = []
+    /// Where each key's row is, plus 1.
+    row_at: Vec<u32> = []
+    /// Asked for in this run, by key.
+    asked: Vec<bool> = []
+    /// Photos passed by, counted from the newest.
+    next: u64 = 0
+    pub flying: u64 = 0
+    /// Photos not seen yet.
+    pub left: u64 = 0
+    heard: Vec<Heard> = []
+    /// Descriptions being turned into numbers.
+    pub waiting: Vec<(u32, str)> = []
+    asks: u32 = 0
+    /// The last answer of `rank`, for which text and how many rows.
+    ranks: Vec<u32> = []
+    ranks_text: str = ""
+    ranks_rows: u64 = 0
+}
+
+// ---- the photos ----
+
+/// The numbers of one photo as they are saved.
+pub fn pack_seen(v: [f32]) -> Vec<u8> {
+    let most: f32 = 0.0
+    for x in v { most = std.f32.max(most, std.f32.abs(x)) }
+    let by = if most > 0.0 { 127.0 / most } else { 0.0 }
+    [(std.f32.round(x * by) + 128.0).to_u8() for x in v]
+}
+
+pub fn Sight.has(g: Sight, key: u32) -> bool { key.to_u64() < g.row_at.len() && g.row_at[key.to_u64()] != 0 }
+
+/// Takes in what `pack_seen` made.
+pub fn Sight.learn(mut g: Sight, key: u32, data: [u8]) {
+    if data.len() != SIGHT_N || g.has(key) { return }
+    let sum: i64 = 0
+    for b in data { sum += (b.to_i64() - 128) * (b.to_i64() - 128) }
+    if sum == 0 { return }
+    while g.row_at.len() <= key.to_u64() { g.row_at.push(0) }
+    for b in data { g.rows.push(b) }
+    g.long.push(std.f32.sqrt(sum.to_f32()))
+    g.row_keys.push(key)
+    g.row_at[key.to_u64()] = g.row_keys.len().to_u32()
+}
+
+/// The library was read, again perhaps: new photos have to be looked at.
+pub fn Sight.recount(mut g: Sight, assets: [Asset]) {
+    g.next = 0
+    g.left = 0
+    for a in assets { if !g.has(a.key) { g.left += 1 } }
+}
+
+/// Which photos to look at now, newest first.
+pub fn Sight.more(mut g: Sight, assets: [Asset]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if g.off || g.broken || g.flying > FLYING_LOW { return out }
+    while g.next < assets.len() && g.flying < FLYING_MOST {
+        let key = assets[assets.len() - 1 - g.next].key
+        g.next += 1
+        while g.asked.len() <= key.to_u64() { g.asked.push(false) }
+        if g.has(key) || g.asked[key.to_u64()] { continue }
+        g.asked[key.to_u64()] = true
+        g.flying += 1
+        out.push(key)
+    }
+    out
+}
+
+/// One of `more` came back.
+pub fn Sight.landed(mut g: Sight) {
+    if g.flying > 0 { g.flying -= 1 }
+    if g.left > 0 { g.left -= 1 }
+}
+
+// ---- descriptions ----
+
+pub fn Sight.knows(g: Sight, text: str) -> bool {
+    for h in g.heard { if h.text == text { return true } }
+    false
+}
+
+/// Whether `text` still has to be asked for.
+pub fn Sight.wants(g: Sight, text: str) -> bool {
+    if g.broken || text.len() < DESCRIBED_LEAST || g.knows(text) { return false }
+    for w in g.waiting { if w.1 == text { return false } }
+    true
+}
+
+/// A number to ask for `text` by.
+pub fn Sight.ask(mut g: Sight, text: str) -> u32 {
+    g.asks += 1
+    g.waiting.push((g.asks, text.clone()))
+    g.asks
+}
+
+/// The answer to `ask`, empty when it failed. Returns the text.
+pub fn Sight.hear(mut g: Sight, ask: u32, move v: Vec<f32>) -> str {
+    let text = ""
+    for w in g.waiting { if w.0 == ask { text = w.1.clone() } }
+    g.waiting.retain { w => w.0 != ask }
+    if text.is_empty() { return text }
+    if v.is_empty() { g.broken = true }
+    g.heard.push(Heard { text: text.clone(), v })
+    if g.heard.len() > HEARD_MOST {
+        let old = g.heard[0].text.clone()
+        g.heard.retain { h => h.text != old }
+    }
+    text
+}
+
+/// How well each photo fits `text`, by key, in millionths; 0 for the ones that don't.
+pub fn Sight.rank(mut g: Sight, text: str, size: u64) -> Vec<u32> {
+    if text == g.ranks_text && g.ranks_rows == g.row_keys.len() && g.ranks.len() == size { return g.ranks.clone() }
+    let out = Vec.filled<u32>(size, 0)
+    let at: Option<u64> = .None
+    for i in 0..g.heard.len() { if g.heard[i].text == text && g.heard[i].v.len() == SIGHT_N { at = .Some(i) } }
+    // Not kept, as the answer may be on its way.
+    let .Some(ix) = at else { return out }
+    // Whole numbers are quicker to add up.
+    let q: Vec<i32> = [std.f32.round(x * 4096.0).to_i32() for x in g.heard[ix].v]
+    let shift: i32 = 0
+    for x in q { shift += x * 128 }
+    let fits: Vec<f32> = Vec.with_capacity<f32>(g.row_keys.len())
+    let best: f32 = 0.0
+    for r in 0..g.row_keys.len() {
+        let row = g.rows[r * SIGHT_N..(r + 1) * SIGHT_N]
+        let sum: i32 = 0
+        for i in 0..SIGHT_N { sum += row[i].to_i32() * q[i] }
+        let fit = (sum - shift).to_f32() / 4096.0 / g.long[r]
+        // Photos that are gone don't set the bar.
+        if g.row_keys[r].to_u64() < size { best = std.f32.max(best, fit) }
+        fits.push(fit)
+    }
+    let least = std.f32.max(FIT_LEAST, best - FIT_BEHIND)
+    for r in 0..fits.len() {
+        let k = g.row_keys[r].to_u64()
+        if k < size && fits[r] >= least { out[k] = (fits[r] * 1_000_000.0).to_u32() }
+    }
+    g.ranks = out.clone()
+    g.ranks_text = text.clone()
+    g.ranks_rows = g.row_keys.len()
+    out
+}
+
+/// `keys` with the best fit first.
+pub fn by_fit(keys: [u32], ranks: [u32]) -> Vec<u32> {
+    let all: Vec<(u32, u32)> = [(ranks[k.to_u64()], k) for k in keys]
+    // The sort keeps the order of equals.
+    all.sort_by { (a: (u32, u32), b: (u32, u32)) -> std.Ordering => b.0.cmp(a.0) }
+    [x.1 for x in all]
+}
+
+// ---- words ----
+
+/// CLIP's way of cutting text into numbered pieces: letters that often go together are joined, in the
+/// order of its list of merges. A piece that ends a word has "</w>" after it.
+pub struct Words { merges: Map<str, u32> = Map.new() }
+
+priv const PIECES_MOST: u64 = 77
+priv const TEXT_START: i32 = 49406
+priv const TEXT_END: i32 = 49407
+
+/// `list` is the merges file: a first line about the version, then two pieces a line.
+pub fn Words.new(list: str) -> Words {
+    let out = Words {}
+    let n: u32 = 0
+    for line in std.text.split(list, "\n") {
+        if n > 0 && !line.is_empty() { out.merges.insert(line.clone(), n - 1) }
+        n += 1
+    }
+    out
+}
+
+priv fn plain(x: u32) -> bool { (x >= 33 && x <= 126) || (x >= 161 && x <= 172) || x >= 174 }
+
+/// A byte's number, and the character that stands for it in the list.
+priv fn byte_piece(b: u8) -> (u32, str) {
+    let n = b.to_u32()
+    let before: u32 = 0
+    for x in 0u32..n { if plain(x) { before += 1 } }
+    let s = ""
+    if plain(n) {
+        std.text.push_scalar(mut s, n)
+        return (before, s)
+    }
+    // The others come after the 188 plain ones, and look like the characters from 256 on.
+    std.text.push_scalar(mut s, 256 + n - before)
+    (188 + n - before, s)
+}
+
+priv fn Words.word(w: Words, bytes: [u8], mut out: Vec<i32>) {
+    let parts: Vec<(u32, str)> = [byte_piece(b) for b in bytes]
+    if parts.is_empty() { return }
+    let end = parts.len() - 1
+    parts[end] = (parts[end].0 + 256, "${parts[end].1}</w>")
+    while parts.len() > 1 {
+        let best = std.u32.MAX
+        for i in 0..parts.len() - 1 {
+            let r = w.merges.get("${parts[i].1} ${parts[i + 1].1}") ?? std.u32.MAX
+            best = std.num.min(best, r)
+        }
+        if best == std.u32.MAX { break }
+        let joined: Vec<(u32, str)> = []
+        let i: u64 = 0
+        while i < parts.len() {
+            if i + 1 < parts.len() && (w.merges.get("${parts[i].1} ${parts[i + 1].1}") ?? std.u32.MAX) == best {
+                joined.push((512 + best, "${parts[i].1}${parts[i + 1].1}"))
+                i += 2
+            } else {
+                joined.push(parts[i].clone())
+                i += 1
+            }
+        }
+        parts = move joined
+    }
+    for p in parts { out.push(p.0.to_i32()) }
+}
+
+/// Letters stay together, other signs too, and digits go one by one.
+priv fn kind(x: u8) -> u32 { if x <= 32 { 0 } else if (x >= 'a' && x <= 'z') || x >= 128 { 1 } else if x >= '0' && x <= '9' { 2 } else { 3 } }
+
+/// The numbers the model takes for `text`, which is in small letters.
+pub fn Words.pieces(w: Words, text: str) -> Vec<i32> {
+    let out: Vec<i32> = [TEXT_START]
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < b.len() {
+        let is = kind(b[i])
+        let to = i + 1
+        while is != 2 && to < b.len() && kind(b[to]) == is { to += 1 }
+        if is != 0 { w.word(b[i..to], mut out) }
+        i = to
+    }
+    out.truncate(PIECES_MOST - 1)
+    out.push(TEXT_END)
+    out
+}

@@ -25,6 +25,8 @@ enum {
     SL_EV_DEPTH = 17,    // count: the image whose depth map is done; status 0: it couldn't be made
     SL_EV_PEEK = 18,     // status: key; count: the image, yours to drop, or 0; total: 1 when there is only a small one here
     SL_EV_DELETED = 19,  // status: 0 done, 1 the user said no, 2 Photos doesn't allow it for some, 3 failed; count: photos
+    SL_EV_SEEN = 20,     // sl_seen_next has something
+    SL_EV_TEXT = 21,     // status: the number given to sl_text_want; sl_text_take has it
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -80,6 +82,21 @@ void     sl_photo_close(void);
 // the photos in Recently Deleted. Ends with SL_EV_DELETED.
 void     sl_delete_photos(const uint32_t *keys, uint64_t n);
 void     sl_peek(uint32_t key, uint32_t long_edge);
+
+// ---- finding photos by what is in them (search.m) ----
+// Turns pictures and descriptions into SL_SEEN_N numbers, at length 1. The more a description fits a
+// picture, the larger the sum of their products.
+enum { SL_SEEN_N = 512 };
+enum { SL_SEEN_NO_PICTURE = 0, SL_SEEN_OK = 1, SL_SEEN_NO_MODEL = 2 };
+// Looks at one photo in the background, from what is on this Mac: nothing is downloaded.
+void     sl_see(uint32_t key);
+uint32_t sl_seen_next(uint32_t *key, uint32_t *how, float *out, uint64_t cap);  // 1 per photo, in any order
+// How many photos are looked at at once: 0 to stop for now. heat: NSProcessInfoThermalState, 0 to 3;
+// saving: Low Power Mode. Followed by itself; here for the tests.
+uint32_t sl_seen_workers(uint32_t cores, uint32_t heat, uint32_t saving);
+// tokens: at most 77, see src/sight.blood. ask: any number, which comes back with SL_EV_TEXT.
+void     sl_text_want(const int32_t *tokens, uint64_t n, uint32_t ask);
+uint32_t sl_text_take(uint32_t ask, float *out, uint64_t cap);  // 0 when it couldn't be done
 
 // ---- the image engine (render.m) ----
 // Preview, thumbnails, preset tiles and export all go through the same shader.

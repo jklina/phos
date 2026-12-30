@@ -110,6 +110,8 @@ pub enum Todo {
     /// Asks macOS to move these to Recently Deleted in Photos.
     DeletePhotos { keys: Vec<u32> }
     SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
+    /// Turns a description into numbers for `State.sight`.
+    ReadText { text: str }
     SavePrefs
     /// Loads the photo for editing, and its history.
     OpenPhoto { key: u32 }
@@ -151,6 +153,8 @@ pub enum Msg {
     MinStars { n: u8 }
     Search { text: str }
     ClearFilters
+    /// Pauses looking at photos for search, or goes on.
+    SeeSwitch
     /// Rates one photo; its current rating again clears it.
     Star { key: u32, n: u8 }
     /// Rates the selection.
@@ -240,6 +244,7 @@ pub struct State {
     /// What is typed in the search field, and its folded form that names are matched with.
     pub query: str = ""
     pub query_fold: str = ""
+    pub sight: Sight = Sight {}
 
     /// What the user said about each photo, by key.
     pub marks: Vec<Mark> = []
@@ -426,6 +431,8 @@ fn State.refilter(mut s: State) {
     }
     let found = s.search()
     let searching = !s.query_fold.is_empty()
+    let fold = s.query_fold.clone()
+    let ranks = if searching { s.sight.rank(fold, s.at.len()) } else { [] }
     let by_name = s.sort is .Name && !s.name_order.is_empty()
     let count = if by_name { s.name_order.len() } else { n }
     for i in 0..count {
@@ -439,7 +446,7 @@ fn State.refilter(mut s: State) {
             .Rejected => s.mark(key).flag is .Reject
             .Edited => s.is_edited(key)
         }
-        if !keep || s.archived(key) != (s.source is .Archived) || (searching && !found[key.to_u64()]) { continue }
+        if !keep || s.archived(key) != (s.source is .Archived) || (searching && !found[key.to_u64()] && ranks[key.to_u64()] == 0) { continue }
         let m = s.mark(key)
         let flag_ok = match s.flag_by {
             .Any => true
@@ -454,6 +461,13 @@ fn State.refilter(mut s: State) {
         let by: Vec<u32> = Vec.with_capacity<u32>(keys.len())
         for down in 0u8..6u8 { for k in keys { if s.mark(k).rating == 5 - down { by.push(k) } } }
         keys = move by
+    }
+    if searching {
+        // What has the words in its name or album comes first, then what looks like them, best first.
+        let named: Vec<u32> = [k for k in keys if found[k.to_u64()]]
+        let alike: Vec<u32> = [k for k in keys if !found[k.to_u64()]]
+        keys = move named
+        for k in by_fit(alike, ranks) { keys.push(k) }
     }
     s.place = positions(keys, s.at.len())
     s.shown = move keys
@@ -579,6 +593,7 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
     s.recount()
     s.refilter()
     s.relayout_at(top, part)
+    s.sight.recount(s.assets)
     s.open = true
     s.reading = 0
 
@@ -797,8 +812,15 @@ priv fn State.save_albums(mut s: State, mut cmds: ui.Cmds<Msg>) {
 /// Shows what the search field asks for, once folded.
 pub fn State.found(mut s: State, move fold: str) {
     if fold == s.query_fold { return }
+    if s.sight.wants(fold) { s.todo.push(.ReadText { text: fold.clone() }) }
     s.query_fold = move fold
     s.start_over()
+}
+
+/// A description's numbers are here, empty when that failed.
+pub fn State.heard(mut s: State, ask: u32, move v: Vec<f32>) {
+    let text = s.sight.hear(ask, move v)
+    if !text.is_empty() && text == s.query_fold { s.start_over() }
 }
 
 // ---- messages ----
@@ -933,6 +955,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.start_over()
         }
         .Search { text } => s.query = move text  // `main.blood` folds it and calls `State.found`
+        .SeeSwitch => {
+            s.sight.off = !s.sight.off
+            s.todo.push(.SavePrefs)
+        }
         .ClearFilters => {
             s.min_stars = 0
             s.flag_by = .Any

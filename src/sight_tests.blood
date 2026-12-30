@@ -1,0 +1,102 @@
+namespace safelight
+
+priv fn word_list() -> Words needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { Words.new(std.sys.Fs.read_text("native/search-model/Search-merges.txt")?) }
+
+test "text is cut into the pieces CLIP knows" {
+    provide { std.sys.SystemFs } {
+        let w = word_list()?
+        assert w.pieces("a photo of a cat") == [49406, 320, 1125, 539, 320, 2368, 49407]
+        assert w.pieces("") == [49406, 49407]
+        assert w.pieces("a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a").len() == 77
+        // Worked out with a separate program from the same lists.
+        assert w.pieces("a photo of snowy mountain reflected in water") == [49406, 320, 1125, 539, 14191, 3965, 28732, 530, 1573, 49407]
+        assert w.pieces("a photo of 2 dogs, é!") == [49406, 320, 1125, 539, 273, 3255, 267, 4166, 256, 49407]
+    }
+}
+
+/// Numbers that point along one axis, and a little along another.
+priv fn arrow(at: u64, side: u64, part: f32) -> Vec<f32> {
+    let v = Vec.filled<f32>(SIGHT_N, 0.0)
+    v[at] = std.f32.sqrt(1.0 - part * part)
+    v[side] = part
+    v
+}
+
+priv fn seen_library() -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1000, h: 1000 } for i in 0u32..60], [])
+    for k in 1u32..61 { s.names[k.to_u64()] = "img_$k" }
+    // Photo 5 fits best, then 9, then 7; 11 is too far behind, the others don't fit.
+    for k in 1u32..41 {
+        let part: f32 = match k { 5 => 0.3, 9 => 0.28, 7 => 0.22, 11 => 0.205, _ => 0.05 }
+        s.sight.learn(k, pack_seen(arrow(1, 0, part)))
+    }
+    s.sight.recount(s.assets)
+    s
+}
+
+test "photos that fit come best first, after those with the words in their name" {
+    let s = seen_library()
+    s.names[30] = "harbor.jpg"
+    s.todo.clear()
+    s.found("harbor")
+    assert s.todo.len() == 1 && s.todo[0] == .ReadText { text: "harbor" }
+    assert s.shown == [30]
+    let ask = s.sight.ask("harbor")
+    s.heard(ask, arrow(0, 2, 0.0))
+    assert s.shown == [30, 5, 9, 7]
+    s.marks[9] = Mark { rating: 4 }
+    s.min_stars = 3
+    s.refilter()
+    assert s.shown == [9]
+}
+
+test "an answer to an earlier text, or none at all, changes nothing" {
+    let s = seen_library()
+    s.found("har")
+    let first = s.sight.ask("har")
+    s.found("zebra")
+    s.heard(first, arrow(0, 2, 0.0))
+    assert s.shown.is_empty() && s.sight.knows("har") && !s.sight.wants("har")
+    let second = s.sight.ask("zebra")
+    assert !s.sight.wants("zebra")
+    s.heard(second, [])
+    assert s.shown.is_empty() && s.sight.broken && !s.sight.wants("another")
+}
+
+test "photos are looked at once, newest first, and not while paused" {
+    let s = seen_library()
+    assert s.sight.left == 20
+    s.sight.off = true
+    assert s.sight.more(s.assets).is_empty()
+    s.sight.off = false
+    let first = s.sight.more(s.assets)
+    assert first.len() == 20 && first[0] == 60 && first[19] == 41
+    s.sight.learn(60, pack_seen(arrow(1, 0, 0.05)))
+    for _k in first { s.sight.landed() }
+    assert s.sight.left == 0 && s.sight.flying == 0
+    // The library changes: only the new photo is looked at, not the ones that had no picture.
+    s.set_library([Asset { key: i + 1, w: 1000, h: 1000 } for i in 0u32..61], [])
+    assert s.sight.more(s.assets) == [61]
+}
+
+test "what a model made of photos is saved per model" {
+    provide { std.sys.SystemFs } {
+        let st = Store.in_memory()?
+        defer st.close()
+        let data = pack_seen(arrow(3, 4, 0.5))
+        st.add_seen(SIGHT_MODEL, [SavedSeen { photo: "A/L0/001", data: data.clone() }])?
+        st.add_seen("grades-1", [SavedSeen { photo: "A/L0/001", data: [7] }])?
+        let back = st.seen(SIGHT_MODEL)?
+        assert back.len() == 1 && back[0].photo == "A/L0/001" && back[0].data == data
+        assert st.seen("grades-1")?[0].data.len() == 1
+    }
+}
+
+test "fewer photos at once on a small, warm or saving Mac" {
+    provide { Native } {
+        assert Native.seen_workers(18, 0, 0) == 6 && Native.seen_workers(8, 0, 0) == 2 && Native.seen_workers(32, 0, 0) == 8
+        assert Native.seen_workers(18, 1, 0) == 3 && Native.seen_workers(18, 0, 1) == 3
+        assert Native.seen_workers(18, 2, 0) == 1 && Native.seen_workers(18, 3, 0) == 0
+    }
+}

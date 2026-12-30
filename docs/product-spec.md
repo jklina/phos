@@ -38,7 +38,9 @@ Name, a Library / Edit / Presets switch in the center, then search (Library only
 
 **New album.** Asks "Album name". Empty: "Enter a name to save it." Taken, ignoring case: "You already have an album with that name." The new album opens.
 
-**Bar.** Title and count, then: minimum stars (clicking the active one clears it), flag (Any flag, Picks, Unflagged, Rejected), sort (Newest first, Oldest first, Highest rated, Name), thumbnail size 120–380, starting at 210. The search matches name and album.
+**Bar.** Title and count, then: minimum stars (clicking the active one clears it), flag (Any flag, Picks, Unflagged, Rejected), sort (Newest first, Oldest first, Highest rated, Name), thumbnail size 120–380, starting at 210. The search matches names, titles, albums and tags, and what is in the picture.
+
+**Search by content.** Typing "dog on a beach" finds photos that look like it. Matches by name, title, album or tag come first, then by picture, best match first whatever the sort. It works on the Mac itself, in English, from 3 letters. Safelight looks at each photo once, newest first, in the background; the sidebar shows how far it is, with Pause and Resume. It uses fewer processor cores when the Mac is warm or in Low Power Mode, and stops while it is very hot. It never downloads from iCloud; a photo with no picture on the Mac is tried again the next time Safelight opens. AI apps can use the same search (`looks_like` in `find_photos`).
 
 **Grid.** Justified rows; photos are never cropped. The size slider sets the target row height. Below each photo: clickable stars (clicking the current rating clears it) and small marks for favorite, edited and flag. Rejected photos are at 40% opacity. The last row keeps its natural size.
 

@@ -14,6 +14,7 @@ if [ "${1:-}" = "--build-only" ]; then open_app=0; shift; fi
 if [ "${1:-}" = "--" ]; then shift; fi
 
 mkdir -p build
+[ -f native/search-model/Search-merges.txt ] || scripts/get-search-model.sh
 # One after the other: both write the same build cache.
 blood build safelight.main -o build/safelight-bin
 blood build safelight.helper.main -o build/safelight-mcp-bin
@@ -25,6 +26,7 @@ cp build/safelight-mcp-bin "$app/Contents/MacOS/safelight-mcp"
 cp native/Info.plist "$app/Contents/Info.plist"
 cp native/Safelight.icns "$app/Contents/Resources/Safelight.icns"
 cp -R native/depth-model/ "$app/Contents/Resources/"
+cp -R native/search-model/ "$app/Contents/Resources/"
 
 id=${SAFELIGHT_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/^ *1\)/ {print $2}')}
 [ -n "$id" ] || { echo "run.sh: no code signing certificate found" >&2; exit 1; }
