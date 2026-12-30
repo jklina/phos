@@ -110,10 +110,10 @@ priv const DIALOG_W: f32 = 352.0
 priv const FORM_ROW: f32 = 61.0
 priv const FORM_LIST: f32 = 49.0
 
-priv fn form_menu(mut v: ui.View<Msg>, name: str, options: [str], at: u64, open: bool, menu: Menu) {
+priv fn form_menu(mut v: ui.View<Msg>, name: str, options: [str], at: u64, open: Option<ui.Id>, menu: Menu) {
     v.col(name, ui.Box { h: pt(FORM_ROW - 16.0), gap: 5.0 }) { mut v =>
         v.row("label", ui.Box { h: pt(18.0), align: .Center }) { mut v => words(mut v, name, 13.0, ui.FACE_REGULAR, TEXT) }
-        choice(mut v, "menu", name, DIALOG_W, options, at, if open { .Apart } else { .Closed }, .Open { menu }, false) { _i => Msg.Noop }
+        choice(mut v, "menu", name, DIALOG_W, options, at, if open is .Some(list) { .Apart { list } } else { .Closed }, .Open { menu }, false) { _i => Msg.Noop }
     }
 }
 
@@ -123,13 +123,14 @@ priv fn export_as(s: State, mut v: ui.View<Msg>) {
     let format = s.menu is .Format
     let edge = s.menu is .Edge
     v.stack("form", ui.Box { h: .Hug }) { mut v =>
+        let list = v.scope_id().child("over").child("list")
         v.col("rows", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
-            form_menu(mut v, "Format", FORMATS, s.out.format, format, .Format)
-            form_menu(mut v, "Long edge", sizes, s.out.edge, edge, .Edge)
+            form_menu(mut v, "Format", FORMATS, s.out.format, if format { .Some(list) } else { .None }, .Format)
+            form_menu(mut v, "Long edge", sizes, s.out.edge, if edge { .Some(list) } else { .None }, .Edge)
             if !s.out.png() {
                 v.col("quality", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
                     v.row("label", ui.Box { h: pt(18.0), align: .Center }) { mut v => words(mut v, "Quality ${number(s.out.quality)}%", 13.0, ui.FACE_REGULAR, TEXT) }
-                    slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: DIALOG_W, zero: 50.0 }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
+                    slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: DIALOG_W, zero: 50.0, unit: "%" }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
                 }
             }
             v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
@@ -203,7 +204,7 @@ fn drop_here(mut v: ui.View<Msg>) {
 
 priv fn name_box(s: State, mut v: ui.View<Msg>, label: str) {
     words(mut v, label, 13.0, ui.FACE_REGULAR, MUTED)
-    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("name") })
     v.field("name", label, s.album_name, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.AlbumName { text } }
     if !s.album_error.is_empty() { words(mut v, s.album_error, 13.0, ui.FACE_REGULAR, ERROR) }
 }
@@ -225,7 +226,7 @@ priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
 priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
     let on = s.checked(ix)
     let some = s.already_in(ix)
-    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0 })
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: v.scope_id().index(ix) })
     v.row_ix(ix, ui.Box { h: pt(32.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
         v.on_click(.Check { ix })
         let box = v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { BG })), border_w: 1.0, border: .Some(rgb(if on { ACCENT } else { FIELD })), radius: 4.0 })
@@ -239,10 +240,10 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
 
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 13] = [
+    let rows: [(str, str); 18] = [
         ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
-        ("⇧ and arrow keys", "Select more photos")
+        ("⇧ and arrow keys", "Library: select more photos")
         ("0 to 5", "Set star rating")
         ("P / X / U", "Pick, reject, unflag")
         ("R", "Crop. Return keeps it, Esc cancels")
@@ -251,6 +252,11 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("⌘C / ⌘V", "Copy and paste edits")
         ("Double-click", "Open a photo in Edit")
         ("⌘A", "Select all shown")
+        ("⌘F", "Search")
+        ("Tab", "Move between controls")
+        ("Space", "Press the control you’re on")
+        ("⇧ and arrow keys", "Edit: resize crop, move zoomed")
+        ("Space / Return", "Curve: next point, new point")
         ("Esc", "Select only the active photo")
         ("⌘Q", "Quit")
     ]
@@ -272,14 +278,14 @@ fn toast(s: State, mut v: ui.View<Msg>) {
         v.row("box", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
             words(mut v, if s.trouble.is_empty() { s.toast } else { s.trouble }, 13.0, ui.FACE_MEDIUM, BG)
             if s.trouble.is_empty() && !s.undo.is_empty() {
-                v.row("undo", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
+                v.row("undo", ui.Box { style: ring(mut v, v.scope_id().child("undo")), w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
                     v.on_click(.UndoBatch)
                     words(mut v, "Undo", 13.0, ui.FACE_BOLD, BG)
                 }
                 v.describe_label("Undo")
             }
             if s.trouble.is_empty() && !(s.toast_show is .None) {
-                v.row("show", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
+                v.row("show", ui.Box { style: ring(mut v, v.scope_id().child("show")), w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
                     v.on_click(if s.toast_show is .Files { .Export { do: .Show } } else { .Go { to: .Presets } })
                     words(mut v, "Show", 13.0, ui.FACE_BOLD, BG)
                 }

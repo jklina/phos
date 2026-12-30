@@ -155,6 +155,10 @@ pub enum Msg {
     ToastEnd { n: u32 }
     PrefsDue { n: u32 }
     Noop
+    /// Gives a control the keyboard.
+    Focus { id: ui.Id }
+    /// To the search field.
+    Find
     Go { to: Screen }
     /// Opens one photo in Edit.
     OpenIn { key: u32 }
@@ -189,6 +193,8 @@ pub struct State {
     pub reading_of: u64 = 0
     pub reading_albums: u64 = 0
     pub open: bool = false
+    /// The names and presets were read from the database.
+    pub recalled: bool = false
     pub cancelled: bool = false
     pub win: ui.Size = ui.Size { w: 1360.0, h: 840.0 }
 
@@ -713,8 +719,25 @@ pub fn State.found(mut s: State, move fold: str) {
 
 /// Records an access status and opens the library once Photos can be read.
 pub fn State.set_access(mut s: State, status: u32) {
-    s.access = Access.from_status(status)
-    if s.access.can_read() { s.todo.push(.OpenLibrary) }
+    let to = Access.from_status(status)
+    if to == s.access { return }
+    s.access = to
+    if to.can_read() { s.todo.push(.OpenLibrary) } else if s.open { s.shut() }
+}
+
+/// Access was taken away: finish what was going on, and go back to the first screen.
+priv fn State.shut(mut s: State) {
+    s.wrap_up()
+    if s.out.running {
+        s.out.running = false
+        s.todo.push(.ExportStop)
+    }
+    s.todo.push(.SavePrefs)
+    s.dialog = .None
+    s.menu = .None
+    s.toast = ""
+    s.screen = .Library
+    s.open = false
 }
 
 pub fn State.apply(mut s: State, ev: NativeEvent) {
@@ -727,7 +750,7 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
             s.reading_albums = ev.status.to_u64()
         }
     } else if ev.kind == EV_LIBRARY {
-        if !s.cancelled { s.todo.push(.ReadLibrary) }
+        if !s.cancelled && s.access.can_read() { s.todo.push(.ReadLibrary) }
     } else if ev.kind == EV_PHOTO {
         let old = s.set_image(ev.status, ev.count.to_u32(), ev.total == 1)
         if old != 0 { s.todo.push(.DropImage { image: old }) }
@@ -852,6 +875,11 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PrefsDue { n } => if n == s.prefs_n { s.todo.push(.SavePrefs) }
         .Noop => {}
+        .Focus { id } => cmds.focus(id)
+        .Find => {
+            on(mut s, .Go { to: .Library }, mut cmds)
+            cmds.focus(ui.Id.root().child("root").child("all").child("page").child("top").child("ends").child("search").child("field"))
+        }
         .Go { to } => s.go(to)
         .OpenIn { key } => {
             s.only(key)

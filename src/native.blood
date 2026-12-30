@@ -20,6 +20,7 @@ pub const EV_EXPORT_READY: u32 = 12
 pub const EV_EXPORT_PROGRESS: u32 = 13
 pub const EV_EXPORT_SAVED: u32 = 14
 pub const EV_EXPORT_FAILED: u32 = 15
+pub const EV_MENU: u32 = 16
 
 /// One photo, `sl_asset` in C. `key` is 1 and up and lasts until the app quits.
 @repr(C) @derive(Copy, Eq)
@@ -72,6 +73,8 @@ pub extern service Native {
     fn export_stop(wait: u32) = "sl_export_stop"
     fn drops_allow(host: u64, on: u32) = "sl_drops_allow"
     fn file_next(mut out: [u8], mut len: u64) -> u32 = "sl_file_next"
+    fn menu_bar(on: u64, marks: u64) = "sl_menu_bar"
+    fn reduce_motion() -> u32 = "sl_reduce_motion"
     fn dev_text(which: u32, mut out: [u8]) -> u64 = "sl_dev_text"
     fn is_stock() -> u32 = "sl_is_stock"
     fn log(line: [u8]) = "sl_log"

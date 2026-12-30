@@ -1,0 +1,160 @@
+/// For the keyboard, VoiceOver and the menu bar: keeping the focused control in view, what is said
+/// aloud, and what each menu item does.
+namespace safelight
+
+// ---- focus ----
+
+/// Tab only goes to controls in view, so this much is kept in view past the one that has the keyboard.
+priv const AHEAD: f32 = 110.0
+
+/// Follows the keyboard focus between turns.
+pub struct Reach {
+    /// The control that had the keyboard last.
+    last: ui.Id = ui.Id.none()
+    /// The one that had it before a menu or dialog opened, which gets it back.
+    back: ui.Id = ui.Id.none()
+    over: bool = false
+    /// The keyboard was used while it was open.
+    keys: bool = false
+}
+
+/// Panels and lists that scroll, the innermost first.
+priv fn panels(s: State) -> Vec<ui.Id> {
+    let all = ui.Id.root().child("root").child("all")
+    let page = all.child("page")
+    if !(s.dialog is .None) { return [all.child("dialog").child("center").child("panel").child("list")] }
+    match s.screen {
+        .Library => [page.child("body").child("panes").child("side"), page.child("body").child("side"), page.child("body").child("panes").child("info")]
+        .Edit => {
+            let list = page.child("edit").child("panel").child("sections")
+            [list.child("in2").child("look").child("menu").child("lut").child("list").child("more"), list]
+        }
+        .Presets => []
+    }
+}
+
+/// After each turn: scrolls the panel to the control that got the keyboard. Send what it returns, to
+/// draw that or to give a control the keyboard back.
+pub fn Reach.after(mut r: Reach, mut w: ui.Scene<Msg>, s: State) -> Option<Msg> {
+    let now = w.focused()
+    let over = !(s.menu is .None) || !(s.dialog is .None)
+    let was = r.over
+    r.over = over
+    if over { r.keys = w.focus_visible() && !now.is_none() || (was && r.keys) } else if was {
+        let keys = r.keys
+        r.keys = false
+        r.last = r.back
+        if keys && !r.back.is_none() && now != r.back { return .Some(Msg.Focus { id: r.back }) }
+    } else { r.back = now }
+    if now == r.last { return .None }
+    r.last = now
+    if now.is_none() || !w.focus_visible() { return .None }
+    let .Some(it) = w.rect_of(now) else { return .None }
+    let moved = false
+    for id in panels(s) {
+        let .Some(area) = w.rect_of(id) else { continue }
+        let .Some(range) = w.scroll_range_of(id) else { continue }
+        let at = w.scroll_of(id)
+        let to = at
+        if it.y + it.h <= area.y {
+            // Tab came round to the top of the window: start over, or it would skip what's scrolled away.
+            to = 0.0
+        } else if it.y < area.y + area.h && it.x >= area.x && it.x < area.x + area.w {
+            let ahead = std.num.min(AHEAD, area.h / 3.0)
+            if it.y + it.h > area.y + area.h - ahead { to = at + it.y + it.h - (area.y + area.h - ahead) }
+            // Checked last: the top of a tall control matters more than its end.
+            if it.y - (to - at) < area.y + std.num.min(ahead, 40.0) { to = at - (area.y + ahead - it.y) }
+        }
+        to = std.num.clamp(to, 0.0, range.most)
+        if std.f32.abs(to - at) <= 0.5 { continue }
+        let now_ns = w.now_ns
+        if w.eph.scroll_by(id, to - at, range.most, now_ns) { moved = true }
+    }
+    if moved { return .Some(Msg.Noop) }
+    .None
+}
+
+// ---- said aloud ----
+
+/// What VoiceOver was told last.
+pub struct Said { text: str = "", active: u32 = 0, count: u64 = 0, mark: Mark = Mark {}, screen: Screen = .Library, open: bool = false }
+
+/// What to say about the changes since `was`: messages, and photos chosen or rated by keyboard, which
+/// moves the selection but not VoiceOver's cursor.
+pub fn State.news(s: State, mut was: Said) -> str {
+    let text = if s.trouble.is_empty() { s.toast } else { s.trouble }
+    let mark = s.mark(s.active)
+    let first = !was.open
+    let fresh = text != was.text && !text.is_empty()
+    let moved = s.active != was.active || s.picked.len() != was.count || s.screen != was.screen
+    let rated = mark != was.mark
+    was.text = text.clone()
+    was.active = s.active
+    was.count = s.picked.len()
+    was.mark = mark
+    was.screen = s.screen
+    was.open = s.open
+    if fresh { return text.clone() }
+    if first || !s.open || s.active == 0 || !(moved || rated) || !(s.dialog is .None) { return "" }
+    if s.picked.len() > 1 { "${photos_text(s.picked.len())} selected" } else { spoken(s, s.active, s.index(s.active) ?? 0) }
+}
+
+// ---- the menu bar ----
+
+/// Items are numbered from 1, the same as in `sl_menu_bar` in `native/safelight.m`.
+pub const MENU_ITEMS: u32 = 33
+
+/// What a menu item does right now, or none when it's grayed out.
+pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
+    if !(s.dialog is .None) { return .None }
+    if item == 33 { return .Some(Msg.Ask { dialog: .Keys }) }
+    if !s.open { return .None }
+    let some = (s.screen is .Edit && s.desk.key != 0) || !s.picked.is_empty()
+    let edit = s.screen is .Edit && !s.cropping()
+    let own = s.screen is .Presets && s.shelf.chosen < BUILT_IN_ID && s.preset_ix(s.shelf.chosen) is .Some(_)
+    let (on, msg): (bool, Msg) = match item {
+        1 => (s.can_import(), .Import)
+        2 => (true, .Ask { dialog: .NewAlbum })
+        3 => (some, .Export { do: .Ask })
+        4 => (true, .Go { to: .Library })
+        5 => (s.active != 0, .Go { to: .Edit })
+        6 => (s.active != 0, .Go { to: .Presets })
+        7 => (s.screen is .Library, .Side)
+        8 => (true, .Find)
+        9 => (edit, .Edit { do: .Original })
+        10 => (edit, .Edit { do: .Compare })
+        11 => (edit, .Edit { do: .Zoom })
+        x if x >= 12 && x < 18 => (some, .Rate { n: (item - 12).to_u8() })
+        18 => (some, .SetFlag { flag: .Pick })
+        19 => (some, .SetFlag { flag: .Reject })
+        20 => (some, .SetFlag { flag: .None })
+        21 => (some, .FlipFavorite)
+        22 => (some, .Ask { dialog: .Albums })
+        23 => (s.active != 0 && !s.cropping(), .Edit { do: .Crop })
+        24 => (s.cropping(), .Edit { do: .Turn })
+        25 => (s.cropping(), .Edit { do: .Flip })
+        26 => (some && !s.cropping(), .Edit { do: .Copy })
+        27 => (some && !s.cropping() && s.desk.clip is .Some(_), .Edit { do: .Paste })
+        28 => (edit && !s.desk.edit.is_plain(), .Edit { do: .Reset })
+        29 => (edit, .Ask { dialog: .NewPreset })
+        30 => (s.screen is .Presets && some, .Preset { do: .Apply })
+        31 => (own, .Preset { do: .Rename { id: s.shelf.chosen } })
+        32 => (own, .Preset { do: .Delete { id: s.shelf.chosen } })
+        _ => (false, .Noop)
+    }
+    if on { .Some(msg) } else { .None }
+}
+
+/// Which items work and which have a check mark, one bit each.
+pub fn State.menu_bits(s: State) -> (u64, u64) {
+    let on: u64 = 0
+    for i in 1u32..MENU_ITEMS + 1 { if s.menu_msg(i) is .Some(_) { on |= 1u64 << i.to_u64() } }
+    let marks: u64 = match s.screen { .Library => 1u64 << 4, .Edit => 1u64 << 5, .Presets => 1u64 << 6 }
+    if s.side_shown() { marks |= 1u64 << 7 }
+    if s.screen is .Edit {
+        if s.desk.original { marks |= 1u64 << 9 }
+        if s.desk.compare { marks |= 1u64 << 10 }
+        if s.desk.zoom { marks |= 1u64 << 11 }
+    }
+    (on, marks)
+}

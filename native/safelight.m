@@ -48,9 +48,21 @@ uint32_t sl_next_event(sl_event *out) {
 
 static NSString *dev(NSString *key) { return [NSUserDefaults.standardUserDefaults stringForKey:key]; }
 
+static uint32_t access_now(void) {
+    return dev(@"stock") ? SL_AUTHORIZED : (uint32_t)[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+}
+
+void sl_access_check(void) { sl_push_event((sl_event){.kind = SL_EV_ACCESS, .status = access_now()}); }
+
 uint32_t sl_photos_status(void) {
     if (dev(@"stock")) return SL_AUTHORIZED;
-    uint32_t s = (uint32_t)[PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Access changes in System Settings, so look again on coming back from there.
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil
+            usingBlock:^(NSNotification *n) { sl_access_check(); }];
+    });
+    uint32_t s = access_now();
     printf("photos access status %u\n", s);
     fflush(stdout);
     return s;
@@ -123,6 +135,81 @@ uint32_t sl_file_next(uint8_t *out, uint64_t cap, uint64_t *len) {
     memcpy(out, s, *len);
     [g_files removeObjectAtIndex:0];
     return 1;
+}
+
+uint32_t sl_reduce_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+// ---- the menu bar ----
+
+typedef struct { int item; NSString *title, *key; NSEventModifierFlags mods; } sl_item;
+enum { CMD = NSEventModifierFlagCommand, SHIFT = NSEventModifierFlagShift, OPT = NSEventModifierFlagOption };
+
+@interface SLMenuTarget : NSObject <NSMenuItemValidation> { @public uint64_t on, marks; } @end
+@implementation SLMenuTarget
+- (void)choose:(NSMenuItem *)i { sl_push_event((sl_event){.kind = SL_EV_MENU, .status = (uint32_t)i.tag}); }
+- (void)about:(id)sender {
+    NSDictionary *font = @{NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize], NSForegroundColorAttributeName: NSColor.labelColor};
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits:
+        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Safelight. It never changes your Photos library." attributes:font]}];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)i {
+    if (!i.tag) return YES;
+    i.state = (marks >> i.tag) & 1 ? NSControlStateValueOn : NSControlStateValueOff;
+    return (on >> i.tag) & 1;
+}
+@end
+
+static SLMenuTarget *g_menus;
+
+// Puts items into menu from place at on; item 0 is a line.
+static void fill(NSMenu *menu, NSInteger at, const sl_item *items, size_t n) {
+    for (size_t k = 0; k < n; k++) {
+        if (!items[k].item) { [menu insertItem:NSMenuItem.separatorItem atIndex:at++]; continue; }
+        NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:items[k].title action:@selector(choose:) keyEquivalent:items[k].key ?: @""];
+        i.keyEquivalentModifierMask = items[k].mods;
+        i.tag = items[k].item;
+        i.target = g_menus;
+        [menu insertItem:i atIndex:at++];
+    }
+}
+#define FILL(menu, at, ...) do { const sl_item items[] = {__VA_ARGS__}; fill(menu, at, items, sizeof items / sizeof *items); } while (0)
+
+static NSMenu *add_menu(NSMenu *bar, NSInteger at, NSString *title) {
+    NSMenuItem *i = [NSMenuItem new];
+    i.submenu = [[NSMenu alloc] initWithTitle:title];
+    [bar insertItem:i atIndex:at];
+    return i.submenu;
+}
+
+static NSMenu *menu_called(NSMenu *bar, NSString *title) {
+    for (NSMenuItem *i in bar.itemArray) if ([i.submenu.title isEqualToString:title]) return i.submenu;
+    return nil;
+}
+
+void sl_menu_bar(uint64_t on, uint64_t marks) {
+    if (!g_menus) {
+        NSMenu *bar = NSApp.mainMenu, *app = bar.itemArray.firstObject.submenu;
+        NSMenu *edit = menu_called(bar, @"Edit"), *view = menu_called(bar, @"View");
+        if (!app || !edit || !view) return;
+        g_menus = [SLMenuTarget new];
+        NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Safelight" action:@selector(about:) keyEquivalent:@""];
+        about.target = g_menus;
+        [app insertItem:about atIndex:0];
+        [app insertItem:NSMenuItem.separatorItem atIndex:1];
+        FILL(edit, edit.numberOfItems, {0}, {26, @"Copy Edits"}, {27, @"Paste Edits"}, {28, @"Reset Edits"}, {0}, {8, @"Find", @"f", CMD});
+        FILL(view, 0, {4, @"Library", @"1", CMD}, {5, @"Edit", @"2", CMD}, {6, @"Presets", @"3", CMD}, {0},
+             {7, @"Sidebar", @"s", CMD | OPT}, {9, @"Original"}, {10, @"Compare"}, {11, @"Zoom 2×"}, {0});
+        FILL(add_menu(bar, 1, @"File"), 0, {1, @"Import Presets and Looks…", @"i", CMD}, {2, @"New Album…", @"n", CMD | SHIFT}, {0}, {3, @"Export…", @"e", CMD});
+        FILL(add_menu(bar, 4, @"Photo"), 0, {12, @"No Stars"}, {13, @"1 Star"}, {14, @"2 Stars"}, {15, @"3 Stars"}, {16, @"4 Stars"}, {17, @"5 Stars"}, {0},
+             {18, @"Pick"}, {19, @"Reject"}, {20, @"Remove Flag"}, {21, @"Favorite in Safelight"}, {22, @"Add to Album…"}, {0},
+             {23, @"Crop"}, {24, @"Rotate"}, {25, @"Flip"});
+        FILL(add_menu(bar, 5, @"Presets"), 0, {29, @"Save as Preset…"}, {30, @"Apply to Selected Photos"}, {0}, {31, @"Rename Preset…"}, {32, @"Delete Preset…"});
+        NSMenu *help = add_menu(bar, bar.numberOfItems, @"Help");
+        FILL(help, 0, {33, @"Keyboard Shortcuts"});
+        NSApp.helpMenu = help;
+    }
+    g_menus->on = on;
+    g_menus->marks = marks;
 }
 
 uint64_t sl_dev_text(uint32_t which, uint8_t *out, uint64_t cap) {

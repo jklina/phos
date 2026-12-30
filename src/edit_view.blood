@@ -27,6 +27,11 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Right, ui.Mods {}, act(.Nudge { dx: 0.01, dy: 0.0 }))
         v.key(.Up, ui.Mods {}, act(.Nudge { dx: 0.0, dy: -0.01 }))
         v.key(.Down, ui.Mods {}, act(.Nudge { dx: 0.0, dy: 0.01 }))
+        let more = ui.Mods { shift: true }
+        v.key(.Left, more, act(.Stretch { dx: -0.01, dy: 0.0 }))
+        v.key(.Right, more, act(.Stretch { dx: 0.01, dy: 0.0 }))
+        v.key(.Up, more, act(.Stretch { dx: 0.0, dy: -0.01 }))
+        v.key(.Down, more, act(.Stretch { dx: 0.0, dy: 0.01 }))
         return
     }
     if s.desk.point is .Some(_) {
@@ -37,9 +42,16 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Backspace, ui.Mods {}, act(.PointDrop))
         v.key(.Delete, ui.Mods {}, act(.PointDrop))
         v.key(.Escape, ui.Mods {}, .Escape)
-    } else {
+    } else if s.menu is .None {
         v.key(.Left, ui.Mods {}, .Move { way: .Left, extend: false })
         v.key(.Right, ui.Mods {}, .Move { way: .Right, extend: false })
+    }
+    if s.zoomed() {
+        let far = ui.Mods { shift: true }
+        v.key(.Left, far, act(.Pan { dx: -80.0, dy: 0.0 }))
+        v.key(.Right, far, act(.Pan { dx: 80.0, dy: 0.0 }))
+        v.key(.Up, far, act(.Pan { dx: 0.0, dy: -80.0 }))
+        v.key(.Down, far, act(.Pan { dx: 0.0, dy: 80.0 }))
     }
     v.key(.Char { ch: 'r' }, ui.Mods {}, act(.Crop))
     v.key(.Char { ch: 92 }, ui.Mods {}, act(.Original))
@@ -59,9 +71,16 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             if s.desk.failed && s.desk.image == 0 {
                 words(mut v, "This photo couldn’t be opened. Try selecting it again.", 13.0, ui.FACE_REGULAR, MUTED)
             } else {
-                v.stack("photo", fixed(st.see.w, st.see.h)) { mut v => photo_view(s, mut v, st) }
+                v.stack("photo", ui.Box { style: ring(mut v, v.scope_id().child("photo")), ..fixed(st.see.w, st.see.h) }) { mut v => photo_view(s, mut v, st) }
                 v.on_drag { ev => .Some(act(.Drag { kind: ev.kind, x: ev.x - ev.rect.x, y: ev.y - ev.rect.y, from_x: ev.start_x - ev.rect.x, from_y: ev.start_y - ev.rect.y, w: ev.rect.w, h: ev.rect.h })) }
-                v.describe_image(if s.info_key == s.desk.key { s.info_name } else { "Photo" })
+                // Zoomed in, the photo fills its place, so nothing next to it needs the wheel.
+                v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+                    match ev.kind {
+                        .Wheel { dx, dy, .. } if s.zoomed() => .Send(act(.Pan { dx, dy }))
+                        _ => .Pass
+                    }
+                }
+                v.describe_image(stage_text(s))
             }
         }
         v.row("tags", ui.Box { justify: .SpaceBetween, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
@@ -78,13 +97,16 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
-        match ev.kind {
-            .Wheel { dx, dy, .. } if s.zoomed() => .Send(act(.Pan { dx, dy }))
-            _ => .Pass
-        }
-    }
 }
+
+priv fn stage_text(s: State) -> str {
+    let name = if s.info_key == s.desk.key { s.info_name } else { "Photo" }
+    if !s.cropping() { return name.clone() }
+    let c = s.desk.edit.crop
+    "$name, crop ${percent(c.w)} wide and ${percent(c.h)} high, ${percent(c.x)} from the left and ${percent(c.y)} from the top"
+}
+
+priv fn percent(x: f64) -> str { "${std.f64.round(x * 100.0).to_u64()}%" }
 
 priv fn tag(mut v: ui.View<Msg>, key: str, text: str) {
     let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DIM, 0.8)), radius: 4.0 })
@@ -171,7 +193,7 @@ priv fn tools(s: State, mut v: ui.View<Msg>) {
         let room = std.num.min(270.0, s.film_w() - 690.0)
         if s.desk.compare && room >= 80.0 {
             words(mut v, "Divider", 13.0, ui.FACE_REGULAR, TEXT)
-            slider(mut v, "divider", "Divider", (s.desk.wipe * 100.0).to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w: room, zero: (s.desk.wipe * 100.0).to_f32() }) { x, _last => act(.Wipe { to: x.to_f64() / 100.0 }) }
+            slider(mut v, "divider", "Divider", (s.desk.wipe * 100.0).to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w: room, zero: (s.desk.wipe * 100.0).to_f32(), unit: "%" }) { x, _last => act(.Wipe { to: x.to_f64() / 100.0 }) }
         }
     }
 }
@@ -185,7 +207,7 @@ priv fn crop_tools(s: State, mut v: ui.View<Msg>) {
         choice(mut v, "shape", "Shape", 87.0, SHAPE_NAMES, shape, if s.menu is .Shape { .Open } else { .Closed }, .Open { menu: .Shape }, true) { i => act(.Shape { ix: i }) }
         if !bare { words(mut v, "Straighten", 13.0, ui.FACE_REGULAR, TEXT) }
         let room = std.num.clamp(s.film_w() - if bare { 424.0 } else { 793.0 }, 80.0, 255.0)
-        slider(mut v, "angle", "Straighten", s.desk.edit.angle.to_f32(), Track { min: -20.0, max: 20.0, step: 0.1, w: room, zero: 0.0 }) { x, _last => act(.Angle { to: x.to_f64() }) }
+        slider(mut v, "angle", "Straighten", s.desk.edit.angle.to_f32(), Track { min: -20.0, max: 20.0, step: 0.1, w: room, zero: 0.0, unit: "°" }) { x, _last => act(.Angle { to: x.to_f64() }) }
         v.row("degrees", ui.Box { w: pt(38.0), justify: .End }) { mut v => words(mut v, degrees(s.desk.edit.angle), 13.0, ui.FACE_REGULAR, TEXT) }
         button(mut v, "turn", "Rotate", ButtonLook { symbol: "arrow.clockwise", bare }, act(.Turn))
         button(mut v, "flip", "Flip", ButtonLook { symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", bare }, act(.Flip))
@@ -204,7 +226,7 @@ fn degrees(a: f64) -> str {
 // ---- the filmstrip ----
 
 priv fn film(s: State, mut v: ui.View<Msg>) {
-    let back = v.style(ui.Style { bg: .Some(rgb(0x1d1d1d)), clip_children: true })
+    let back = v.style(ui.Style { bg: .Some(rgb(0x1d1d1d)), clip_children: true, focus_for: v.scope_id().child("film") })
     v.row("film", ui.Box { style: back, align: .Center, ..fixed(s.film_w(), FILM_H) }) { mut v =>
         let (first, end) = s.film_seen(0.0)
         for i in first..end {
@@ -224,13 +246,14 @@ priv fn film(s: State, mut v: ui.View<Msg>) {
             _ => .Pass
         }
     }
+    v.describe_label("Filmstrip. The arrow keys move between photos.")
 }
 
 priv fn film_cell(s: State, mut v: ui.View<Msg>, key: u32, i: u64, w: f32) {
     // In Presets several photos can be chosen.
     let choosing = s.screen is .Presets
     let on = if choosing { s.picked.contains(key) } else { key == s.desk.key }
-    v.stack("cell", fixed(w + 2.0 * EDGE, FILM_THUMB + 2.0 * EDGE)) { mut v =>
+    v.stack("cell", ui.Box { style: ring(mut v, v.scope_id().child("cell")), ..fixed(w + 2.0 * EDGE, FILM_THUMB + 2.0 * EDGE) }) { mut v =>
         if !choosing { v.on_click(.Pick { key, how: .Only }) }
         if on { chosen_ring(mut v, choosing && s.picked.len() > 1 && key == s.active) }
         v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
@@ -241,7 +264,7 @@ priv fn film_cell(s: State, mut v: ui.View<Msg>, key: u32, i: u64, w: f32) {
         }
         if choosing { check(mut v, on) }
     }
-    if choosing { pick_on_click(mut v, key) }
+    if choosing { pick_on_click(mut v, key, FILM_THUMB, false) }
     v.describe_image(spoken(s, key, i))
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
@@ -276,7 +299,7 @@ const SECTIONS: [str; 8] = ["Light", "Color", "Look", "Curve", "Color mixer", "T
 priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
     for i in 0..SECTIONS.len() {
         let open = s.desk.folds[i]
-        v.row(SECTIONS[i], ui.Box { h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
+        v.row(SECTIONS[i], ui.Box { h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: ring(mut v, v.scope_id().child(SECTIONS[i])) }) { mut v =>
             v.on_click(act(.Fold { ix: i }))
             words(mut v, SECTIONS[i], 13.0, ui.FACE_SEMIBOLD, TEXT)
             v.space()
@@ -307,14 +330,16 @@ priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
     let label = setting_label(ix)
     v.col("set$ix", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
         v.row("top", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
-            v.row("label", ui.Box { w: .Fill, h: pt(24.0), align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v => words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT) }
+            v.row("label", ui.Box { w: .Fill, h: pt(24.0), align: .Center, style: ring(mut v, v.scope_id().child("label")) }) { mut v => words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT) }
             v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
-                match ev.kind { .Down { clicks, .. } if clicks == 2 => .Send(act(.ResetOne { ix })), _ => .Pass }
+                match ev.kind { .Down { clicks, .. } => if clicks == 2 { .Send(act(.ResetOne { ix })) } else { .Take }, _ => .Pass }
             }
+            v.on_click(act(.ResetOne { ix }))  // Return, Space and VoiceOver; a single click is taken above
+            v.describe_label("Reset ${std.text.lower(setting_title(ix))}")
             let typing = s.desk.typing is .Some(t) && t == ix
-            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0, focus_for: v.scope_id().child("value")
                 color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 3.0), text_align: .Some(.Right), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-            v.field("value", "$label value", if typing { s.desk.typed } else { number(value) }, ui.FieldSpec { w: pt(52.0), h: pt(24.0), style: st }) { move text => act(.Type { ix, text }) }
+            v.field("value", "${setting_title(ix)} value", if typing { s.desk.typed } else { number(value) }, ui.FieldSpec { w: pt(52.0), h: pt(24.0), style: st }) { move text => act(.Type { ix, text }) }
             v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
                 match ev.kind {
                     .Key { key, .. } if key is .Enter => .Send(act(.Typed))
@@ -324,7 +349,7 @@ priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
             }
         }
         let t = Track { min: setting_min(ix).to_f32(), max: setting_max(ix).to_f32(), step: if ix == EXPOSURE { 0.05 } else { 1.0 }, w, zero: 0.0, stops: stops_of(ix) }
-        slider(mut v, "slider", label, value.to_f32(), t) { x, last => if last { act(.Settle { ix, to: x.to_f64() }) } else { act(.Slide { ix, to: x.to_f64() }) } }
+        slider(mut v, "slider", setting_title(ix), value.to_f32(), t) { x, last => if last { act(.Settle { ix, to: x.to_f64() }) } else { act(.Slide { ix, to: x.to_f64() }) } }
     }
 }
 
@@ -349,7 +374,7 @@ priv fn look(s: State, mut v: ui.View<Msg>, w: f32) {
                     v.space()
                     words(mut v, "${number(l.amount)}%", 13.0, ui.FACE_REGULAR, TEXT)
                 }
-                slider(mut v, "slider", "Look amount", l.amount.to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w, zero: 0.0 }) { x, last => act(.LookAmount { to: x.to_f64(), last }) }
+                slider(mut v, "slider", "Look amount", l.amount.to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w, zero: 0.0, unit: "%" }) { x, last => act(.LookAmount { to: x.to_f64(), last }) }
             }
         }
         if names.len() == 1 { words(mut v, "Import a .cube file to use it here.", 13.0, ui.FACE_REGULAR, MUTED) }
@@ -361,7 +386,7 @@ priv fn curve(s: State, mut v: ui.View<Msg>, w: f32) {
     let pts = s.desk.edit.curve.clone()
     let line = curve_table(pts.view_of(), 65)
     let chosen = s.desk.point
-    v.stack("curve", fixed(w, w)) { mut v =>
+    v.stack("curve", ui.Box { style: ring(mut v, v.scope_id().child("curve")), ..fixed(w, w) }) { mut v =>
         v.rect("back", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BG)), radius: 4.0 }), ..ui.Box.fill() })
         v.canvas("line", ui.Size { w, h: w }) { mut g, _now =>
             let grid = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x3a3a3a) }
@@ -388,7 +413,12 @@ priv fn curve(s: State, mut v: ui.View<Msg>, w: f32) {
         match ev.kind { .Down { clicks, .. } if clicks == 2 => .Send(act(.CurveDrop { x: (ev.x / w).to_f64(), y: (1.0 - ev.y / w).to_f64() })), _ => .Pass }
     }
     v.on_drag { ev => .Some(act(.Curve { kind: ev.kind, x: ((ev.x - ev.rect.x) / w).to_f64(), y: (1.0 - (ev.y - ev.rect.y) / w).to_f64() })) }
-    v.describe_image("Tone curve")
+    if !s.cropping() {
+        v.on_key(.Space, ui.Mods {}, act(.PointNext))
+        v.on_key(.Enter, ui.Mods {}, act(.PointAdd))
+    }
+    let at_text = if chosen is .Some(c) && c < pts.len() { "point ${c + 1} of ${pts.len()}, ${percent(pts[c].x)} across, ${percent(pts[c].y)} up" } else { "${pts.len()} points" }
+    v.describe_image("Tone curve, $at_text. Space goes to the next point, Return adds one, the arrow keys move it.")
     v.spacer("gap", .Fill, pt(8.0))
     v.text("hint", "Click to add a point. Double-click a point to remove it.", v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
 }
@@ -411,7 +441,7 @@ priv fn mixer(s: State, mut v: ui.View<Msg>, w: f32) {
 
 /// One color button; the chosen one has a white ring.
 priv fn chip(mut v: ui.View<Msg>, i: u64, on: bool) {
-    let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 2.0, border: .Some(if on { rgb(0xffffff) } else { ui.Color.clear() }), corners: .Circle })
+    let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 2.0, border: .Some(if on { rgb(0xffffff) } else { ui.Color.clear() }), corners: .Circle, focus_for: v.scope_id().index(i) })
     v.col_ix(i, ui.Box { align: .Center, justify: .Center, style: ring, ..fixed(26.0, 26.0) }) { mut v =>
         v.on_click(act(.Mix { ix: i }))
         v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(MIX_COLORS[i])), corners: .Circle }), ..fixed(18.0, 18.0) })
@@ -426,7 +456,7 @@ priv fn history(s: State, mut v: ui.View<Msg>) {
     for k in 0..n {
         let st = s.desk.steps[n - 1 - k]
         let on = st.at == now
-        let look = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if on { RAISE2 } else { RAISE })), radius: 6.0 })
+        let look = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(if on { RAISE2 } else { RAISE })), radius: 6.0, focus_for: v.scope_id().index(st.at) })
         v.row_ix(st.at, ui.Box { h: pt(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
             if !s.cropping() { v.on_click(act(.Jump { at: st.at })) }
             words(mut v, st.label, 13.0, ui.FACE_REGULAR, if st.at > now { MUTED } else { TEXT })

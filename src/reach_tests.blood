@@ -1,0 +1,222 @@
+/// Everything by keyboard, and what VoiceOver is told.
+namespace safelight
+
+/// The app, and a message to handle in place of the next one.
+priv struct Held { s: State, next: Option<Msg> = .None }
+
+priv fn see(a: Held, mut v: ui.View<Msg>) { draw(a.s, mut v) }
+
+priv fn take(mut a: Held, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let now = if a.next.take() is .Some(n) { n.clone() } else { m }
+    on(mut a.s, now, mut cmds)
+    cmds
+}
+
+priv struct Keys { w: ui.Scene<Msg>, sh: ui.FakeShell, a: Held, reach: Reach, t: u64 }
+
+priv fn Keys.new(move s: State) -> Keys {
+    let k = Keys { w: ui.Scene.open<Msg>(1024, s.win.w, s.win.h), sh: ui.FakeShell {}, a: Held { s }, reach: Reach {}, t: 0 }
+    k.turn()
+    k
+}
+
+/// Handles `m` as the app's loop would. A message can only come in with an input, so this presses a
+/// key that is always bound and swaps what it sends.
+priv fn Keys.send(mut k: Keys, m: Msg) {
+    let ev: ui.Input = if k.a.s.dialog is .None { .Key { key: .Char { ch: 'q' }, mods: ui.Mods { cmd: true } } } else { .Key { key: .Escape } }
+    k.a.next = .Some(m.clone())
+    k.w.input_with(mut k.a, ev, see, take)
+}
+
+/// Draws until things settle, as the app's loop does.
+priv fn Keys.turn(mut k: Keys) {
+    for _ in 0u32..4u32 {
+        k.t += 200_000_000
+        k.w.input_with(mut k.a, .Tick { now_ns: k.t }, see, take)
+        let _ = k.w.step_with(k.a, mut k.sh, ui.OutlineText {}, see)
+        if k.reach.after(mut k.w, k.a.s) is .Some(m) { k.send(m) }
+    }
+}
+
+priv fn Keys.key(mut k: Keys, key: ui.KeyIn, mods: ui.Mods) {
+    k.w.input_with(mut k.a, .Key { key, mods }, see, take)
+    k.turn()
+}
+
+priv fn Keys.said(k: Keys) -> str { k.w.a11y.speak(k.w.focused()) }
+
+/// Whether the control with the keyboard shows it.
+priv fn Keys.ringed(k: Keys) -> bool {
+    let id = k.w.focused()
+    for st in k.w.slab.shown.style { if st.focus_for == id { return true } }
+    false
+}
+
+/// Every stop from the first one until Tab comes round again.
+priv fn Keys.stops(mut k: Keys) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = ui.Id.none()
+    for i in 0u64..400u64 {
+        k.key(.Tab, ui.Mods {})
+        let id = k.w.focused()
+        if i == 0 { first = id } else if id == first { break }
+        out.push(if k.ringed() { k.said() } else { "no ring: ${k.said()}" })
+    }
+    out
+}
+
+/// Tabs to the control whose spoken text starts with `name`.
+priv fn Keys.to(mut k: Keys, name: str) -> bool {
+    for _ in 0u32..400u32 {
+        k.key(.Tab, ui.Mods {})
+        if k.said().starts_with(name) { return true }
+    }
+    false
+}
+
+priv fn some_photos(n: u32) -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1000, h: 1000 } for i in 0u32..n], [])
+    s.only(s.shown[0])
+    s
+}
+
+priv fn at_screen(to: Screen) -> State {
+    let s = some_photos(30)
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to }, mut cmds)
+    s
+}
+
+test "every control has a name" {
+    let open = at_screen(.Edit)
+    open.desk.folds = [true; 8]
+    let all: Vec<State> = [State { access: .NotAsked }, State { access: .Denied }, some_photos(30), at_screen(.Presets), move open]
+    let bad = ""
+    for s in move all {
+        let k = Keys.new(move s)
+        let stops = k.stops()
+        assert !stops.is_empty()
+        for t in stops { if t.is_empty() || t.starts_with("no ring") || t.starts_with("group") || t.starts_with("button") || t.starts_with("image") || t.starts_with("text field") { bad = "$bad$t\n" } }
+    }
+    assert bad == ""
+}
+
+test "Tab reaches the whole Edit panel, scrolling it along" {
+    let s = at_screen(.Edit)
+    s.desk.folds = [true; 8]
+    s.desk.folds[7] = false
+    let k = Keys.new(move s)
+    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue brightness, button", "Highlight amount", "Grain, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
+}
+
+test "Return on a photo selects it, and E opens it" {
+    let k = Keys.new(some_photos(30))
+    assert k.to("Photo 3 of 30")
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.active == k.a.s.shown[2] && k.a.s.picked.len() == 1
+    k.key(.Char { ch: 'e' }, ui.Mods {})
+    assert k.a.s.screen is .Edit
+}
+
+test "a menu by keyboard: open, choose, and back on its button" {
+    let k = Keys.new(some_photos(30))
+    assert k.to("Sort: Newest first")
+    k.key(.Down, ui.Mods {})
+    assert k.a.s.menu is .Sort
+    k.key(.Down, ui.Mods {})
+    assert k.said().starts_with("Newest first")
+    k.key(.Down, ui.Mods {})
+    assert k.said().starts_with("Oldest first") && k.a.s.active == k.a.s.shown[0]
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.sort is .Oldest && k.a.s.menu is .None
+    assert k.said().starts_with("Sort: Oldest first")
+    k.key(.Space, ui.Mods {})
+    k.key(.Escape, ui.Mods {})
+    assert k.a.s.menu is .None
+}
+
+test "a menu in the export dialog by keyboard" {
+    let k = Keys.new(some_photos(30))
+    assert k.to("Export, button")
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.dialog is .Export
+    assert k.to("Long edge")
+    k.key(.Space, ui.Mods {})
+    k.key(.Down, ui.Mods {})
+    k.key(.Down, ui.Mods {})
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.out.edge == 1 && k.a.s.dialog is .Export
+    k.key(.Escape, ui.Mods {})
+    assert k.a.s.dialog is .None && k.said().starts_with("Export, button")
+}
+
+test "the curve and the crop by keyboard" {
+    let s = at_screen(.Edit)
+    s.desk.folds = [false, false, false, true, false, false, false, false]
+    let k = Keys.new(move s)
+    assert k.to("Tone curve")
+    k.key(.Space, ui.Mods {})
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.desk.edit.curve.len() == 3 && k.a.s.desk.point == .Some(1)
+    k.key(.Up, ui.Mods {})
+    assert std.f64.abs(k.a.s.desk.edit.curve[1].y - 0.52) < 0.001
+    k.key(.Delete, ui.Mods {})
+    assert k.a.s.desk.edit.curve.len() == 2
+    k.key(.Char { ch: 'r' }, ui.Mods {})
+    k.key(.Left, ui.Mods { shift: true })
+    k.key(.Up, ui.Mods { shift: true })
+    let c = k.a.s.desk.edit.crop
+    assert std.f64.abs(c.w - 0.99) < 0.001 && std.f64.abs(c.h - 0.99) < 0.001
+    k.key(.Enter, ui.Mods {})
+    assert !k.a.s.cropping() && k.a.s.can_undo()
+}
+
+test "sliders say their value and move with the arrow keys" {
+    let k = Keys.new(at_screen(.Edit))
+    assert k.to("Contrast, button, 0")
+    k.key(.Right, ui.Mods {})
+    assert k.said().starts_with("Contrast, button, 1") && k.a.s.desk.edit.p[CONTRAST] == 1.0
+    assert k.to("Reset contrast")
+}
+
+test "menu items work when their controls do" {
+    let s = some_photos(30)
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    for i in [3u32, 4, 7, 8, 15, 22, 23, 33] { assert s.menu_msg(i) is .Some(_) }
+    for i in [0u32, 9, 24, 27, 28, 30, 31, 32, 34] { assert s.menu_msg(i) is .None }
+    if s.menu_msg(15) is .Some(rate) { on(mut s, rate.clone(), mut cmds) }
+    assert s.mark(s.active).rating == 3
+    s.presets.push(Preset { id: 1, name: "Mine", fold: "mine", edit: Edit.new() })
+    on(mut s, .Go { to: .Presets }, mut cmds)
+    assert s.menu_msg(31) is .None
+    s.shelf.chosen = 1
+    assert s.menu_msg(31) is .Some(_) && s.menu_msg(30) is .Some(_)
+    assert s.menu_bits().1 & 0x70 == 0x40
+    on(mut s, .Ask { dialog: .Keys }, mut cmds)
+    assert s.menu_bits().0 == 0
+    assert State {}.menu_msg(33) is .Some(_) && State {}.menu_msg(4) is .None
+}
+
+test "Find goes to the search field from any screen" {
+    let k = Keys.new(at_screen(.Edit))
+    k.send(.Find)
+    k.turn()
+    assert k.a.s.screen is .Library && k.said().starts_with("Name or album")
+}
+
+test "VoiceOver hears messages, and photos chosen by keyboard" {
+    let s = some_photos(30)
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    s.open = true
+    let said = Said {}
+    assert s.news(mut said) == ""
+    on(mut s, .Move { way: .Right, extend: false }, mut cmds)
+    assert s.news(mut said) == "Photo 2 of 30, no rating" && s.news(mut said) == ""
+    on(mut s, .Rate { n: 4 }, mut cmds)
+    assert s.news(mut said) == "Photo 2 of 30, 4 stars"
+    on(mut s, .Move { way: .Right, extend: true }, mut cmds)
+    assert s.news(mut said) == "2 photos selected"
+    s.trouble = "The disk is full."
+    assert s.news(mut said) == "The disk is full."
+}

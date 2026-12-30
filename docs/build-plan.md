@@ -12,7 +12,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 5 | Edit screen | Built; needs the user's checks below |
 | 6 | Presets and imports | Built; needs the user's checks below |
 | 7 | Export | Built; needs the user's checks below |
-| 8 | Finish | Not started |
+| 8 | Finish | Built; needs the user's checks below |
 
 ## 0. Setup
 
@@ -234,6 +234,39 @@ Open checks, for the user:
 - Behaviour with no photos, limited access, access removed while running, a full disk, and no network.
 - App icon, menu bar with standard Mac menus, About window.
 - A list of known gaps for the user.
+
+### Results, 29 December 2026
+
+Keyboard, VoiceOver and menu logic is in `src/reach.blood`, the menu bar and access changes in `native/safelight.m`. `scripts/icon.swift` draws the icon.
+
+- 120 tests pass. They Tab through every screen and fail when a stop has no name or no focus ring, reach every section of the Edit panel, and use the menus, curve, crop and sliders by keyboard only.
+- In a test copy of the app with stock photos: real Tab key events moved the ring and scrolled the Edit panel. The tree macOS hands to VoiceOver had a name for each control and a value for each slider. A menu command rated a photo, and the About window opened. Nobody has listened to it with VoiceOver yet.
+- No photos: the library says so, and Edit, Presets and Export are off.
+- Access removed while running: faked in the test copy, in the middle of an edit. The app went to the "can't see your photos" screen, and came back with the edit when access returned. The real switch in System Settings was not tried; macOS may quit the app itself.
+- Can't save: tried with a database that can't be opened, not with a full disk (exporting to a full disk was tried in milestone 7). The app says it can't save. Changes that failed are now kept and written with the next one that works; before, the warning went away while they were still unsaved.
+- No network: Edit and export have messages for an original that can't be downloaded. Not tried offline.
+- Scroll benchmark with 30,000 stock photos: 8.3 to 9.0 ms typical, single frames up to 27 ms. The window was covered, so this run doesn't count as a measurement.
+
+Choices the spec leaves open: a photo and its stars are one Tab stop, rated with 0 to 5; the curve takes Space for the next point and Return for a new one; Shift and the arrow keys resize a crop or move a zoomed photo; renaming and deleting a preset are also in the Presets menu.
+
+Open checks, for the user:
+- Use the app with VoiceOver for a few minutes.
+- Turn Photos access off in System Settings while Safelight is open, then on again.
+- Open and export an iCloud-only photo with Wi-Fi off.
+
+### Known gaps
+
+From Blood 0.0.26:
+- VoiceOver calls sliders buttons. It reads their value, but its own adjust commands don't work; the arrow keys do.
+- The focus ring is white and 1.5 points thick, not the design's 2-point accent ring.
+- Reduce Motion is read when the app starts, not while it runs.
+
+In Safelight:
+- Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
+- A JPEG that is cut off partway is exported with the missing part gray, without a message.
+- Place names aren't shown. Looking them up would send locations off the Mac.
+- Safelight albums can't be renamed or deleted.
+- Edits can't be moved to another Mac, and there is no backup besides that of the Mac itself.
 
 ## Decisions already made
 

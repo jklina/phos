@@ -186,3 +186,26 @@ test "search finds names and album titles" {
     s.found("")
     assert s.shown.len() == 50
 }
+
+test "access taken away while running saves the edit and goes back to the first screen" {
+    let s = State {}
+    s.set_access(3)
+    assert s.todo == [Todo.OpenLibrary]
+    s.set_library([Asset { key: i + 1, w: 1000, h: 1000 } for i in 0u32..9u32], [])
+    s.only(3)
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: .Edit }, mut cmds)
+    s.follow()
+    s.set_steps([])
+    on(mut s, .Edit { do: .Slide { ix: EXPOSURE, to: 1.0 } }, mut cmds)
+    s.todo.clear()
+    s.apply(NativeEvent { kind: EV_ACCESS, status: 2 })
+    assert !s.open && s.access is .Denied && s.screen is .Library && s.is_edited(3)
+    // What Photos then reports is no longer the library.
+    s.todo.clear()
+    s.apply(NativeEvent { kind: EV_LIBRARY })
+    s.apply(NativeEvent { kind: EV_ACCESS, status: 2 })
+    assert s.todo.is_empty()
+    s.apply(NativeEvent { kind: EV_ACCESS, status: 3 })
+    assert s.todo == [Todo.OpenLibrary]
+}

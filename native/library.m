@@ -167,6 +167,7 @@ static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
 @end
 @implementation SLWatch
 - (void)photoLibraryDidChange:(PHChange *)c {
+    sl_access_check();  // without access the library reads as empty
     dispatch_async(g_lib_q, ^{
         static _Atomic bool waiting;
         BOOL hit = shows(c, &g_all) || shows(c, &g_colls);
@@ -367,7 +368,11 @@ uint32_t sl_key_of(const uint8_t *id, uint64_t len) {
 
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap) {
     SLItem *it = sl_item(key);
-    return it ? copy_text(it->lid, out, cap) : 0;
+    if (it) return copy_text(it->lid, out, cap);
+    // Gone from Photos, or no longer allowed to be seen; what the user did to it is still saved.
+    NSString *lid;
+    LOCKED(lid = [g_key_of allKeysForObject:@(key)].firstObject);
+    return lid ? copy_text(lid, out, cap) : 0;
 }
 
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap) {

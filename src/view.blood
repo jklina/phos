@@ -6,6 +6,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(TEXT)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.col("root", ui.Box { style: root, ..ui.Box.fill() }) { mut v =>
         v.stack("all", ui.Box.fill()) { mut v =>
+            // First, so that Esc closes an open menu before it does anything else.
+            if !(s.menu is .None) && s.dialog is .None { v.key(.Escape, ui.Mods {}, .Open { menu: .None }) }
             v.col("page", ui.Box.fill()) { mut v =>
                 if !s.open { connect(s, mut v) } else {
                     top_bar(s, mut v)
@@ -130,6 +132,7 @@ priv fn library(s: State, mut v: ui.View<Msg>) {
         if s.side_shown() && s.narrow() { sidebar(s, mut v) }
     }
     for way in [Way.Left, Way.Right, Way.Up, Way.Down] {
+        if !(s.menu is .None) { break }
         let key: ui.KeyIn = match way { .Left => .Left, .Right => .Right, .Up => .Up, .Down => .Down }
         v.key(key, ui.Mods {}, .Move { way, extend: false })
         v.key(key, ui.Mods { shift: true }, .Move { way, extend: true })
@@ -184,11 +187,11 @@ priv fn rule(mut v: ui.View<Msg>) {
 
 priv fn search_box(s: State, mut v: ui.View<Msg>) {
     v.stack("search", fixed(183.0, 32.0)) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(if s.query.is_empty() { MUTED } else { TEXT })), pad: ui.Insets { left: 9.0, right: 28.0, top: 7.0, bottom: 7.0, specified: true }, font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(if s.query.is_empty() { MUTED } else { TEXT })), pad: ui.Insets { left: 9.0, right: 28.0, top: 7.0, bottom: 7.0, specified: true }, font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("field") })
         v.field("field", "Name or album", s.query, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.Search { text } }
         if !s.query.is_empty() {
             v.row("end", ui.Box { align: .Center, justify: .End, pad: ui.Insets.xy(7.0, 0.0), ..ui.Box.fill() }) { mut v =>
-                v.col("clear", fixed(18.0, 18.0)) { mut v =>
+                v.col("clear", ui.Box { style: ring(mut v, v.scope_id().child("clear")), ..fixed(18.0, 18.0) }) { mut v =>
                     v.on_click(.Search { text: "" })
                     glyph(mut v, "x", "xmark.circle.fill", 18.0, 13.0, MUTED)
                 }
@@ -208,7 +211,7 @@ priv fn tabs(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn tab(mut v: ui.View<Msg>, key: str, name: str, on: bool, off: bool, msg: Msg) {
-    let st = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), radius: 6.0, opacity: if off { OFF } else { 1.0 }, pad: ui.Insets.xy(12.0, 0.0) })
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), radius: 6.0, opacity: if off { OFF } else { 1.0 }, pad: ui.Insets.xy(12.0, 0.0), focus_for: v.scope_id().child(key) })
     v.row(key, ui.Box { w: .Hug, h: pt(28.0), align: .Center, style: st }) { mut v =>
         if !on && !off { v.on_click(msg.clone()) }
         words(mut v, name, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { TEXT } else { MUTED })
@@ -235,7 +238,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         v.spacer("gap2", .Fill, pt(12.0))
         heading(mut v, "Albums")
         for a in s.own { source(s, mut v, "own${a.id}", .Own { id: a.id }, "rectangle.stack", a.title, a.keys.len()) }
-        let st = v.style(ui.Style { hover_bg: .Some(rgb(RAISE)), bg: .Some(ui.Color.clear()), radius: 6.0 })
+        let st = v.style(ui.Style { hover_bg: .Some(rgb(RAISE)), bg: .Some(ui.Color.clear()), radius: 6.0, focus_for: v.scope_id().child("new") })
         v.row("new", ui.Box { h: pt(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
             v.on_click(.Ask { dialog: .NewAlbum })
             glyph(mut v, "icon", "plus", 16.0, 12.5, MUTED)
@@ -255,6 +258,7 @@ priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str,
         bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(if on { RAISE2 } else { RAISE }))
         radius: 6.0
+        focus_for: v.scope_id().child(key)
     })
     v.row(key, ui.Box { h: pt(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
         v.on_click(.Show { source: at })
@@ -304,13 +308,15 @@ priv fn menu_state(s: State, menu: Menu) -> MenuState { if s.menu == menu { .Ope
 
 /// One clickable star.
 priv fn star(mut v: ui.View<Msg>, n: u8, on: bool, w: f32, size: f32, label: str, msg: Msg) {
-    v.col("s$n", ui.Box { align: .Center, justify: .Center, ..fixed(w, 18.0) }) { mut v =>
+    v.col("s$n", ui.Box { align: .Center, justify: .Center, style: ring(mut v, v.scope_id().child("s$n")), ..fixed(w, 18.0) }) { mut v =>
         v.on_click(msg.clone())
-        glyph(mut v, "i", if on { "star.fill" } else { "star" }, w, size, if on { TEXT } else { 0x808080 })
+        star_glyph(mut v, on, w, size)
     }
     v.describe_label(label)
     if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
 }
+
+priv fn star_glyph(mut v: ui.View<Msg>, on: bool, w: f32, size: f32) { glyph(mut v, "i", if on { "star.fill" } else { "star" }, w, size, if on { TEXT } else { 0x808080 }) }
 
 priv fn nothing(s: State, mut v: ui.View<Msg>) {
     v.col("empty", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { top: 120.0, specified: true }, ..ui.Box.fill() }) { mut v =>
@@ -339,7 +345,7 @@ pub const EDGE: f32 = 4.0
 
 priv fn photos(s: State, mut v: ui.View<Msg>) {
     let view = s.grid_h()
-    let clip = v.style(ui.Style { clip_children: true })
+    let clip = v.style(ui.Style { clip_children: true, focus_for: v.scope_id().child("grid") })
     v.stack("grid", ui.Box { style: clip, w: .Fill, h: pt(view) }) { mut v =>
         // Rows start EDGE early on both axes, so a photo itself lands exactly where the grid says.
         let (first, end) = s.grid.visible(s.scroll, view.to_f64(), 120.0)
@@ -356,6 +362,7 @@ priv fn photos(s: State, mut v: ui.View<Msg>) {
             _ => .Pass
         }
     }
+    v.describe_label("Photos. The arrow keys move between them.")
 }
 
 priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
@@ -386,11 +393,18 @@ fn check(mut v: ui.View<Msg>, on: bool) {
     }
 }
 
-/// Clicks on a photo that select: the check button and ⌘ toggle, ⇧ extends, twice opens Edit.
-fn pick_on_click(mut v: ui.View<Msg>, key: u32) {
+/// Clicks on a photo `h` tall: the check button and ⌘ toggle, ⇧ extends, twice opens Edit. The stars
+/// under it rate it when `stars` is on. One control instead of six keeps Tab and VoiceOver quick.
+fn pick_on_click(mut v: ui.View<Msg>, key: u32, h: f32, stars: bool) {
+    // For Return, Space and VoiceOver; the mouse is handled below and never gets here.
+    v.on_click(.Pick { key, how: .Only })
     v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
         match ev.kind {
             .Down { button, clicks } if button is .Left => {
+                if ev.y >= h + 2.0 * EDGE {
+                    let n = std.f32.floor((ev.x - EDGE) / STAR_W)
+                    return if stars && n >= 0.0 && n < 5.0 { .Send(Msg.Star { key, n: n.to_u8() + 1 }) } else { .Take }
+                }
                 let corner = ev.x < EDGE + 34.0 && ev.y < EDGE + 34.0
                 if clicks == 2 && !corner && !ev.mods.cmd && !ev.mods.shift { return .Send(Msg.OpenIn { key }) }
                 let how: How = if ev.mods.cmd || corner { .Toggle } else if ev.mods.shift { .Range } else { .Only }
@@ -406,7 +420,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     let on = s.picked.contains(key)
     let many = s.picked.len() > 1
     let over = v.hover_within(v.id_at("tile", key.to_u64()))
-    v.col_at("tile", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug }) { mut v =>
+    v.col_at("tile", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, style: ring(mut v, v.id_at("tile", key.to_u64())) }) { mut v =>
         v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
             if on { chosen_ring(mut v, many && key == s.active) }
             v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
@@ -418,11 +432,11 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
             }
             if (over || many) && (over || on) { check(mut v, on) }
         }
-        pick_on_click(mut v, key)
-        v.describe_image(spoken(s, key, i))
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         under(s, mut v, key, w)
     }
+    pick_on_click(mut v, key, h, w > STARS_MIN)
+    v.describe_image(spoken(s, key, i))
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
 fn picture(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
@@ -436,11 +450,12 @@ fn picture(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
     v.decorative()
 }
 
-/// "Photo 3 of 40, 4 stars, pick, favorite".
+/// "img_2041.heic, 4 stars, pick, favorite", or "Photo 3 of 40, …" until its name is read.
 fn spoken(s: State, key: u32, i: u64) -> str {
     let m = s.mark(key)
     let out = "Photo ${i + 1} of ${s.shown.len()}"
     if key == s.info_key { out = s.info_name.clone() }
+        else if key.to_u64() < s.names.len() && !s.names[key.to_u64()].is_empty() { out = s.names[key.to_u64()].clone() }
     out.push(if m.rating == 0 { ", no rating" } else if m.rating == 1 { ", 1 star" } else { ", ${m.rating} stars" })
     match m.flag { .Pick => out.push(", pick"), .Reject => out.push(", rejected"), .None => {} }
     if s.favorite(key) { out.push(", favorite") }
@@ -448,12 +463,16 @@ fn spoken(s: State, key: u32, i: u64) -> str {
     out
 }
 
-/// Clickable stars, then marks for favorite and flag.
+const STAR_W: f32 = 14.0
+/// Narrower photos show no stars.
+const STARS_MIN: f32 = 76.0
+
+/// Stars, then marks for favorite and flag.
 priv fn under(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
     let m = s.mark(key)
     v.row("under", ui.Box { w: pt(w + 2.0 * EDGE), h: pt(UNDER_H - 2.0 * EDGE), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        if w > 76.0 {
-            for n in 1u8..6u8 { star(mut v, n, n <= m.rating, 14.0, 10.0, if n == 1 { "Rate 1 star" } else { "Rate $n stars" }, .Star { key, n }) }
+        if w > STARS_MIN {
+            for n in 1u8..6u8 { v.col("s$n", ui.Box { align: .Center, justify: .Center, ..fixed(STAR_W, 18.0) }) { mut v => star_glyph(mut v, n <= m.rating, STAR_W, 10.0) } }
         }
         v.space()
         if s.favorite(key) { glyph(mut v, "fav", "heart.fill", 18.0, 11.5, MUTED) }
@@ -478,7 +497,7 @@ fn scroll_bar(mut v: ui.View<Msg>, view: f32, height: f64, scroll: f64, page: Ms
     v.row("bar", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v =>
         let over = v.hover_within(v.scope_id().child("track"))
         v.stack("track", fixed(BAR_W, view)) { mut v =>
-            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()) }), page.clone())
+            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), focus_for: v.scope_id().child("hit") }), page.clone())
             v.describe_label("Scroll")
             v.on_drag { ev =>
                 if ev.kind is .Cancel { return .None }

@@ -168,11 +168,16 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
 }
 
 /// Safelight's database. `store` is empty when it can't be used.
-priv struct Disk { path: str, store: Option<Store> = .None }
+struct Disk {
+    path: str
+    store: Option<Store> = .None
+    /// Changes that couldn't be saved yet, oldest first.
+    owed: Vec<Todo> = []
+}
 
 priv const CANT_SAVE: str = "Safelight can’t save right now. Changes you make will be lost when you quit."
 
-priv fn Disk.open(mut d: Disk) -> bool needs { Native, std.sys.Fs } {
+fn Disk.open(mut d: Disk) -> bool needs { Native, std.sys.Fs } {
     d.keep(.None)
     let got: Option<Store> = try {
         .Some(if d.path.is_empty() { Store.in_memory()? } else { Store.open(d.path)? })
@@ -181,7 +186,7 @@ priv fn Disk.open(mut d: Disk) -> bool needs { Native, std.sys.Fs } {
     d.store is .Some(_)
 }
 
-priv fn Disk.close(move d: Disk) needs { std.sys.Fs } {
+fn Disk.close(move d: Disk) needs { std.sys.Fs } {
     d.keep(.None)
     let Disk { store, .. } = move d
     match move store { .Some(st) => st.close(), .None => {} }
@@ -192,17 +197,29 @@ priv fn Disk.keep(mut d: Disk, move store: Option<Store>) needs { std.sys.Fs } {
     if std.mem.replace(mut d.store, move store) is .Some(old) { old.close() }
 }
 
-/// Saves a change, reopening the file once if that fails, and says so when it can't.
-priv fn Disk.save(mut d: Disk, mut s: State, t: Todo) needs { Native, std.sys.Fs } {
+/// Saves a change, and any that couldn't be saved before.
+fn Disk.save(mut d: Disk, mut s: State, move t: Todo) needs { Native, std.sys.Fs } {
+    if !(t is .SavePrefs) || !d.owed.contains(t) { d.owed.push(t) }
+    d.settle(mut s)
+}
+
+/// Writes what is owed, reopening the file once if that fails, and says so when it can't.
+fn Disk.settle(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
+    if d.owed.is_empty() { return }
     for _try in 0u32..2u32 {
         if d.store.take() is .Some(got) {
             let st = got
-            let ok = try {
-                write(mut st, s, t)?
-                true
-            } catch { e => { log("database: $e"); false } }
+            let left: Vec<Todo> = []
+            for t in d.owed {
+                // One that fails doesn't hold up the others.
+                try { write(mut st, s, t)? } catch { e => {
+                    log("database: $e")
+                    left.push(t.clone())
+                } }
+            }
+            d.owed = move left
             d.keep(.Some(st))
-            if ok {
+            if d.owed.is_empty() {
                 s.trouble = ""
                 return
             }
@@ -343,14 +360,19 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.s
             .OpenSettings => Native.photos_open_settings()
             .OpenLibrary => Native.library_open()
             .ReadLibrary => {
-                let first = !s.open
+                d.settle(mut s)
+                let first = !s.recalled
+                s.recalled = true
                 let start = std.perf.now_ns()
                 read_library(mut s)
                 if d.store.take() is .Some(got) {
                     let st = got
                     try {
-                        recall_edits(mut s, mut st)?
-                        recall(mut s, mut st)?
+                        // While something is still unsaved, what's in memory is newer.
+                        if d.owed.is_empty() {
+                            recall_edits(mut s, mut st)?
+                            recall(mut s, mut st)?
+                        }
                         if first {
                             recall_names(mut s, mut st)?
                             recall_presets(mut s, mut st)?
@@ -408,7 +430,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.s
             }
             .ClosePhoto => Native.photo_close()
             .DropImage { image } => Native.image_drop(image)
-            _ => d.save(mut s, t)
+            _ => d.save(mut s, t.clone())
         }
     }
 }
@@ -592,13 +614,14 @@ priv fn take_dropped(mut s: State) needs { Native } {
     s.take_files(paths)
 }
 
-priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>) -> bool needs { Native, std.sys.Fs } {
+priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
     while Native.next_event(mut ev) == 1 {
         any = true
         if ev.kind == EV_NAMES { take_names(mut s, mut d, ev.status == 1, mut waiting) }
         s.apply(ev)
+        if ev.kind == EV_MENU { chosen.push(ev.status) }
         if ev.kind == EV_FILES { take_dropped(mut s) }
         if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
@@ -609,6 +632,15 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>) -> bool ne
         }
     }
     any
+}
+
+/// `Reach.after` for the window.
+priv fn follow(mut r: ui.app.Runner<ui.app.Main, Msg>, s: State, mut reach: Reach) -> Option<Msg> {
+    let ix = r.find_slot(ui.app.MAIN)?
+    let lw = r.take_slot(ix)?
+    let out = reach.after(mut lw.session.scene, s)
+    r.restore_slot(ix, move lw)
+    out
 }
 
 /// Uploads finished thumbnails for a few milliseconds. True when some are left.
@@ -706,19 +738,26 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     defer r.close()
     let px: Vec<u8> = []
     let last: Vec<Want> = []
+    let chosen: Vec<u32> = []
+    let bits: (u64, u64) = (0, 0)
+    let reach = Reach {}
+    let calm = Native.reduce_motion() == 1
+    let said = Said {}
     while r.next(
         mut s,
         |_s, mut sh| {
             sh.window_with(ui.app.MAIN, "Safelight", ui.app.WindowSpec { kind: .Standard {
                 initial_size: opening
                 min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
-            } })
+            }, motion: if calm { .Reduced } else { .Full } })
             sh.fd(wake, .Wake)
         },
         |_w, s, mut v| draw(s, mut v),
         |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
     ) {
-        if drain(mut s, mut d, mut waiting) { r.invalidate(ui.app.MAIN) }
+        if drain(mut s, mut d, mut waiting, mut chosen) { r.invalidate(ui.app.MAIN) }
+        for item in chosen { if s.menu_msg(item) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, m.clone(), on) } }
+        chosen.clear()
         while !s.todo.is_empty() {
             carry_out(mut s, mut d, mut looks)
             s.follow()  // the library may have lost the open photo
@@ -758,6 +797,16 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             s.resize(size)
             r.invalidate(ui.app.MAIN)
         }
+        if s.menu_bits() != bits {
+            bits = s.menu_bits()
+            Native.menu_bar(bits.0, bits.1)
+        }
+        if follow(mut r, s, mut reach) is .Some(m) {
+            let _ = r.send(mut s, ui.app.MAIN, move m, on)
+            r.invalidate(ui.app.MAIN)
+        }
+        let news = s.news(mut said)
+        if !news.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.a11y_announce(news, s.trouble.is_empty()) } }
         if bench && s.open {
             // Down through the library, faster and faster, then back.
             s.scroll_to(s.scroll + speed.to_f64())

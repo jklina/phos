@@ -23,6 +23,10 @@ fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 fn fixed(w: f32, h: f32) -> ui.Box { ui.Box.fixed(w, h) }
 fn pt(x: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: x } }
 
+/// Where Blood draws the ring for the keyboard focus: a control's style names the control itself, by
+/// its key in the current scope. This is that style for one that needs no other.
+fn ring(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId { v.style(ui.Style { focus_for: id, radius: 6.0 }) }
+
 /// One line of text as wide as it needs.
 fn words(mut v: ui.View<Msg>, text: str, size: f32, face: u8, color: u32) {
     let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(color)) })
@@ -59,10 +63,11 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg)
     let ink = if look.lit { BG } else if look.primary { ON_ACCENT } else { TEXT }
     let face = if look.primary { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
     let bg = if look.plain { ui.Color.clear() } else { rgb(if look.lit { TEXT } else if look.primary { ACCENT } else { RAISE }) }
+    let id = v.scope_id().child(key)
     let st = if look.busy { v.style(ui.Style { bg: .Some(bg), radius: 6.0 }) } else if look.off {
         v.style(ui.Style { bg: .Some(bg), radius: 6.0, opacity: OFF })
     } else {
-        v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 6.0 })
+        v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 6.0, focus_for: id })
     }
     let w: ui.Sizing = if look.fill { .Fill } else { .Hug }
     v.row(key, ui.Box { w, h: pt(look.h), align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(look.side, 0.0), style: st }) { mut v =>
@@ -80,19 +85,24 @@ pub enum MenuState {
     Open
     Off
     /// Open, with the list drawn by the caller: inside a dialog it would end up behind what follows.
-    Apart
+    /// `list` is that list.
+    Apart { list: ui.Id }
 }
 
 /// A pop-up menu: a bordered button showing the choice, and the list below it while open.
 fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: u64, state: MenuState, toggle: Msg, up: bool, pick: u64 -> Msg) {
     let off = state is .Off
-    let open = state is .Open | .Apart
+    let open = state is .Open | .Apart { .. }
     let list = state is .Open
-    let st = v.style(ui.Style { bg: .Some(rgb(BG)), hover_bg: .Some(rgb(if off { BG } else { RAISE })), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, opacity: if off { OFF } else { 1.0 } })
+    let rows = if state is .Apart { list: there } { there } else { v.scope_id().child(key).child("list") }
+    let st = v.style(ui.Style { bg: .Some(rgb(BG)), hover_bg: .Some(rgb(if off { BG } else { RAISE })), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, opacity: if off { OFF } else { 1.0 }, focus_for: v.scope_id().child(key).child("now") })
     v.col(key, ui.Box { gap: 4.0, justify: if up { .End } else { .Start }, ..fixed(w, 22.0) }) { mut v =>
         if list && up { options_list(mut v, options, at, pick) }
         v.row("now", ui.Box { h: pt(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-            if !off { v.on_click(toggle.clone()) }
+            if !off {
+                v.on_click(toggle.clone())
+                v.on_key(.Down, ui.Mods {}, if open { Msg.Focus { id: option_id(rows, options.len(), at) } } else { toggle.clone() })
+            }
             words(mut v, options[at], 13.0, ui.FACE_REGULAR, TEXT)
             v.space()
             glyph(mut v, "arrows", "chevron.up.chevron.down", 12.0, 10.0, TEXT)
@@ -102,6 +112,9 @@ fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: 
         if list && !up { options_list(mut v, options, at, pick) }
     }
 }
+
+/// Option `i` of the open list `list`.
+priv fn option_id(list: ui.Id, n: u64, i: u64) -> ui.Id { if n <= LIST_MAX { list.index(i) } else { list.child("more").index(i) } }
 
 fn options_list(mut v: ui.View<Msg>, options: [str], at: u64, pick: u64 -> Msg) {
     let list = v.style(ui.Style {
@@ -121,10 +134,13 @@ const LIST_MAX: u64 = 9
 const LIST_LONG: f32 = 6.0
 
 priv fn options_rows(mut v: ui.View<Msg>, options: [str], at: u64, pick: u64 -> Msg) {
+    let rows = v.scope_id()
     for i in 0..options.len() {
-        let item = v.style(ui.Style { bg: .Some(if i == at { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(RAISE2)), radius: 5.0 })
+        let item = v.style(ui.Style { bg: .Some(if i == at { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(RAISE2)), radius: 5.0, focus_for: rows.index(i) })
         v.row_ix(i, ui.Box { h: pt(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: item }) { mut v =>
             v.on_click(pick(i))
+            v.on_key(.Up, ui.Mods {}, Msg.Focus { id: rows.index(if i > 0 { i - 1 } else { 0 }) })
+            v.on_key(.Down, ui.Mods {}, Msg.Focus { id: rows.index(std.num.min(i + 1, options.len() - 1)) })
             words(mut v, options[i], 13.0, if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT)
         }
         v.describe(if i == at { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
@@ -157,6 +173,8 @@ pub struct Track {
     /// Colors along the track instead of a filled part.
     pub stops: Vec<u32> = []
     pub off: bool = false
+    /// Said after the number, such as "%".
+    pub unit: str = ""
 }
 
 /// A slider: a 3-point track and a 14-point handle. `send` gets true with the last value of a drag
@@ -168,10 +186,11 @@ fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, t: Track, send:
     let from = (w - KNOB) * ui.kit.slider_ratio(t.zero, spec)
     v.stack(key, ui.Box { style: v.style(ui.Style { opacity: if t.off { OFF } else { 1.0 } }), ..fixed(w, 24.0) }) { mut v =>
         if !t.off {
-            let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0 })
+            let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, focus_for: v.scope_id().child("hit") })
             v.button_box("hit", "", .Fill, .Fill, hit, send(ui.kit.slider_step_by(value, 1, spec), true))
             v.describe_label(label)
             v.describe_range(value, spec.min, spec.max, true, true)
+            v.describe(0u8, "${number(std.f64.round(value.to_f64() * 100.0) / 100.0)}${t.unit}")
             v.on_drag { ev =>
                 if ev.kind is .Cancel { return .Some(send(value, true)) }
                 let next = ui.kit.slider_from_ratio((ev.x - ev.rect.x - KNOB / 2.0) / (ev.rect.w - KNOB), spec)

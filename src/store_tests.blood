@@ -110,3 +110,29 @@ test "a database from before imports keeps its presets" {
         }
     }
 }
+
+test "a change that couldn't be saved is saved with the next one" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = "${std.r#test.TempDir.path(tmp)}/later"
+        let s = State {}
+        // A file where the folder should be: nothing can be written there.
+        std.sys.Fs.write(dir, std.bytes.of_str("x"))?
+        let d = Disk { path: "$dir/x.sqlite" }
+        d.save(mut s, .SaveAlbum { id: 1, title: "First" })
+        assert !s.trouble.is_empty() && d.owed.len() == 1
+        let made = try { std.sys.Fs.remove(dir)?
+            std.sys.Fs.make_dir_all(dir)?
+            true } catch { std.sys.IoError { .. } => false }
+        assert made
+        d.save(mut s, .SaveAlbum { id: 2, title: "Second" })
+        assert s.trouble.is_empty() && d.owed.is_empty()
+        d.close()
+        let st = Store.open("$dir/x.sqlite")?
+        defer st.close()
+        let got = st.albums()?
+        assert got.len() == 2 && got[0].title == "First"
+    }
+}

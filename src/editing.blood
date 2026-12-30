@@ -95,6 +95,8 @@ pub enum EditMsg {
     Turn
     Flip
     Nudge { dx: f64, dy: f64 }
+    /// Moves the crop's bottom right corner, by keyboard.
+    Stretch { dx: f64, dy: f64 }
     Original
     Compare
     Zoom
@@ -107,6 +109,9 @@ pub enum EditMsg {
     CurveDrop { x: f64, y: f64 }
     PointMove { dx: f64, dy: f64 }
     PointDrop
+    /// By keyboard: takes hold of the next point, or adds one halfway to it.
+    PointNext
+    PointAdd
     Film { dx: f32 }
     /// Puts look `ix` of the menu on the photo; 0 is none.
     PickLook { ix: u64 }
@@ -558,6 +563,20 @@ priv fn State.drag_curve(mut s: State, kind: ui.DragKind, x: f64, y: f64) {
     }
 }
 
+/// Adds a point on the line, halfway from the chosen one to the next, or after the first.
+priv fn State.add_point(mut s: State) {
+    let c = s.desk.edit.curve.clone()
+    if c.len() >= CURVE_POINTS || c.len() < 2 { return }
+    let i = std.num.min(s.desk.point ?? 0, c.len() - 2)
+    if c[i + 1].x - c[i].x < 2.0 * CURVE_GAP { return }
+    let x = (c[i].x + c[i + 1].x) / 2.0
+    let line = curve_table(c.view_of(), 101)
+    s.desk.original = false
+    s.desk.edit.curve.insert(i + 1, CurvePoint { x, y: line[std.f64.round(x * 100.0).to_u64()].to_f64() }) ?? ()
+    s.desk.point = .Some(i + 1)
+    s.commit("Curve")
+}
+
 /// End points stay.
 priv fn State.drop_point(mut s: State, ix: u64) {
     if ix == 0 || ix + 1 >= s.desk.edit.curve.len() { return }
@@ -708,6 +727,12 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Flip => if s.cropping() { s.desk.edit.mirror() }
         .Nudge { dx, dy } => if s.cropping() { s.desk.edit.crop = s.desk.edit.crop.moved(dx, dy) }
+        .Stretch { dx, dy } => if s.cropping() {
+            let norm = s.norm()
+            let c = s.desk.edit.crop
+            // With a fixed shape the width leads.
+            s.desk.edit.crop = c.pulled(false, false, if norm > 0.0 && dx == 0.0 { dy * norm } else { dx }, dy, norm)
+        }
         .Original => if !s.cropping() { s.desk.original = !s.desk.original }
         .Compare => {
             s.desk.compare = !s.desk.compare
@@ -733,6 +758,11 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.commit("Curve")
         }
         .PointDrop => if s.desk.point is .Some(i) { s.drop_point(i) }
+        .PointNext => {
+            let n = s.desk.edit.curve.len()
+            s.desk.point = .Some(if s.desk.point is .Some(i) { (i + 1) % n } else { 0 })
+        }
+        .PointAdd => s.add_point()
         .Film { dx } => s.film_to(s.desk.film_x + dx.to_f64())
         .PickLook { ix } => s.pick_look(ix)
         .LookAmount { to, last } => {

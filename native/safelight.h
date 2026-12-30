@@ -21,6 +21,7 @@ enum {
     SL_EV_EXPORT_PROGRESS = 13,  // count: percent of the original downloaded from iCloud
     SL_EV_EXPORT_SAVED = 14,     // sl_export_path has the new file
     SL_EV_EXPORT_FAILED = 15,    // total: why, one of SL_NO_*
+    SL_EV_MENU = 16,     // status: the menu item chosen
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -32,6 +33,7 @@ typedef struct { uint32_t kind, status; uint64_t count, total; } sl_event;
 int32_t  sl_init(void);                       // read end of the wake pipe, or -1
 uint32_t sl_next_event(sl_event *out);        // 1 when an event was written
 void     sl_push_event(sl_event ev);          // native code only
+void     sl_access_check(void);               // native code only: sends SL_EV_ACCESS
 
 uint32_t sl_photos_status(void);              // always authorized with the developer library
 void     sl_photos_request_access(void);
@@ -114,6 +116,13 @@ void     sl_export_stop(uint32_t wait);
 // ---- dropped files ----
 void     sl_drops_allow(uint64_t host, uint32_t on);         // Blood's window, or 0 when there is none yet
 uint32_t sl_file_next(uint8_t *out, uint64_t cap, uint64_t *len);  // 1 per path
+
+uint32_t sl_reduce_motion(void);  // 1 when the user asked macOS for less motion
+
+// ---- the menu bar ----
+// Adds Safelight's items to Blood's menus on the first call. Items are numbered as in
+// State.menu_msg; bit n of on enables item n, and of marks gives it a check mark.
+void     sl_menu_bar(uint64_t on, uint64_t marks);
 
 // ---- developer options ----
 // -stock FILE [-stock-count N] shows stock pictures instead of Photos; -snapshot PNG saves the
