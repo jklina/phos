@@ -107,6 +107,8 @@ pub enum Todo {
     SaveAct { n: u32 }
     /// Puts the command that connects an AI app on the clipboard.
     CopyCommand
+    /// Asks macOS to move these to Recently Deleted in Photos.
+    DeletePhotos { keys: Vec<u32> }
     SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
     SavePrefs
     /// Loads the photo for editing, and its history.
@@ -159,6 +161,9 @@ pub enum Msg {
     FlipFavorite
     /// Into the archive, or out of it.
     Archive
+    /// Only for archived photos.
+    DeletePhotos
+    Deleted
     TitleSave
     TagsSave
     /// Lets AI apps in, or keeps them out.
@@ -249,6 +254,10 @@ pub struct State {
     pub picks: u64 = 0
     pub rejected: u64 = 0
     pub archive: u64 = 0
+    /// macOS is asking whether to delete.
+    pub deleting: bool = false
+    /// How deleting went, until `Msg.Deleted` shows it.
+    pub delete_news: str = ""
 
     /// AI apps may use Safelight, and what they did, oldest first.
     pub ai: bool = false
@@ -332,7 +341,7 @@ pub fn State.grid_h(s: State) -> f32 {
 
 /// The quiet line above the grid.
 pub fn State.note(s: State) -> str {
-    if s.source is .Archived { "Hidden everywhere else in Safelight. They are still in Apple Photos." }
+    if s.source is .Archived { "Hidden everywhere else in Safelight, still in Apple Photos. Deleted ones stay in Recently Deleted there for about 30 days." }
         else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
 }
 
@@ -842,6 +851,8 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         s.intake.over = ev.status == 1 && s.can_import()
     } else if ev.kind >= EV_EXPORT_READY && ev.kind <= EV_EXPORT_FAILED {
         s.export_event(ev)
+    } else if ev.kind == EV_DELETED {
+        s.deleted(ev.status, ev.count)
     } else if ev.kind == EV_INFO {
         s.info_key = ev.status
     } else if ev.kind == EV_NAMES {
@@ -938,6 +949,8 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FlipFlag { flag } => s.change_picked(Mark { flag: if s.all_flagged(flag) { .None } else { flag } }, .Flag)
         .FlipFavorite => s.change_picked(Mark { favorite: if s.all_favorite() { 2 } else { 1 } }, .Favorite)
         .Archive => s.archive(mut cmds)
+        .DeletePhotos => s.delete_photos()
+        .Deleted => s.say(std.mem.take(mut s.delete_news), mut cmds)
         .TitleSave => s.save_title()
         .TagsSave => s.todo.push(.NameTags)
         .AiSwitch => {

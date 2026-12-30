@@ -300,6 +300,8 @@ Not done: correcting the map by hand, more than one lamp, choosing the model ove
 
 Open checks, for the user: connect Claude Code; ask it to tag and edit a few photos, then undo; ask something with Safelight closed.
 
+Added after: deleting archived photos, through Recently Deleted. The rules around it have a unit test. **Not tried:** the deletion itself, which needs a real library; open check for the user: delete one unwanted photo, then recover it.
+
 ### Known gaps
 
 From Blood 0.0.26:
@@ -314,13 +316,12 @@ In Safelight:
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
 - Place names aren't shown. Looking them up would send locations off the Mac.
 - Safelight albums can't be renamed or deleted. Undo removes an album an AI app made.
-- Archived photos can't be deleted from Safelight; that has to be done in Photos.
 - Edits can't be moved to another Mac, and there is no backup besides that of the Mac itself.
 
 ## Decisions already made
 
 - For the user's own Mac. No App Store, accounts, sync or cloud.
-- Originals and Photos data are never modified.
+- Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted.
 - Out of scope for now: video, masks and local adjustments, healing, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
 
 ## Defaults to confirm with the user

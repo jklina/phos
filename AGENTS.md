@@ -22,7 +22,7 @@ If two sources disagree: the specs in `docs/` win over the mockup, except for im
 
 ## Rules
 
-1. **Never change the Apple Photos library.** No edits, albums, favorites, deletions or metadata writes. Never open files inside the `.photoslibrary` package; go through PhotoKit. Safelight's data lives in its own folder.
+1. **Never change the Apple Photos library.** No edits, albums, favorites, deletions or metadata writes. One exception, which the user asked for on 29 December 2026: the user can move archived photos to Recently Deleted, through PhotoKit, with macOS asking each time. Nothing else may use it, AI access included. Never run it on the user's library to test it. Never open files inside the `.photoslibrary` package; go through PhotoKit. Safelight's data lives in its own folder.
 2. **Do milestone 1 first and stop at its decision point.** Two things are unproven in Blood: reading Apple Photos, and showing a live-edited photo at full speed. Don't build screens before both work.
 3. **Ask the user before** installing Blood or anything else, changing language or UI approach, sending any photo data or location off the Mac, or adding a dependency that isn't part of Blood or macOS.
 4. **Don't guess Blood syntax or APIs.** It changes almost daily and won't match your training. Use `blood guide`, `blood show`, and the source at the pinned version. If something isn't there, say so.

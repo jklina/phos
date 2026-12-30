@@ -35,6 +35,37 @@ test "archived photos show only in the archive, and are in no count" {
     assert !s.archived(6) && s.mark(6).rating == 4 && s.shown.len() == 1
 }
 
+test "only archived photos can be deleted, seen in the archive, once at a time" {
+    let s = roll(4)
+    s.only(4)
+    s.todo = []
+    tap(mut s, .DeletePhotos)
+    assert !s.deleting && s.todo.is_empty()
+    tap(mut s, .Archive)
+    s.source = .Archived
+    s.refresh()
+    s.only(4)
+    s.todo = []
+    tap(mut s, .DeletePhotos)
+    tap(mut s, .DeletePhotos)
+    assert s.todo.len() == 1 && s.todo[0] == .DeletePhotos { keys: [4] }
+    // Saying no changes nothing, and it can be tried again.
+    s.apply(NativeEvent { kind: EV_DELETED, status: 1, count: 1 })
+    assert !s.deleting && s.archived(4) && s.shown.len() == 1 && s.delete_news.is_empty()
+    tap(mut s, .DeletePhotos)
+    s.apply(NativeEvent { kind: EV_DELETED, status: 0, count: 1 })
+    tap(mut s, .Deleted)
+    assert s.toast == "Moved 1 photo to Recently Deleted in Photos" && !s.can_take_back()
+    // Then Photos reports that it is gone.
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..3], [])
+    assert s.shown.is_empty() && s.archive == 0 && s.picked.is_empty()
+    // Nothing that isn't archived may slip in with the others.
+    s.picked.clear()
+    s.only(1)
+    tap(mut s, .DeletePhotos)
+    assert !s.deleting
+}
+
 test "undo after archiving brings the photos back, and nothing hidden stays selected" {
     let s = roll(3)
     s.only(3)

@@ -24,6 +24,7 @@ enum {
     SL_EV_MENU = 16,     // status: the menu item chosen
     SL_EV_DEPTH = 17,    // count: the image whose depth map is done; status 0: it couldn't be made
     SL_EV_PEEK = 18,     // status: key; count: the image, yours to drop, or 0; total: 1 when there is only a small one here
+    SL_EV_DELETED = 19,  // status: 0 done, 1 the user said no, 2 Photos doesn't allow it for some, 3 failed; count: photos
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -75,6 +76,9 @@ void     sl_photo_open(uint32_t key, uint32_t long_edge);
 void     sl_photo_close(void);
 // A picture of one photo for an AI app, about long_edge pixels, from what is on this Mac: nothing is
 // downloaded. Ends with SL_EV_PEEK.
+// The one call that changes the Photos library. macOS asks the user first, every time, and Photos keeps
+// the photos in Recently Deleted. Ends with SL_EV_DELETED.
+void     sl_delete_photos(const uint32_t *keys, uint64_t n);
 void     sl_peek(uint32_t key, uint32_t long_edge);
 
 // ---- the image engine (render.m) ----

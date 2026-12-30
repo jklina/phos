@@ -50,6 +50,8 @@ Name, a Library / Edit / Presets switch in the center, then search (Library only
 
 **Archive.** `A`, a button, or the Photo menu. Archived photos show only under Archived and are in no other count. The next photo is selected, and the message has Undo. Nothing changes in Photos.
 
+**Delete from Photos.** Only in Archived, for the selected photos. macOS asks each time, then Photos keeps them in Recently Deleted for about 30 days, on every device that shares the iCloud library. Safelight keeps its record of them in case they are recovered. AI apps can't do this.
+
 **Titles and tags.** Kept only in Safelight. A title is shown instead of the filename, which stays on its own line; exports use the filename. Tags are typed with commas between them; for several photos, only the tags all of them have are listed, and only those can be removed.
 
 **Info panel, one photo.** Preview, title or name, Taken, Place, Size (after crop), Albums, Edits ("None", "Custom", a preset name, or "Golden Hour + teal" when a look is added). Then Pick, Reject, Edit photo, Apply a preset, Add to album, Add to or Remove from favorites, Copy edits, Paste edits.

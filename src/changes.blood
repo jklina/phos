@@ -250,6 +250,25 @@ pub fn State.archive(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.undo_changes = done
 }
 
+/// Asks to delete the chosen photos from Apple Photos. All of them must be archived, so that it always
+/// takes two steps. AI apps have no way here.
+pub fn State.delete_photos(mut s: State) {
+    if s.deleting || !s.all_archived() || !(s.source is .Archived) { return }
+    s.deleting = true
+    s.todo.push(.DeletePhotos { keys: s.chosen() })
+}
+
+/// What came of it. The photos themselves leave when Photos reports the change.
+pub fn State.deleted(mut s: State, status: u32, n: u64) {
+    s.deleting = false
+    s.delete_news = match status {
+        0 => "Moved ${photos_text(n)} to Recently Deleted in Photos"
+        1 => ""
+        2 => "Photos doesn’t allow deleting some of these, so none were deleted"
+        _ => "Photos couldn’t delete them. Nothing was changed."
+    }
+}
+
 // ---- titles and tags by hand ----
 
 /// Text for a title or tag: one line, not too long.

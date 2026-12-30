@@ -601,6 +601,7 @@ priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
         button(mut v, "b", "Tags", ButtonLook { fill: true }, .Ask { dialog: .Tags })
     }
     button(mut v, "archive", if s.all_archived() { "Move out of archive" } else { "Archive" }, ButtonLook { fill: true, symbol: "archivebox" }, .Archive)
+    if s.source is .Archived { button(mut v, "delete", if s.deleting { "Waiting for macOS" } else { "Delete from Photos…" }, ButtonLook { fill: true, symbol: "trash", off: s.deleting || !s.all_archived() }, .DeletePhotos) }
     v.row("copy", ui.Box { gap: 8.0 }) { mut v =>
         button(mut v, "a", "Copy edits", ButtonLook { off: !one, fill: true }, .Edit { do: .Copy })
         button(mut v, "b", "Paste edits", ButtonLook { off: s.desk.clip is .None, fill: true }, .Edit { do: .Paste })

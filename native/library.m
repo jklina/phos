@@ -706,6 +706,29 @@ void sl_peek(uint32_t key, uint32_t long_edge) {
     }
 }
 
+// ---- deleting, the only thing that changes the Photos library ----
+
+void sl_delete_photos(const uint32_t *keys, uint64_t n) {
+    @autoreleasepool {
+        NSMutableArray<PHAsset *> *assets = [NSMutableArray new];
+        for (uint64_t i = 0; i < n; i++) {
+            SLItem *it = sl_item(keys[i]);
+            if (!it || !it->asset || ![it->asset canPerformEditOperation:PHAssetEditOperationDelete]) {
+                sl_push_event((sl_event){.kind = SL_EV_DELETED, .status = 2, .count = n});
+                return;
+            }
+            [assets addObject:it->asset];
+        }
+        if (!n) return;
+        [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+            [PHAssetChangeRequest deleteAssets:assets];
+        } completionHandler:^(BOOL done, NSError *e) {
+            BOOL no = [e.domain isEqualToString:PHPhotosErrorDomain] && e.code == PHPhotosErrorUserCancelled;
+            sl_push_event((sl_event){.kind = SL_EV_DELETED, .status = done ? 0 : no ? 1 : 3, .count = n});
+        }];
+    }
+}
+
 // ---- --bench-scroll: numbers only ----
 
 typedef void (*post_pass_fn)(void *, void *, void *, void *, uint32_t, uint32_t, float);
