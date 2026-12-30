@@ -61,8 +61,9 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 
 ## Repairs
 
-They come before everything else, so all adjustments, thumbnails, exports and the depth map see the repaired photo. Not in the mockup. `native/repair.m` makes a patch once, when the user lets go of the brush; `native/render.m` (`sl_image_mend`) lays saved patches over the photo.
+They come before everything else, so all adjustments, thumbnails, exports and the depth map see the repaired photo. Not in the mockup. A patch is made once, when the user lets go of the brush, by a large model (Generate, `native/fill.m`) or a small one (Quick, `native/repair.m`); `native/render.m` (`sl_image_mend`) lays saved patches over the photo.
 
+**Quick:**
 1. The model, LaMa, sees a square around the brushed area: 3.3 times its longer side, at least 800 photo pixels, squeezed to 800 × 800. At 2.2 times it had too little to go by; giving it more pixels than 800 made fog and smudges. A line that comes back to its start counts as all inside it.
 2. Along the edge, the difference between photo and fill is averaged per 4 × 4 pixels and spread over the inside (a Laplace equation), so no line shows in skies. Differences above 0.1 are taken for real edges and left alone.
 3. Detail: the fill is blown up from 800 pixels, so it is softer than the photo. What is missing is copied from the photo within half a hole around it. Photo and fill are blurred alike (sigma 1.2 times the blow-up, at least 1.5), and the fill is cut into overlapping pieces of 48 pixels or more. Each piece gets the fine part (photo minus blurred photo) of the spot that differs least from it once blurred, out of 4,000 random ones.
@@ -74,6 +75,14 @@ They come before everything else, so all adjustments, thumbnails, exports and th
 5. A patch is a JPEG of the box around the brush, at most 1600 pixels long, and a PNG mask with a soft edge. Patches are laid on in the order they were made: `c = mix(c, patch, mask)`.
 
 The model is in `native/repair-model/`, not in git. Its source and license are in `native/Repair-LICENSE.txt`.
+
+**Generate:**
+1. The model, FLUX.2 klein 4B, sees twice the brushed area's longer side, at least 1024 photo pixels, made smaller to at most 1024 with sides that are multiples of 16. The brushed part is painted plain gray (128): shown the photo itself, the model puts the thing back.
+2. It is asked, always with the same words (`native/fill/words.py`), to take the gray shape away and show the empty background. The words are kept as the text model puts them out (`Fill-words.bin`), so that model, another 8 GB, isn't needed. 4 steps, no guidance; the number of the request is the seed, so Try again gives another result.
+3. The model shifts all colors a little. The difference to the photo in a ring of 10 pixels around the hole, leaving out differences of 0.2 and more, is spread over the inside by averaging down to 2 pixels and back up, smoothed, and added.
+4. Grain and patch as in Quick, steps 4 and 5. No detail is copied.
+
+`safelight-fill` (`native/fill/`) runs the model with MLX in 8 bits, in a program of its own: ending it is how Cancel works and how the memory comes back. It talks to Safelight through its input and output only; the format is at the top of its `main.swift`. The Swift package computes positions and step numbers in 32 bits, which made everything after them 32 bits too; `Narrow` in there undoes that. On two photos its results differ from the authors' Python by 0.4 to 0.5 of 255 on average.
 
 ## Depth: light, fog and lamp
 

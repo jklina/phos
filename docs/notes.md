@@ -22,13 +22,17 @@ In Safelight:
 - Two screenshots that differ in a few small letters, such as two receipts of the same layout, can count as copies under Duplicates.
 - Photos shows apps only the chosen frame of a camera burst, so its other frames don't appear.
 - Core ML sometimes throws "Failed to add operation to E5 stream" when the Mac is busy just after a build. Both models then try once more without the graphics chip. The cause wasn't found.
-- Repair guesses what was behind. It is good on ground, water, sky, walls and wood, and can leave a smudge where a thing stood before a skyline or a busy scene. Undo, then brush again a little wider. Things that fill most of the photo, such as a car in a street, don't come out well.
-- Repair was tried on 11 full-size stock photos, at the 4,096 pixels Edit works with. The first one after opening the tool takes about a second longer.
-- Other models for Repair were tried on the same photos in December 2026. MI-GAN (small) was worse. Stable Diffusion XL was better on hard scenes but takes about 15 seconds, 7 GB to download and up to 14 GB of memory, and now and then puts in things that weren't there. Left out for now; it could become a second button.
+- Repair has two ways. Generate (FLUX.2 klein 4B) makes up what could be behind something, sharp and in place, but not what really was there. Now and then it adds something nobody asked for, such as a person or a flower pot, or leaves a scrap: Try again gives another result. It works at up to 1,024 pixels, so what it fills in is a little softer where the brushed part is larger than about 500 photo pixels. Quick (LaMa) takes under a second and is for dust, wires and small spots; larger things come out smeared.
+- Generate takes about 25 seconds on an M5 Pro. Newer chips' matrix units matter: with them switched off, the same Mac took 53. No other Mac was tried. It uses up to 16 GB of memory while working, so it is only offered on Macs with 24 GB or more. Its program ends, and gives all memory back, on Cancel, on closing the tool or photo, and after 2 minutes without work.
+- Generate's program was only run on macOS 27. On macOS 15 it would need `libswiftCompatibilitySpan.dylib` from Xcode next to it.
+- Quick was tried on 11 full-size stock photos, at the 4,096 pixels Edit works with. The first one after opening the tool takes about a second longer.
+- Other models were tried on the same photos in December 2026. MI-GAN (small) was worse than LaMa. Stable Diffusion XL took about 15 seconds and now and then put the thing back; RORem smeared. FLUX.2 klein at 1,536 pixels, or with a second pass at full size, drifted out of line with the photo.
 - Changing a photo in Apple Photos after repairing it in Safelight leaves the patches where they were.
 - Never tried: deleting archived photos for real, photos that are only in iCloud, and a Mac that is really hot.
 
 The model that removes things, LaMa, is under the Apache License 2.0 (`native/Repair-LICENSE.txt`), which allows any use.
+
+The large one, FLUX.2 klein 4B by Black Forest Labs, is also under the Apache License 2.0; the license lies next to the model. `safelight-fill` is built from flux-2-swift-mlx (MIT), Apple's MLX (MIT) and what they need; `scripts/build-fill.sh` collects all their licenses into the app (`Fill-LICENSES.txt`).
 
 The search model's license (`native/Search-LICENSE.txt`) allows using and passing on this version. Apple's newer ones are for research only.
 

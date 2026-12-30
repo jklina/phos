@@ -124,8 +124,11 @@ pub enum Todo {
     ClosePhoto
     /// Gets the model for repairs ready.
     WarmRepair
-    /// Has the model fill in what was brushed over; see `sl_repair`.
-    Repair { image: u32, spots: Vec<f32>, fill: bool, ask: u32 }
+    /// Has a model fill in what was brushed over; see `sl_repair`, and `sl_fill` when not `quick`. `again`:
+    /// as if the last repair weren't there.
+    Repair { image: u32, spots: Vec<f32>, fill: bool, ask: u32, quick: bool, again: bool }
+    /// Gives up the repair being worked on, and lets go of the large model.
+    StopRepair
     SavePatch { id: u32, key: u32, data: Vec<u8> }
     DropImage { image: u32 }
     SaveEdits { rows: Vec<EditRow> }
@@ -323,6 +326,10 @@ pub struct State {
     /// The same for changes that aren't edits, and for what an AI app did, the act's number.
     pub undo_changes: Vec<Change> = []
     pub undo_ai: u32 = 0
+
+    /// Repair with the small model, and whether the large one can be used on this Mac.
+    pub quick: bool = false
+    pub fill_there: bool = false
 
     pub screen: Screen = .Library
     /// Photos with any editing history, by key.

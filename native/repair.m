@@ -1,4 +1,5 @@
-// Removing things from photos: LaMa, run by Core ML on this Mac, fills in what was brushed over. What
+// Removing things from photos, the quick way: LaMa, run by Core ML on this Mac, fills in what was brushed
+// over. fill.m does it with a larger model; both end in the patches made here. What
 // comes out is a patch, a small picture with a soft-edged mask, which render.m lays over the photo at
 // any size. The photo itself is never changed. See docs/image-pipeline.md, "Repairs".
 #import <CoreGraphics/CoreGraphics.h>
@@ -8,6 +9,7 @@
 #include <pthread.h>
 #include "safelight.h"
 #import "render.h"
+#import "repair.h"
 
 #define SIDE 800         // the square picture the model takes
 #define PATCH_MOST 1600  // the longest side of a patch in pixels
@@ -156,7 +158,7 @@ static void settle(float *out, const float *rgba, const uint8_t *mask) {
 
 // The brushed area seen in `area` (photo pixels) as w by h bytes: 255 inside, fading out over `grow`
 // photo pixels in `steps`, or with 1 step solid to the end.
-static uint8_t *brushed(const float *spots, uint64_t n, BOOL fill, CGRect area, CGSize photo, int w, int h, double grow, int steps) {
+uint8_t *sl_brushed(const float *spots, uint64_t n, BOOL fill, CGRect area, CGSize photo, int w, int h, double grow, int steps) {
     uint8_t *px = calloc((size_t)w * h, 1);
     CGColorSpaceRef gray = CGColorSpaceCreateWithName(kCGColorSpaceGenericGrayGamma2_2);
     CGContextRef cx = px ? CGBitmapContextCreate(px, w, h, 8, w, gray, (CGBitmapInfo)kCGImageAlphaNone) : NULL;
@@ -456,19 +458,34 @@ uint32_t sl_patch_put(const uint8_t *data, uint64_t len) {
     }
 }
 
-static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint64_t n, BOOL fill) {
-    CGSize photo = CGSizeMake(pw, ph);
+sl_hole sl_hole_of(uint32_t pw, uint32_t ph, const float *spots, uint64_t n, double view, double least, double most) {
     double longest = MAX(pw, ph), l = INFINITY, t = INFINITY, r = -INFINITY, b = -INFINITY;
     for (uint64_t i = 0; i < n; i++) {
         double x = spots[i * 4] * pw, y = spots[i * 4 + 1] * ph, wide = spots[i * 4 + 2] * longest;
         l = MIN(l, x - wide); t = MIN(t, y - wide); r = MAX(r, x + wide); b = MAX(b, y + wide);
     }
-    // What the model sees: over three times as wide as the hole, and never blown up from fewer pixels than it takes.
-    CGRect whole = CGRectMake(0, 0, pw, ph);
-    double side = MAX(MAX(r - l, b - t) * VIEW, SIDE), soft = MAX(1.5, 3 * MIN(side, longest) / SIDE);
+    // Never blown up from fewer pixels than the model takes.
+    double side = MAX(MAX(r - l, b - t) * view, least);
+    sl_hole at = {.pw = pw, .ph = ph, .spots = spots, .n = n, .soft = MAX(1.5, 3 * MIN(side, longest) / most)};
     double cw = MIN(side, pw), ch = MIN(side, ph);
-    CGRect see = CGRectMake(MIN(MAX((l + r) / 2 - cw / 2, 0), pw - cw), MIN(MAX((t + b) / 2 - ch / 2, 0), ph - ch), cw, ch);
-    CGRect box = CGRectIntersection(CGRectIntegral(CGRectMake(l - soft, t - soft, r - l + 2 * soft, b - t + 2 * soft)), CGRectIntersection(whole, CGRectIntegral(see)));
+    at.see = CGRectMake(MIN(MAX((l + r) / 2 - cw / 2, 0), pw - cw), MIN(MAX((t + b) / 2 - ch / 2, 0), ph - ch), cw, ch);
+    at.box = CGRectIntersection(CGRectIntegral(CGRectMake(l - at.soft, t - at.soft, r - l + 2 * at.soft, b - t + 2 * at.soft)),
+                                CGRectIntersection(CGRectMake(0, 0, pw, ph), CGRectIntegral(at.see)));
+    return at;
+}
+
+static float cubic(float t) {  // Catmull-Rom
+    t = fabsf(t);
+    return t < 1 ? 1 + t * t * (1.5f * t - 2.5f) : t < 2 ? 2 + t * (-4 + t * (2.5f - .5f * t)) : 0;
+}
+
+NSData *sl_patch_from(id tex, sl_hole at, BOOL fill, const float *got, int gw, int gh, BOOL copy) {
+    CGSize photo = CGSizeMake(at.pw, at.ph);
+    CGRect see = at.see, box = at.box;
+    const float *spots = at.spots;
+    uint64_t n = at.n;
+    uint32_t pw = at.pw, ph = at.ph;
+    double soft = at.soft;
     if (CGRectIsEmpty(box)) return nil;
     double k = MIN(1, PATCH_MOST / MAX(box.size.width, box.size.height));
     int w = MAX(4, (int)lround(box.size.width * k)), h = MAX(4, (int)lround(box.size.height * k));
@@ -479,26 +496,25 @@ static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint
     double kx = box.size.width / w, ky = box.size.height / h;
     CGRect near = CGRectMake(box.origin.x - nl * kx, box.origin.y - nt * ky, nw * kx, nh * ky);
 
-    float *in = sl_texture_part(tex, see, SIDE, SIDE), *around = sl_texture_part(tex, near, nw, nh);
-    uint8_t *hole = brushed(spots, n, fill, see, photo, SIDE, SIDE, soft, 1);
-    uint8_t *edge = brushed(spots, n, fill, box, photo, w, h, soft, 8);
-    uint8_t *not = brushed(spots, n, fill, near, photo, nw, nh, soft, 1);
-    float *got = in && around && hole && edge && not ? fill_in(in, hole) : NULL;
-    if (got) settle(got, in, hole);
-    uint8_t *rgb = got ? malloc((size_t)w * h * 4) : NULL;
+    float *around = sl_texture_part(tex, near, nw, nh);
+    uint8_t *edge = sl_brushed(spots, n, fill, box, photo, w, h, soft, 8);
+    uint8_t *not = sl_brushed(spots, n, fill, near, photo, nw, nh, soft, 1);
+    uint8_t *rgb = around && edge && not ? malloc((size_t)w * h * 4) : NULL;
     float *big = rgb ? malloc((size_t)w * h * 3 * sizeof *big) : NULL, *all = big ? malloc((size_t)nw * nh * 3 * sizeof *all) : NULL;
     float *share = all ? calloc((size_t)nw * nh, sizeof *share) : NULL;
     NSData *out = nil;
     if (share) {
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-            double fx = (box.origin.x + (x + .5) * box.size.width / w - see.origin.x) / see.size.width * SIDE - .5;
-            double fy = (box.origin.y + (y + .5) * box.size.height / h - see.origin.y) / see.size.height * SIDE - .5;
-            fx = MIN(MAX(fx, 0), SIDE - 1.001); fy = MIN(MAX(fy, 0), SIDE - 1.001);
-            int i = (int)fx, j = (int)fy;
-            float u = fx - i, v = fy - j;
-            const float *p = got + (j * SIDE + i) * 3;
-            for (int c = 0; c < 3; c++) big[(y * w + x) * 3 + c] =
-                (p[c] * (1 - u) + p[3 + c] * u) * (1 - v) + (p[SIDE * 3 + c] * (1 - u) + p[SIDE * 3 + 3 + c] * u) * v;
+            double fx = (box.origin.x + (x + .5) * box.size.width / w - see.origin.x) / see.size.width * gw - .5;
+            double fy = (box.origin.y + (y + .5) * box.size.height / h - see.origin.y) / see.size.height * gh - .5;
+            int i = (int)floor(fx), j = (int)floor(fy);
+            float sum[3] = {0};
+            for (int b = -1; b < 3; b++) for (int a = -1; a < 3; a++) {
+                const float *p = got + (MIN(MAX(j + b, 0), gh - 1) * gw + MIN(MAX(i + a, 0), gw - 1)) * 3;
+                float by = cubic(fx - i - a) * cubic(fy - j - b);
+                for (int c = 0; c < 3; c++) sum[c] += by * p[c];
+            }
+            for (int c = 0; c < 3; c++) big[(y * w + x) * 3 + c] = MIN(MAX(sum[c], 0), 1);
         }
         float have = grain_of(w, h, ^BOOL(int x, int y) { return edge[y * w + x] == 255; }, ^float(int x, int y) {
             return light(big + (y * w + x) * 3); });
@@ -510,7 +526,7 @@ static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint
             BOOL in = not[i] && u >= 0 && v >= 0 && u < w && v < h;
             memcpy(all + i * 3, in ? big + (v * w + u) * 3 : around + i * 4, 3 * sizeof *all);
         }
-        sharpen(all, not, nw, nh, MAX(see.size.width / kx, see.size.height / ky) / SIDE, share);
+        if (copy) sharpen(all, not, nw, nh, MAX(see.size.width / kx / gw, see.size.height / ky / gh), share);
         uint32_t seed = 0x9e3779b9;
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
             int i = y * w + x, j = (y + nt) * nw + x + nl;
@@ -529,7 +545,19 @@ static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint
             out = file;
         }
     }
-    free(in); free(around); free(hole); free(edge); free(not); free(got); free(rgb); free(big); free(all); free(share);
+    free(around); free(edge); free(not); free(rgb); free(big); free(all); free(share);
+    return out;
+}
+
+static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint64_t n, BOOL fill) {
+    sl_hole at = sl_hole_of(pw, ph, spots, n, VIEW, SIDE, SIDE);
+    if (CGRectIsEmpty(at.box)) return nil;
+    float *in = sl_texture_part(tex, at.see, SIDE, SIDE);
+    uint8_t *hole = sl_brushed(spots, n, fill, at.see, CGSizeMake(pw, ph), SIDE, SIDE, at.soft, 1);
+    float *got = in && hole ? fill_in(in, hole) : NULL;
+    if (got) settle(got, in, hole);
+    NSData *out = got ? sl_patch_from(tex, at, fill, got, SIDE, SIDE, YES) : nil;
+    free(in); free(hole); free(got);
     return out;
 }
 
@@ -552,21 +580,26 @@ void sl_repair_warm(void) {
 
 void sl_repair_rest(void) { dispatch_async(queue(), ^{ g_model = nil; }); }
 
+NSData *sl_brush_of(const float *spots, uint64_t len) {
+    BOOL ok = len >= 4 && len % 4 == 0 && len <= 40000;
+    for (uint64_t i = 0; ok && i < len; i++) ok = isfinite(spots[i]) && (i % 4 == 2 ? spots[i] > 0 && spots[i] < 1 : fabsf(spots[i]) < 4);
+    return ok ? [NSData dataWithBytes:spots length:len * sizeof(float)] : nil;
+}
+
+void sl_repair_done(uint32_t ask, NSData *patch) {
+    pthread_mutex_lock(&g_mu);
+    if (!g_done) g_done = [NSMutableDictionary new];
+    if (patch) g_done[@(ask)] = patch;
+    pthread_mutex_unlock(&g_mu);
+    sl_push_event((sl_event){.kind = SL_EV_REPAIR, .status = ask, .count = patch.length});
+}
+
 void sl_repair(uint32_t image, const float *spots, uint64_t len, uint32_t fill, uint32_t ask) {
     uint32_t w = 0, h = 0;
     id tex = sl_image_texture(image, &w, &h);  // taken now, as the photo may change or close
-    BOOL ok = tex && len >= 4 && len % 4 == 0 && len <= 40000;
-    for (uint64_t i = 0; ok && i < len; i++) ok = isfinite(spots[i]) && (i % 4 == 2 ? spots[i] > 0 && spots[i] < 1 : fabsf(spots[i]) < 4);
-    NSData *brush = ok ? [NSData dataWithBytes:spots length:len * sizeof(float)] : nil;
+    NSData *brush = tex ? sl_brush_of(spots, len) : nil;
     dispatch_async(queue(), ^{
-        @autoreleasepool {
-            NSData *patch = brush ? repair(tex, w, h, brush.bytes, len / 4, fill != 0) : nil;
-            pthread_mutex_lock(&g_mu);
-            if (!g_done) g_done = [NSMutableDictionary new];
-            if (patch) g_done[@(ask)] = patch;
-            pthread_mutex_unlock(&g_mu);
-            sl_push_event((sl_event){.kind = SL_EV_REPAIR, .status = ask, .count = patch.length});
-        }
+        @autoreleasepool { sl_repair_done(ask, brush ? repair(tex, w, h, brush.bytes, len / 4, fill != 0) : nil); }
     });
 }
 

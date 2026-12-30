@@ -4,3 +4,5 @@ build/
 .blood/
 native/search-model/
 native/repair-model/
+native/fill/.build/
+native/fill/.swiftpm/

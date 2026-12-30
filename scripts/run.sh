@@ -16,6 +16,7 @@ if [ "${1:-}" = "--" ]; then shift; fi
 mkdir -p build
 [ -f native/search-model/Search-merges.txt ] || scripts/get-search-model.sh
 [ -f native/repair-model/Repair-LICENSE.txt ] || scripts/get-repair-model.sh
+scripts/build-fill.sh || echo "run.sh: safelight-fill couldn't be built; Repair only has Quick" >&2
 # One after the other: both write the same build cache.
 blood build safelight.main -o build/safelight-bin
 blood build safelight.helper.main -o build/safelight-mcp-bin
@@ -29,13 +30,19 @@ cp native/Safelight.icns "$app/Contents/Resources/Safelight.icns"
 cp -R native/depth-model/ "$app/Contents/Resources/"
 cp -R native/search-model/ "$app/Contents/Resources/"
 cp -R native/repair-model/ "$app/Contents/Resources/"
+if [ -f build/fill/MacOS/safelight-fill ]; then
+    cp -R build/fill/MacOS/ "$app/Contents/MacOS/"
+    cp -R build/fill/Resources/ "$app/Contents/Resources/"
+fi
 
 id=${SAFELIGHT_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/^ *1\)/ {print $2}')}
 [ -n "$id" ] || { echo "run.sh: no code signing certificate found" >&2; exit 1; }
 codesign --force --sign "$id" "$app/Contents/MacOS/safelight-mcp"
+[ ! -f "$app/Contents/MacOS/safelight-fill" ] || codesign --force --sign "$id" "$app/Contents/MacOS/safelight-fill"
 codesign --force --sign "$id" "$app"
 codesign --verify --strict "$app"
 echo "built and signed $app"
+[ -f "$HOME/Library/Application Support/Safelight/fill-model/vae.safetensors" ] || echo "Generate in Repair needs scripts/get-fill-model.sh once, an 8 GB download"
 
 if [ "$open_app" = 1 ]; then
     if [ $# -gt 0 ]; then open -n "$app" --args "$@"; else open "$app"; fi

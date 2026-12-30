@@ -313,7 +313,7 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("P / X / U", "Pick, reject, unflag")
         ("A", "Archive, or move out of the archive")
         ("R", "Crop. Return keeps it, Esc cancels")
-        ("Q", "Repair. [ and ] size the brush")
+        ("Q", "Repair. [ and ] size the brush, T tries again")
         ("\\", "Show the original")
         ("⌘Z / ⇧⌘Z", "Undo, redo")
         ("⌘C / ⌘V", "Copy and paste edits")

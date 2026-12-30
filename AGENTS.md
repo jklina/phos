@@ -16,7 +16,8 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `docs/import.md` | `.cube` and Lightroom `.xmp` rules | Before changing imports |
 | `fixtures/` | Sample files and expected results; see its README | With either of those |
 | `native/search-model/` | The search model, not in git; `scripts/get-search-model.sh` gets it | When building on another Mac |
-| `native/repair-model/` | The model of the Repair tool, not in git; `scripts/get-repair-model.sh` gets it | When building on another Mac |
+| `native/repair-model/` | The small model of the Repair tool (Quick), not in git; `scripts/get-repair-model.sh` gets it | When building on another Mac |
+| `native/fill/`, `scripts/build-fill.sh`, `scripts/get-fill-model.sh` | `safelight-fill`, a Swift program that runs the Repair tool's large model (Generate) with MLX. `run.sh` builds it; its 7.9 GB model goes to Safelight's folder in Application Support with the last script, run once | When changing how Generate works, or building on another Mac |
 | `mockups/index.html` | The clickable mockup; opens in Safari, no server needed | Whenever behaviour is unclear |
 
 If two sources disagree: the app and `docs/` win over the mockup, except for image math, where `mockups/js/engine.js` wins.

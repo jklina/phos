@@ -35,7 +35,9 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.desk.mending {
-        for k in [ui.KeyIn.Enter, ui.KeyIn.Escape] { v.key(k, ui.Mods {}, act(.Mend)) }
+        v.key(.Enter, ui.Mods {}, act(.Mend))
+        v.key(.Escape, ui.Mods {}, act(if s.desk.fixing != 0 { .MendStop } else { .Mend }))
+        v.key(.Char { ch: 't' }, ui.Mods {}, act(.MendAgain))
         v.key(.Char { ch: 'q' }, ui.Mods {}, act(.Mend))
         v.key(.Char { ch: '[' }, ui.Mods {}, act(.Brush { to: s.desk.brush / 1.25 }))
         v.key(.Char { ch: ']' }, ui.Mods {}, act(.Brush { to: s.desk.brush * 1.25 }))
@@ -111,8 +113,9 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
                 tag(mut v, "t", "The original couldn’t be downloaded. This is a smaller version.")
             }
         } else if s.desk.mending && (s.desk.fixing != 0 || s.desk.mend_failed || (s.desk.rough && !s.desk.failed)) {
-            v.row("loading", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
-                tag(mut v, "t", if s.desk.fixing != 0 { "Repairing…" } else if s.desk.mend_failed { "That couldn’t be repaired. Try again." } else { "Opening the full photo…" })
+            v.row("loading", ui.Box { justify: .Center, align: .End, gap: 8.0, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
+                tag(mut v, "t", if s.desk.fixing != 0 { mending_text(s) } else if s.desk.mend_failed { "That couldn’t be repaired. Try again." } else { "Opening the full photo…" })
+                if s.desk.fixing != 0 { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.MendStop)) }
             }
         } else if s.desk.depth == DEPTH_FIRST || s.desk.depth == DEPTH_NONE {
             v.row("loading", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
@@ -120,6 +123,12 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+pub fn mending_text(s: State) -> str {
+    if s.desk.steps_all == 0 { return "Repairing…" }
+    if s.desk.steps_done >= s.desk.steps_all { return "Repairing, almost done" }
+    "Repairing, step ${s.desk.steps_done + 1} of ${s.desk.steps_all}"
 }
 
 priv fn stage_text(s: State) -> str {
@@ -297,6 +306,16 @@ priv fn repairs(s: State, mut v: ui.View<Msg>, w: f32) {
         for (key, line) in [("a", "Brush over something to remove it."), ("b", "Cover all of it, and its shadow."), ("c", "For large things, draw a ring around them.")] {
             v.row(key, ui.Box { w: pt(w), h: .Hug }) { mut v => words(mut v, line, 13.0, ui.FACE_REGULAR, MUTED) }
         }
+        let busy = s.desk.fixing != 0
+        if s.fill_there {
+            v.row("how", ui.Box { w: pt(w), h: .Hug, gap: 8.0 }) { mut v =>
+                button(mut v, "generate", "Generate", ButtonLook { fill: true, lit: !s.quick, off: busy }, act(.Quick { on: false }))
+                button(mut v, "quick", "Quick", ButtonLook { fill: true, lit: s.quick, off: busy }, act(.Quick { on: true }))
+            }
+        }
+        let how: [str] = if !s.fill_there { ["Generate isn’t set up on this Mac,", "so Repair can only do small things."] } else if s.quick { ["For dust, wires and small spots."] } else { ["Makes up what could be behind it.", "Each try comes out differently."] }
+        for i in 0..how.len() { v.row_ix(1000 + i, ui.Box { w: pt(w), h: .Hug }) { mut v => words(mut v, how[i], 13.0, ui.FACE_REGULAR, MUTED) } }
+        if s.fill_there && !s.quick { button(mut v, "again", "Try again", ButtonLook { symbol: "arrow.clockwise", off: !s.can_again() }, act(.MendAgain)) }
         for i in 0..s.desk.edit.repairs.len() {
             v.row_ix(i, ui.Box { w: pt(w), h: pt(32.0), align: .Center }) { mut v =>
                 words(mut v, "Repair ${i + 1}", 13.0, ui.FACE_REGULAR, TEXT)

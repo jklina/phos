@@ -85,6 +85,15 @@ pub struct Desk {
     pub fixing: u32 = 0
     pub asks: u32 = 0
     pub mend_failed: bool = false
+    /// How far the large model is: steps done, and how many there are, 0 until it starts.
+    pub steps_done: u32 = 0
+    pub steps_all: u32 = 0
+    /// What Try again does over: the line, if it goes around something, and the repair that came of it.
+    pub again: Vec<f32> = []
+    pub again_fill: bool = false
+    pub again_id: u32 = 0
+    /// What is being worked on takes that repair's place.
+    pub instead: bool = false
 
     pub film_x: f64 = 0.0
     /// Where each shown photo starts in the filmstrip, and after the last, where it ends.
@@ -116,6 +125,10 @@ pub enum EditMsg {
     Brush { to: f32 }
     Hover { at: Option<(f32, f32)> }
     DropRepair { ix: u64 }
+    /// Repairs with the small model or the large one.
+    Quick { on: bool }
+    MendAgain
+    MendStop
     Nudge { dx: f64, dy: f64 }
     /// Moves the crop's bottom right corner, by keyboard.
     Stretch { dx: f64, dy: f64 }
@@ -559,7 +572,19 @@ pub fn State.can_brush(s: State) -> bool {
     s.desk.mending && s.desk.image != 0 && (!s.desk.rough || s.desk.failed) && s.desk.fixing == 0 && s.desk.edit.repairs.len() < REPAIRS_MOST
 }
 
+/// Whether repairs are made by the small model: by choice, or as there is no other.
+pub fn State.quick_now(s: State) -> bool { s.quick || !s.fill_there }
+
+/// Whether the last repair can be done over for another result.
+pub fn State.can_again(s: State) -> bool {
+    let n = s.desk.edit.repairs.len()
+    s.desk.mending && s.desk.image != 0 && s.fill_there && s.desk.fixing == 0 && !s.desk.again.is_empty() && n > 0 && s.desk.edit.repairs[n - 1].id == s.desk.again_id
+}
+
 fn State.end_mend(mut s: State) {
+    if s.desk.mending { s.todo.push(.StopRepair) }
+    s.desk.again = []
+    s.desk.again_id = 0
     s.desk.mending = false
     s.desk.hover = .None
     s.desk.line = []
@@ -685,11 +710,32 @@ priv fn State.end_line(mut s: State) {
         s.desk.line = []
         return
     }
+    let fill = goes_around(spots, a.w.to_f32(), a.h.to_f32())
+    s.ask_repair(move spots, fill, s.quick_now(), false)
+}
+
+priv fn State.ask_repair(mut s: State, move spots: Vec<f32>, fill: bool, quick: bool, again: bool) {
     s.desk.asks += 1
     s.desk.fixing = s.desk.asks
     s.desk.original = false
-    let fill = goes_around(spots, a.w.to_f32(), a.h.to_f32())
-    s.todo.push(.Repair { image: s.desk.image, spots: move spots, fill, ask: s.desk.fixing })
+    s.desk.mend_failed = false
+    s.desk.steps_done = 0
+    s.desk.steps_all = 0
+    s.desk.instead = again
+    // Small repairs come out the same every time.
+    if !again {
+        s.desk.again = if quick { [] } else { spots.clone() }
+        s.desk.again_fill = fill
+        s.desk.again_id = 0
+    }
+    s.todo.push(.Repair { image: s.desk.image, spots: move spots, fill, ask: s.desk.fixing, quick, again })
+}
+
+/// The large model has done `n` of `all` steps of `ask`.
+pub fn State.repairing(mut s: State, ask: u32, n: u32, all: u32) {
+    if ask == 0 || ask != s.desk.fixing { return }
+    s.desk.steps_done = n
+    s.desk.steps_all = all
 }
 
 /// The model's answer to `ask`: a patch and where it goes, or no data when it couldn't be done.
@@ -703,9 +749,12 @@ pub fn State.repaired(mut s: State, ask: u32, at: [f32], move data: Vec<u8>) {
     }
     s.last_patch += 1
     s.todo.push(.SavePatch { id: s.last_patch, key: s.desk.key, data: move data })
+    let kept = s.desk.edit.repairs.len()
+    if s.desk.instead && kept > 0 { s.desk.edit.repairs = s.desk.edit.repairs[0..kept - 1].to_vec() }
+    if !s.desk.again.is_empty() { s.desk.again_id = s.last_patch }
     let to: Vec<f64> = [std.f64.round(x.to_f64() * 100000.0) / 100000.0 for x in at]
     s.desk.edit.repairs.push(Repair { id: s.last_patch, x: to[0], y: to[1], w: to[2], h: to[3] })
-    s.commit("Repair")
+    s.commit(if s.desk.instead { "Repair again" } else { "Repair" })
 }
 
 /// The middle of each repair on the visible part of the photo, in points.
@@ -991,6 +1040,24 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             if ix >= s.desk.edit.repairs.len() || s.desk.fixing != 0 || s.cropping() { return }
             s.desk.edit.repairs = [s.desk.edit.repairs[i] for i in 0..s.desk.edit.repairs.len() if i != ix]
             s.commit("Remove repair")
+        }
+        .Quick { on } => {
+            if s.quick == on || s.desk.fixing != 0 || !s.fill_there { return }
+            s.quick = on
+            s.todo.push(.SavePrefs)
+            if on { s.todo.push(.StopRepair) }
+            if s.desk.mending { s.todo.push(.WarmRepair) }
+        }
+        .MendAgain => {
+            if !s.can_again() { return }
+            s.desk.line = s.desk.again.clone()
+            s.ask_repair(s.desk.again.clone(), s.desk.again_fill, false, true)
+        }
+        .MendStop => {
+            if s.desk.fixing == 0 { return }
+            s.desk.fixing = 0
+            s.desk.line = []
+            s.todo.push(.StopRepair)
         }
         .Nudge { dx, dy } => if s.cropping() { s.desk.edit.crop = s.desk.edit.crop.moved(dx, dy) }
         .Stretch { dx, dy } => if s.cropping() {

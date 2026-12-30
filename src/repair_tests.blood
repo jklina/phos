@@ -226,3 +226,134 @@ test "a real repair takes the thing away, only there, and at any size" {
         Native.image_drop(patch)
     }
 }
+
+/// The same with the large model on this Mac.
+priv fn large_mender() -> State {
+    let s = mender()
+    s.fill_there = true
+    s
+}
+
+/// The repairs asked for since the last time: the number, by the small model, instead of the last one.
+priv fn asked_how(mut s: State) -> Vec<(u32, bool, bool)> {
+    let out: Vec<(u32, bool, bool)> = []
+    for t in std.mem.take(mut s.todo) { if t is .Repair { ask, quick, again, .. } { out.push((ask, quick, again)) } }
+    out
+}
+
+priv fn stops(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.todo { if t is .StopRepair { n += 1 } }
+    n
+}
+
+test "Try again puts another result in place of the last repair, and undo brings the first back" {
+    let s = large_mender()
+    assert !s.can_again()
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    let first = s.desk.fixing
+    assert asked_how(mut s) == [(first, false, false)] && mending_text(s) == "Repairing…"
+    s.repairing(first + 1, 3, 4)
+    assert s.desk.steps_all == 0
+    s.repairing(first, 1, 4)
+    assert mending_text(s) == "Repairing, step 2 of 4"
+    s.repairing(first, 4, 4)
+    assert mending_text(s) == "Repairing, almost done"
+    s.repaired(first, [0.2, 0.45, 0.35, 0.1], [1])
+    assert s.can_again()
+    edit(mut s, .MendAgain)
+    let second = s.desk.fixing
+    assert second != first && asked_how(mut s) == [(second, false, true)] && !s.desk.line.is_empty() && s.desk.steps_all == 0
+    assert s.desk.edit.repairs.len() == 1 && s.desk.edit.repairs[0].id == 1
+    s.repaired(second, [0.2, 0.45, 0.35, 0.1], [2])
+    assert s.desk.edit.repairs.len() == 1 && s.desk.edit.repairs[0].id == 2 && s.can_again()
+    edit(mut s, .Undo)
+    assert s.desk.edit.repairs[0].id == 1 && !s.can_again()
+    edit(mut s, .Redo)
+    assert s.can_again()
+    edit(mut s, .DropRepair { ix: 0 })
+    assert !s.can_again()
+    edit(mut s, .MendAgain)
+    assert s.desk.fixing == 0
+}
+
+test "Cancel gives up a repair and keeps what was there" {
+    let s = large_mender()
+    edit(mut s, .MendStop)
+    assert stops(s) == 0
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    s.repaired(s.desk.fixing, [0.2, 0.45, 0.35, 0.1], [1])
+    edit(mut s, .MendAgain)
+    let ask = s.desk.fixing
+    s.todo.clear()
+    edit(mut s, .MendStop)
+    assert stops(s) == 1 && s.desk.fixing == 0 && s.desk.line.is_empty() && s.desk.mending && !s.desk.mend_failed
+    // Its answer comes anyway, as a failure or not.
+    s.repaired(ask, [0.0, 0.0, 0.0, 0.0], [])
+    s.repaired(ask, [0.2, 0.45, 0.35, 0.1], [2])
+    assert s.desk.edit.repairs.len() == 1 && s.desk.edit.repairs[0].id == 1 && !s.desk.mend_failed && s.can_again()
+    // Closing the tool lets go of the model too.
+    s.todo.clear()
+    edit(mut s, .Mend)
+    assert stops(s) == 1 && !s.desk.mending && s.desk.again.is_empty()
+}
+
+test "Quick uses the small model, which is all there is without the large one" {
+    let s = large_mender()
+    edit(mut s, .Quick { on: true })
+    assert s.quick && stops(s) == 1
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    assert asked_how(mut s) == [(s.desk.fixing, true, false)]
+    edit(mut s, .Quick { on: false })
+    assert s.quick
+    s.repaired(s.desk.fixing, [0.2, 0.45, 0.35, 0.1], [1])
+    // It would come out the same.
+    assert !s.can_again()
+    edit(mut s, .Quick { on: false })
+    assert !s.quick && !s.quick_now()
+    s.fill_there = false
+    assert s.quick_now()
+    edit(mut s, .Quick { on: true })
+    assert !s.quick
+}
+
+test "the large model takes the thing away, differently each time, and stops when told to" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        // It is a download of its own, and this needs the program from `scripts/build-fill.sh`.
+        if Native.fill_there() == 0 { return }
+        let n: u64 = 900
+        let image = Native.image_put(spotted(n), n.to_u32(), n.to_u32())
+        let plain = draw_at(image, Edit.new(), n.to_u32(), n.to_u32())
+        let e = Edit { repairs: [Repair { id: 1, x: 0.4, y: 0.4, w: 0.2, h: 0.2 }], ..Edit.new() }
+        // Stopped while it starts or works: an answer without a patch, and the next one works.
+        Native.fill(image, [0.5, 0.5, 0.09, 0.0], 0, 1, 11)
+        Native.fill_stop()
+        let gone = wait_event(EV_REPAIR)
+        assert gone.status == 11 && gone.count == 0
+        Native.fill(image, [0.5, 0.5, 0.09, 0.0], 0, 2, 12)
+        let step = wait_event(EV_REPAIRING)
+        assert step.status == 12 && step.count == 1 && step.total == 4
+        let ev = wait_event(EV_REPAIR)
+        assert ev.status == 12 && ev.count > 0
+        let at = Vec.filled<f32>(4, 0.0)
+        let data = Vec.filled<u8>(ev.count, 0)
+        assert Native.repair_take(12, mut at, mut data) == ev.count
+        let patch = Native.patch_put(data)
+        assert patch != 0 && Native.image_mend(image, [patch], 1) == 1
+        let whole = draw_at(image, e, n.to_u32(), n.to_u32())
+        for y in n * 2 / 5..n * 3 / 5 { for x in n * 2 / 5..n * 3 / 5 {
+            let i = (y * n + x) * 4
+            assert whole[i].to_i64() - whole[i + 1].to_i64() < 40
+            // As gray as what is around it, not the gray that marks the hole.
+            assert std.f64.abs(whole[i + 1].to_f64() - (90 + 60 * x / n).to_f64()) < 30.0
+        } }
+        assert whole[0..n * n * 4 * 38 / 100] == plain[0..n * n * 4 * 38 / 100]
+        Native.fill(image, [0.5, 0.5, 0.09, 0.0], 0, 3, 13)
+        assert wait_event(EV_REPAIRING).status == 13
+        Native.fill_stop()
+        assert wait_event(EV_REPAIR).count == 0
+        Native.image_drop(image)
+        Native.image_drop(patch)
+    }
+}

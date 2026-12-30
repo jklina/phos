@@ -168,6 +168,7 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
     s.ai = st.pref("ai")? == "on"
     s.sight.off = st.pref("search")? == "paused"
+    s.quick = st.pref("repair")? == "quick"
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
@@ -217,6 +218,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
             st.set_pref("export_dir", s.out.dir)?
             st.set_pref("search", if s.sight.off { "paused" } else { "" })?
+            st.set_pref("repair", if s.quick { "quick" } else { "" })?
             st.set_pref("ai", if s.ai { "on" } else { "off" })?
             st.set_pref("window_w", "${s.win.w.to_u32()}")?
             st.set_pref("window_h", "${s.win.h.to_u32()}")?
@@ -568,12 +570,21 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .ClosePhoto => {
                 Native.photo_close()
                 Native.repair_rest()
+                Native.fill_stop()
             }
-            .WarmRepair => Native.repair_warm()
-            .Repair { image, spots, fill, ask } => {
-                l.mend(mut d, image, s.desk.edit, true)
-                Native.repair(image, spots, if fill { 1 } else { 0 }, ask)
+            .WarmRepair => {
+                s.fill_there = Native.fill_there() == 1
+                if s.quick_now() { Native.repair_warm() } else { Native.fill_warm() }
             }
+            .Repair { image, spots, fill, ask, quick, again } => {
+                let e = s.desk.edit.clone()
+                if again && !e.repairs.is_empty() { e.repairs = e.repairs[0..e.repairs.len() - 1].to_vec() }
+                l.mend(mut d, image, e, true)
+                let inside: u32 = if fill { 1 } else { 0 }
+                // The number is also where the large model starts from: another one, another result.
+                if quick { Native.repair(image, spots, inside, ask) } else { Native.fill(image, spots, inside, ask, ask) }
+            }
+            .StopRepair => Native.fill_stop()
             .SavePatch { id, data, .. } => {
                 l.add_patch(id, Native.patch_put(data), data.len())
                 d.save(mut s, t.clone())
@@ -906,6 +917,7 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
             if ev.count == 0 || Native.repair_take(ev.status, mut at, mut data) == 0 { data.clear() }
             s.repaired(ev.status, at, move data)
         }
+        if ev.kind == EV_REPAIRING { s.repairing(ev.status, ev.count.to_u32(), ev.total.to_u32()) }
         if ev.kind == EV_PEEK { link.peeked(ev) }
         if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
@@ -1178,7 +1190,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
                 let done = false
                 // There may be no finished frame to take right now.
-                if s.desk.fixing == 0 { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
+                if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
                 if done { return 0 }
                 settled -= 1
             }
@@ -1267,13 +1279,14 @@ priv fn step(mut s: State, move m: EditMsg) {
 }
 
 /// The lake photo in Edit, as in `docs/screens` 07 to 10, and with everything in use.
-/// A ring around the left cup, still being drawn in "editrepairing" and finished in "editrepaired".
+/// A ring around the left cup, still being drawn in "editrepairing", being worked on in "editrepairstep"
+/// and finished in "editrepaired".
 priv fn stage_repair(mut s: State, scene: str) {
     let see = s.stage().see
     let ring: [(f32, f32); 5] = [(0.42, 0.62), (0.61, 0.62), (0.61, 0.75), (0.42, 0.75), (0.42, 0.63)]
     let (from_x, from_y) = (ring[0].0 * see.w, ring[0].1 * see.h)
     step(mut s, .Drag { kind: .Start, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h })
-    for i in 1u64..if scene == "editrepaired" { 5u64 } else { 4u64 } {
+    for i in 1u64..if scene == "editrepairing" { 4u64 } else { 5u64 } {
         for k in 1u32..=20u32 {
             let t = k.to_f32() / 20.0
             let x = (ring[i - 1].0 + (ring[i].0 - ring[i - 1].0) * t) * see.w
@@ -1281,7 +1294,7 @@ priv fn stage_repair(mut s: State, scene: str) {
             step(mut s, .Drag { kind: .Move, x, y, from_x, from_y, w: see.w, h: see.h })
         }
     }
-    if scene == "editrepaired" { step(mut s, .Drag { kind: .End, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h }) }
+    if scene != "editrepairing" { step(mut s, .Drag { kind: .End, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h }) }
 }
 
 priv fn stage_edit(mut s: State, scene: str) {

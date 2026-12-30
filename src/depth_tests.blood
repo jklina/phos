@@ -34,7 +34,7 @@ priv fn change(a: [u8], b: [u8], w: u64, y0: u64, y1: u64) -> f64 {
 /// Waits for the next result of this kind.
 priv fn wait_event(kind: u32) -> NativeEvent needs { Native, std.sys.Clock } {
     let ev = NativeEvent {}
-    for _ in 0u32..6000u32 {
+    for _ in 0u32..20000u32 {
         while Native.next_event(mut ev) == 1 { if ev.kind == kind { return ev } }
         std.time.sleep(std.time.millis(5))
     }

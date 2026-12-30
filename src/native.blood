@@ -27,6 +27,7 @@ pub const EV_DELETED: u32 = 19
 pub const EV_SEEN: u32 = 20
 pub const EV_TEXT: u32 = 21
 pub const EV_REPAIR: u32 = 22
+pub const EV_REPAIRING: u32 = 23
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1
@@ -87,6 +88,10 @@ pub extern service Native {
     fn repair_take(ask: u32, mut at: [f32], mut out: [u8]) -> u64 = "sl_repair_take"
     fn repair_warm() = "sl_repair_warm"
     fn repair_rest() = "sl_repair_rest"
+    fn fill(image: u32, spots: [f32], fill: u32, seed: u32, ask: u32) = "sl_fill"
+    fn fill_there() -> u32 = "sl_fill_there"
+    fn fill_warm() = "sl_fill_warm"
+    fn fill_stop() = "sl_fill_stop"
     fn depth_want(image: u32, soon: u32) -> u32 = "sl_depth_want"
     fn photo_open(key: u32, long_edge: u32) = "sl_photo_open"
     fn photo_close() = "sl_photo_close"

@@ -28,6 +28,7 @@ enum {
     SL_EV_SEEN = 20,     // sl_seen_next has something
     SL_EV_TEXT = 21,     // status: the number given to sl_text_want; sl_text_take has it
     SL_EV_REPAIR = 22,   // status: the number given to sl_repair; count: the patch's length, 0 when it failed
+    SL_EV_REPAIRING = 23, // status: the same number; count: steps done, of total
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -146,6 +147,13 @@ void     sl_repair(uint32_t image, const float *spots, uint64_t len, uint32_t fi
 uint64_t sl_repair_take(uint32_t ask, float *at, uint64_t at_len, uint8_t *out, uint64_t cap);  // at: x, y, w, h, 0-1
 void     sl_repair_warm(void);  // gets the model ready, which takes seconds
 void     sl_repair_rest(void);  // lets go of it, hundreds of megabytes
+
+// The thorough way (fill.m): the same, by a model that makes up what isn't there. seed: another one, another
+// result. It takes many seconds, with SL_EV_REPAIRING after each step.
+void     sl_fill(uint32_t image, const float *spots, uint64_t len, uint32_t fill, uint32_t seed, uint32_t ask);
+uint32_t sl_fill_there(void);   // 1 when its model is on this Mac, and enough memory
+void     sl_fill_warm(void);
+void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees many gigabytes
 
 // ---- export ----
 // One photo at a time: open it, then save it when it is ready. Files are only ever added.
