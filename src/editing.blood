@@ -618,6 +618,15 @@ pub fn State.brush_point(s: State) -> f64 {
     std.f64.max(std.f64.hypot(g.m[0] * a.w.to_f64(), g.m[1] * a.h.to_f64()) / std.f64.max(s.stage().w.to_f64(), 1.0) / long, 0.0000001)
 }
 
+/// How large the photo is shown, in percent of its actual size: at 100 each of its pixels is one pixel
+/// of the screen. None where that isn't shown.
+pub fn State.shown_percent(s: State) -> Option<u64> {
+    if !(s.screen is .Edit) || s.cropping() || (s.desk.failed && s.desk.image == 0) { return .None }
+    let .Some(a) = s.asset(s.desk.key) else { return .None }
+    let per_point = s.brush_point() * std.num.max(std.num.max(a.w, a.h), 1).to_f64()
+    .Some(std.num.max(std.f64.round(s.scale.to_f64() / per_point * 100.0).to_u64(), 1))
+}
+
 /// Goes on with the line to `(x, y)`, in points on the visible part of the photo.
 priv fn State.brush_to(mut s: State, x: f32, y: f32) {
     let .Some(a) = s.asset(s.desk.key) else { return }

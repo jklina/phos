@@ -248,6 +248,8 @@ pub struct State {
     pub recalled: bool = false
     pub cancelled: bool = false
     pub win: ui.Size = ui.Size { w: WINDOW_W, h: WINDOW_H }
+    /// Screen pixels per point.
+    pub scale: f32 = 2.0
 
     /// Every photo, oldest first.
     pub assets: Vec<Asset> = []

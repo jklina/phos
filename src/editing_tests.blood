@@ -250,6 +250,26 @@ test "zoom slides from the whole photo to its limit, and its middle stays put" {
     assert s.desk.zoom == 1.0 && !s.zoomed() && s.stage().w == fit && s.menu_msg(39) is .None
 }
 
+priv fn shows(s: State, percent: f64) -> bool { std.f64.abs((s.shown_percent() ?? 0).to_f64() - percent) <= 0.51 }
+
+test "the percentage counts screen pixels per photo pixel, whatever the crop, turn and screen" {
+    let s = desk_of(5)
+    // 1200 by 800, on a Retina screen.
+    let fit = s.stage().w.to_f64()
+    assert shows(s, fit * 2.0 / 1200.0 * 100.0)
+    edit(mut s, .Zoom { to: 3.0 })
+    assert shows(s, fit * 3.0 * 2.0 / 1200.0 * 100.0)
+    s.scale = 1.0
+    assert shows(s, fit * 3.0 / 1200.0 * 100.0)
+    // Turned, the width on screen is the photo's height; cropped, only half of it.
+    s.desk.edit.rot = 1
+    assert shows(s, s.stage().w.to_f64() / 800.0 * 100.0)
+    s.desk.edit.crop = Crop { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }
+    assert shows(s, s.stage().w.to_f64() / 400.0 * 100.0)
+    edit(mut s, .Crop)
+    assert s.shown_percent() is .None
+}
+
 test "a preset name can be used once, and built-in names not at all" {
     let s = desk_of(5)
     edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })

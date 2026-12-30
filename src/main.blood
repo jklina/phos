@@ -1170,6 +1170,10 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             s.resize(size)
             r.invalidate(ui.app.MAIN)
         }
+        if win.scale != s.scale {
+            s.scale = win.scale
+            r.invalidate(ui.app.MAIN)
+        }
         if s.menu_bits() != bits {
             bits = s.menu_bits()
             Native.menu_bar(bits.0, bits.1)
