@@ -27,6 +27,20 @@ priv fn saves(mut s: State) -> Vec<EditRow> {
     out
 }
 
+test "a curve point is let go of by Esc, Reset and undoing them" {
+    let s = desk_of(3)
+    s.desk.point = .Some(0)
+    tell(mut s, .Escape)
+    assert s.desk.point is .None && s.active == s.desk.key
+    edit(mut s, .Settle { ix: CONTRAST, to: 30.0 })
+    s.desk.point = .Some(1)
+    edit(mut s, .Reset)
+    assert s.desk.point is .None
+    s.desk.point = .Some(1)
+    tell(mut s, .UndoBatch)
+    assert s.desk.point is .None
+}
+
 test "a slider drag is one step, and undo and redo save where they land" {
     let s = desk_of(5)
     let _ = saves(mut s)

@@ -16,7 +16,7 @@ if [ "${1:-}" = "--" ]; then shift; fi
 mkdir -p build
 [ -f native/search-model/Search-merges.txt ] || scripts/get-search-model.sh
 [ -f native/repair-model/Repair-LICENSE.txt ] || scripts/get-repair-model.sh
-scripts/build-fill.sh || echo "run.sh: safelight-fill couldn't be built; Repair only has Quick" >&2
+scripts/build-fill.sh || echo "run.sh: safelight-fill couldn't be built; Generate in Repair is an older build or missing" >&2
 # One after the other: both write the same build cache.
 blood build safelight.main -o build/safelight-bin
 blood build safelight.helper.main -o build/safelight-mcp-bin
@@ -30,7 +30,7 @@ cp native/Safelight.icns "$app/Contents/Resources/Safelight.icns"
 cp -R native/depth-model/ "$app/Contents/Resources/"
 cp -R native/search-model/ "$app/Contents/Resources/"
 cp -R native/repair-model/ "$app/Contents/Resources/"
-if [ -f build/fill/MacOS/safelight-fill ]; then
+if [ -f build/fill/Resources/Fill-LICENSES.txt ]; then   # written last
     cp -R build/fill/MacOS/ "$app/Contents/MacOS/"
     cp -R build/fill/Resources/ "$app/Contents/Resources/"
 fi

@@ -1,4 +1,5 @@
-// The photo list, albums, names and thumbnails. READ ONLY towards Photos, like safelight.m.
+// The photo list, albums, names and thumbnails. READ ONLY towards Photos but for
+// sl_delete_photos, which macOS asks the user about every time.
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
@@ -39,7 +40,8 @@ static NSMutableDictionary<NSString *, NSNumber *> *g_key_of;    // localIdentif
 static NSMutableDictionary<NSString *, NSNumber *> *g_album_id;  // localIdentifier -> id
 static NSArray<SLAlbum *> *g_albums;
 static NSMutableDictionary<NSNumber *, NSString *> *g_names;
-static NSMutableDictionary<NSNumber *, NSNumber *> *g_requests;
+@class SLAsk;
+static NSMutableDictionary<NSNumber *, SLAsk *> *g_requests;
 static NSMutableArray<SLThumb *> *g_thumbs;
 static NSString *g_info[2];
 static NSMutableArray<NSNumber *> *g_fresh;  // keys whose names were read this run
@@ -427,8 +429,10 @@ uint32_t sl_name_next(uint32_t *key, uint8_t *out, uint64_t cap, uint64_t *len) 
 
 void sl_names_load(void) {
     setup();
-    static _Atomic bool busy;
-    if (atomic_exchange(&busy, true)) return;
+    static BOOL busy, again;
+    BOOL wait;
+    LOCKED(wait = busy; if (busy) again = YES; busy = YES);
+    if (wait) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSArray<SLItem *> *items;
         LOCKED(items = g_items);
@@ -445,7 +449,10 @@ void sl_names_load(void) {
         }
         printf("names: %lu in %.1f s\n", n, CFAbsoluteTimeGetCurrent() - t0);
         fflush(stdout);
-        atomic_store(&busy, false);
+        // The library changed meanwhile: its new photos need their names too.
+        BOOL more;
+        LOCKED(more = again; busy = again = NO);
+        if (more) { sl_names_load(); return; }
         sl_push_event((sl_event){.kind = SL_EV_NAMES, .status = 1, .count = n});
     });
 }
@@ -469,7 +476,14 @@ static _Atomic uint32_t g_done, g_cancelled;
 // For --bench-scroll: no picture, wrong shape, smaller than asked, fell back to a smaller size.
 static _Atomic uint32_t g_empty, g_bent, g_small, g_smaller;
 
-static void deliver(uint32_t key, CGImageRef img, size_t maxw, size_t maxh, BOOL rough) {
+// One request for a thumbnail. A photo may be asked for again, larger, before the first one is done; only
+// the latest, the one in g_requests, still counts.
+@interface SLAsk : NSObject { @public uint32_t key; PHImageRequestID rid; } @end
+@implementation SLAsk
+@end
+
+static void deliver(SLAsk *ask, CGImageRef img, size_t maxw, size_t maxh, BOOL rough) {
+    uint32_t key = ask->key;
     size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
     if (!w || !h) return;
     double k = MIN(1.0, MIN((double)maxw / w, (double)maxh / h));
@@ -492,7 +506,7 @@ static void deliver(uint32_t key, CGImageRef img, size_t maxw, size_t maxh, BOOL
     t->t = (sl_thumb){key, (uint32_t)w, (uint32_t)h, rough};
     BOOL first, live;
     LOCKED(
-        live = g_requests[@(key)] != nil;
+        live = g_requests[@(key)] == ask;
         first = g_thumbs.count == 0;
         if (live) [g_thumbs addObject:t];
         if (live && !rough) [g_requests removeObjectForKey:@(key)]);
@@ -504,7 +518,7 @@ static void deliver(uint32_t key, CGImageRef img, size_t maxw, size_t maxh, BOOL
 // sample of 600 every one had 360. Asking for more gives a 64-pixel blur and then nothing.
 static const double kSmaller[] = {480, 360};
 
-static void ask_photos(SLItem *it, uint32_t w, uint32_t h, int smaller) {
+static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int smaller) {
     uint32_t key = it->key;
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
     ro.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
@@ -523,15 +537,15 @@ static void ask_photos(SLItem *it, uint32_t w, uint32_t h, int smaller) {
                     double full = MIN(1, MIN((double)w / it->w, (double)h / it->h));
                     if (cw < it->w * full * 0.7) atomic_fetch_add(&g_small, 1);
                 }
-                deliver(key, cg, w, h, rough);
+                deliver(ask, cg, w, h, rough);
             });
             return;
         }
         if (rough) return;
         // Nothing sharp here. Unless this answers a request cancelled earlier, settle for smaller.
-        NSNumber *live;
-        LOCKED(live = g_requests[@(key)]);
-        if (!live || (live.intValue != PHInvalidImageRequestID && ![live isEqual:info[PHImageResultRequestIDKey]])) return;
+        BOOL live;
+        LOCKED(live = g_requests[@(key)] == ask);
+        if (!live) return;
         double edge = MAX(it->w, it->h) * MIN((double)w / it->w, (double)h / it->h);
         for (int k = smaller; k < 2; k++) {
             if (edge <= kSmaller[k]) continue;
@@ -539,22 +553,29 @@ static void ask_photos(SLItem *it, uint32_t w, uint32_t h, int smaller) {
             double f = kSmaller[k] / MAX(it->w, it->h);
             dispatch_async(dispatch_get_main_queue(), ^{
                 BOOL wanted;
-                LOCKED(wanted = g_requests[@(key)] != nil; if (wanted) g_requests[@(key)] = @(PHInvalidImageRequestID));
-                if (wanted) ask_photos(it, (uint32_t)ceil(it->w * f), (uint32_t)ceil(it->h * f), k + 1);
+                LOCKED(wanted = g_requests[@(key)] == ask);
+                if (wanted) ask_photos(ask, it, (uint32_t)ceil(it->w * f), (uint32_t)ceil(it->h * f), k + 1);
             });
             return;
         }
         atomic_fetch_add(&g_empty, 1);
     }];
-    LOCKED(if (g_requests[@(key)]) g_requests[@(key)] = @(rid));
+    LOCKED(ask->rid = rid);
 }
 
 static void request(uint32_t key, uint32_t w, uint32_t h) {
     setup();
     SLItem *it = sl_item(key);
     if (!it) return;
-    LOCKED(g_requests[@(key)] = @(PHInvalidImageRequestID));
-    if (!it->path) { ask_photos(it, w, h, 0); return; }
+    SLAsk *ask = [SLAsk new], *old;
+    ask->key = key;
+    ask->rid = PHInvalidImageRequestID;
+    LOCKED(
+        old = g_requests[@(key)];
+        g_requests[@(key)] = ask;
+        for (NSUInteger i = g_thumbs.count; i-- > 0;) if (g_thumbs[i]->t.key == key) [g_thumbs removeObjectAtIndex:i]);
+    if (old && old->rid != PHInvalidImageRequestID) [PHImageManager.defaultManager cancelImageRequest:old->rid];
+    if (!it->path) { ask_photos(ask, it, w, h, 0); return; }
     dispatch_async(g_pix_q, ^{
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL);
         CGImageRef img = src ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
@@ -562,7 +583,7 @@ static void request(uint32_t key, uint32_t w, uint32_t h) {
             (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
             (id)kCGImageSourceThumbnailMaxPixelSize: @(MAX(w, h)),
         }) : NULL;
-        if (img) { deliver(key, img, w, h, NO); CGImageRelease(img); }
+        if (img) { deliver(ask, img, w, h, NO); CGImageRelease(img); }
         if (src) CFRelease(src);
     });
 }
@@ -571,14 +592,14 @@ static void request(uint32_t key, uint32_t w, uint32_t h) {
 void sl_thumb_request(uint32_t key, uint32_t w, uint32_t h) { @autoreleasepool { request(key, w, h); } }
 
 static void cancel(uint32_t key) {
-    NSNumber *rid;
+    SLAsk *ask;
     LOCKED(
-        rid = g_requests[@(key)];
+        ask = g_requests[@(key)];
         [g_requests removeObjectForKey:@(key)];
         for (NSUInteger i = g_thumbs.count; i-- > 0;) if (g_thumbs[i]->t.key == key) [g_thumbs removeObjectAtIndex:i]);
-    if (!rid) return;
+    if (!ask) return;
     atomic_fetch_add(&g_cancelled, 1);
-    if (rid.intValue != PHInvalidImageRequestID) [PHImageManager.defaultManager cancelImageRequest:rid.intValue];
+    if (ask->rid != PHInvalidImageRequestID) [PHImageManager.defaultManager cancelImageRequest:ask->rid];
 }
 
 void sl_thumb_cancel(uint32_t key) { @autoreleasepool { cancel(key); } }

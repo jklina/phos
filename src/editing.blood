@@ -924,6 +924,7 @@ priv fn State.targets(s: State) -> Vec<u32> { if s.screen is .Edit { [s.desk.key
 
 /// Records `edits` and offers to undo them all at once.
 fn State.batch(mut s: State, keys: [u32], label: str, edits: [Edit], move text: str, mut cmds: ui.Cmds<Msg>) {
+    s.desk.point = .None
     let was: Vec<(u32, Edit)> = []
     for k in keys { was.push((k, if s.edits.get_view(k) is .Some(e) { e.edit.clone() } else { Edit.new() })) }
     let changed: Set<u32> = Set.new()
@@ -940,6 +941,7 @@ pub fn State.undo_batch(mut s: State) {
     let undo = std.mem.take(mut s.undo)
     s.toast = ""
     s.wrap_up()
+    s.desk.point = .None
     let rows: Vec<EditRow> = []
     let keys: Vec<u32> = []
     for u in undo {

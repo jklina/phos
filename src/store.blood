@@ -53,6 +53,8 @@ pub struct Store { priv db: bsqlite.Database }
 pub fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     errdefer bsqlite.Database.close(move db)
+    // Something else may be reading the file, such as a backup.
+    db.set_busy_timeout(std.time.seconds(1))
     let _ = db.exec(SCHEMA)?
     grow(mut db)?
     Store { db }

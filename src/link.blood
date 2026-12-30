@@ -210,8 +210,12 @@ priv fn Call.finish(mut c: Call) {
 }
 
 /// Answers the oldest call, or starts drawing what it asks for.
-priv fn Link.start(mut l: Link, mut s: State) needs { Native, std.sys.Clock } {
-    if !l.calls[0].whole() { return }
+priv fn Link.start(mut l: Link, mut s: State) needs { Native, std.sys.Net, std.sys.Clock } {
+    if !l.calls[0].whole() {
+        // Half a request would keep the others waiting.
+        if std.perf.now_ns() - l.calls[0].since > WAIT_NS { l.calls[0].hang_up() }
+        return
+    }
     if !s.open {
         // Safelight may have been opened just for this.
         if (s.access.can_read() || s.access is .NotAsked) && !s.cancelled && std.perf.now_ns() - l.calls[0].since < WAIT_NS { return }

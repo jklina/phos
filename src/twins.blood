@@ -300,12 +300,9 @@ pub fn State.keep_picked(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let done = s.change_all([s.to_be(.Archived, k, 0, "1") for k in keys], false, "")
     // On to the set that took its place.
     if s.index(s.active) is .None {
-        s.picked.clear()
-        if s.shown.is_empty() { s.active = 0 } else {
-            let at: u64 = 0
-            for i in s.starts { if i <= next { at = i } }
-            s.only(s.shown[at])
-        }
+        let at: u64 = 0
+        for i in s.starts { if i <= next { at = i } }
+        s.select_near(at)
     }
     if done.is_empty() { return }
     s.say("Archived ${photos_text(done.len())}", mut cmds)

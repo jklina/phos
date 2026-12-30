@@ -79,11 +79,11 @@ uint64_t sl_thumb_take(uint8_t *out, uint64_t cap);         // its RGBA pixels; 
 // original is downloaded when it is only in iCloud. Results come as SL_EV_PHOTO.
 void     sl_photo_open(uint32_t key, uint32_t long_edge);
 void     sl_photo_close(void);
-// A picture of one photo for an AI app, about long_edge pixels, from what is on this Mac: nothing is
-// downloaded. Ends with SL_EV_PEEK.
 // The one call that changes the Photos library. macOS asks the user first, every time, and Photos keeps
 // the photos in Recently Deleted. Ends with SL_EV_DELETED.
 void     sl_delete_photos(const uint32_t *keys, uint64_t n);
+// A picture of one photo for an AI app, about long_edge pixels, from what is on this Mac: nothing is
+// downloaded. Ends with SL_EV_PEEK.
 void     sl_peek(uint32_t key, uint32_t long_edge);
 
 // ---- finding photos by what is in them (search.m) ----

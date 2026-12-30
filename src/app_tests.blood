@@ -81,6 +81,54 @@ test "wanted thumbnails start with the active photo and never repeat" {
     assert seen.len() > s.grid.rows[end - 1].end - s.grid.rows[first].first + 1
 }
 
+test "the active photo's thumbnail is as large as in the grid" {
+    let s = sample(50)
+    send(mut s, .Size { pt: 300.0 })
+    s.only(s.shown[0])
+    let row = s.grid.rows[0]
+    let w = s.wanted(2.0)
+    assert w[0].key == s.active && w[0].h.to_f32() >= row.h * 2.0 && w[0].w.to_f32() >= s.grid.ratios[0] * row.h * 2.0
+}
+
+test "in Edit, albums and favorites are about the open photo only" {
+    let s = sample(20)
+    s.create_album("Mine", "mine")
+    s.own[0].keys = [3, 4, 5]
+    s.source = .All
+    s.refresh()
+    s.only(5)
+    s.pick(4, .Toggle)
+    s.pick(3, .Toggle)
+    s.active = 5
+    send(mut s, .Go { to: .Edit })
+    assert s.desk.key == 5 && s.picked.len() == 3
+    send(mut s, .Ask { dialog: .Albums })
+    assert s.checked(0) && s.already_in(0) == 1
+    send(mut s, .Check { ix: 0 })
+    s.todo = []
+    send(mut s, .AlbumsSave)
+    // What is kept here and what is saved agree.
+    assert s.own[0].keys.len() == 2 && !s.own[0].keys.contains(5)
+    assert s.todo.contains(.SaveMembers { id: s.own[0].id, keys: [5], inside: false })
+    let was = s.favorite(5)
+    send(mut s, .FlipFavorite)
+    assert s.favorite(5) != was
+    send(mut s, .FlipFavorite)
+    assert s.favorite(5) == was
+}
+
+test "sorted by name, the grid keeps its place when the order comes in" {
+    let s = sample(500)
+    send(mut s, .SortBy { sort: .Name })
+    s.set_name_order([a.key for a in s.assets])
+    s.scroll_to(s.grid.rows[30].y)
+    let top = s.shown[s.grid.rows[30].first]
+    let back: Vec<u32> = [a.key for a in s.assets]
+    back.reverse()
+    s.set_name_order(back)
+    assert s.shown[s.grid.rows[s.grid.row_at(s.scroll)].first] <= top + 20 && s.grid.row_of(s.index(top) ?? 0) == s.grid.row_at(s.scroll)
+}
+
 test "numbers are grouped" {
     assert grouped(0) == "0" && grouped(999) == "999" && grouped(1000) == "1,000"
     assert grouped(20417) == "20,417" && grouped(1002003) == "1,002,003"

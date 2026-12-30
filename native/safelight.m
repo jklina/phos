@@ -170,7 +170,7 @@ enum { CMD = NSEventModifierFlagCommand, SHIFT = NSEventModifierFlagShift, OPT =
 - (void)about:(id)sender {
     NSDictionary *font = @{NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize], NSForegroundColorAttributeName: NSColor.labelColor};
     [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits:
-        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Safelight. It never changes your Photos library.\n\nDepth light uses Depth Anything V2 Small by Lihe Yang et al., in Apple’s Core ML version, under the Apache License 2.0." attributes:font]}];
+        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Safelight. Your Photos library only changes when you delete archived photos.\n\nDepth light uses Depth Anything V2 Small by Lihe Yang et al., in Apple’s Core ML version, under the Apache License 2.0. Search uses MobileCLIP by Apple. Repair uses LaMa by Roman Suvorov et al. and FLUX.2 klein by Black Forest Labs. Their licenses are inside the app." attributes:font]}];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
     if (!i.tag) return YES;

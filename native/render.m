@@ -817,12 +817,12 @@ static BOOL size_set(swap_set *s, uint32_t w, uint32_t h) {
             (id)kIOSurfaceBytesPerRow: @(IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)w * 4)),
             (id)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA),
         });
-        if (!s->surf[i]) return NO;
+        if (!s->surf[i]) { s->tex[0] = nil; return NO; }  // the next call starts over
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:w height:h mipmapped:NO];
         d.usage = MTLTextureUsageShaderWrite;
         s->tex[i] = [g_dev newTextureWithDescriptor:d iosurface:s->surf[i] plane:0];
-        if (!s->tex[i]) return NO;
+        if (!s->tex[i]) { s->tex[0] = nil; return NO; }
     }
     return YES;
 }

@@ -187,7 +187,7 @@ pub enum Msg {
     Archive
     /// Only for archived photos.
     DeletePhotos
-    Deleted
+    Say
     TitleSave
     TagsSave
     /// Lets AI apps in, or keeps them out.
@@ -244,7 +244,7 @@ pub struct State {
     pub reading_of: u64 = 0
     pub reading_albums: u64 = 0
     pub open: bool = false
-    /// The names and presets were read from the database.
+    /// What was saved has been read from the database.
     pub recalled: bool = false
     pub cancelled: bool = false
     pub win: ui.Size = ui.Size { w: 1360.0, h: 840.0 }
@@ -295,8 +295,8 @@ pub struct State {
     pub archive: u64 = 0
     /// macOS is asking whether to delete.
     pub deleting: bool = false
-    /// How deleting went, until `Msg.Deleted` shows it.
-    pub delete_news: str = ""
+    /// A message from outside `on`, until `Msg.Say` shows it.
+    pub to_say: str = ""
 
     /// AI apps may use Safelight, and what they did, oldest first.
     pub ai: bool = false
@@ -758,14 +758,16 @@ pub fn State.chosen(s: State) -> Vec<u32> {
     [k for k in s.picked.items_view() if s.asset(k) is .Some(_)]
 }
 
+pub fn State.is_chosen(s: State, key: u32) -> bool { if s.screen is .Edit && s.desk.key != 0 { key == s.desk.key } else { s.picked.contains(key) } }
+
 pub fn State.all_flagged(s: State, flag: Flag) -> bool {
-    for k in s.picked.items_view() { if s.mark(k).flag != flag { return false } }
-    !s.picked.is_empty()
+    let keys = s.chosen()
+    !keys.is_empty() && keys.all { k => s.mark(k).flag == flag }
 }
 
 pub fn State.all_favorite(s: State) -> bool {
-    for k in s.picked.items_view() { if !s.favorite(k) { return false } }
-    !s.picked.is_empty()
+    let keys = s.chosen()
+    !keys.is_empty() && keys.all { k => s.favorite(k) }
 }
 
 priv fn State.change_picked(mut s: State, to: Mark, part: Part) {
@@ -831,15 +833,18 @@ pub fn State.say_undo(mut s: State, move text: str, move undo: Vec<Undo>, mut cm
     cmds.after(std.time.seconds(7), .ToastEnd { n: s.toast_n })
 }
 
-/// How many selected photos are in own album `ix`.
+/// How many of the chosen photos are in own album `ix`.
 pub fn State.already_in(s: State, ix: u64) -> u64 {
     let n: u64 = 0
-    for k in s.own[ix].keys { if s.picked.contains(k) { n += 1 } }
+    for k in s.own[ix].keys { if s.is_chosen(k) { n += 1 } }
     n
 }
 
 pub fn State.checked(s: State, ix: u64) -> bool {
-    match s.checks[ix] { 1 => true, 2 => false, _ => !s.picked.is_empty() && s.already_in(ix) == s.picked.len() }
+    match s.checks[ix] { 1 => true, 2 => false, _ => {
+        let n = s.chosen().len()
+        n > 0 && s.already_in(ix) == n
+    } }
 }
 
 /// Makes the album typed in the dialog. `fold` is its title without case or accents.
@@ -872,10 +877,10 @@ priv fn State.save_albums(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let any = false
     for ix in 0..s.own.len() {
         let on = s.checked(ix)
-        if s.checks[ix] == 0 || on == (s.already_in(ix) == s.picked.len()) { continue }
+        if s.checks[ix] == 0 || on == (s.already_in(ix) == chosen.len()) { continue }
         any = true
         let inside: Set<u32> = Set.new()
-        for k in s.own[ix].keys { if on || !s.picked.contains(k) { let _ = inside.insert(k) } }
+        for k in s.own[ix].keys { if on || !s.is_chosen(k) { let _ = inside.insert(k) } }
         if on { for k in chosen { let _ = inside.insert(k) } }
         s.own[ix].keys = [k for k in inside.items_view()]
         s.todo.push(.SaveMembers { id: s.own[ix].id, keys: chosen.clone(), inside: on })
@@ -918,6 +923,8 @@ priv fn State.shut(mut s: State) {
     s.wrap_up()
     if s.out.running {
         s.out.running = false
+        s.out.over = false
+        s.out.run = 0
         s.todo.push(.ExportStop)
     }
     s.todo.push(.SavePrefs)
@@ -969,10 +976,7 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
 
 pub fn State.set_name_order(mut s: State, move order: Vec<u32>) {
     s.name_order = move order
-    if s.sort is .Name {
-        s.refilter()
-        s.relayout()
-    }
+    if s.sort is .Name { s.refresh() }
 }
 
 fn State.scroll_to(mut s: State, y: f64) {
@@ -1065,7 +1069,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FlipFavorite => s.change_picked(Mark { favorite: if s.all_favorite() { 2 } else { 1 } }, .Favorite)
         .Archive => s.archive(mut cmds)
         .DeletePhotos => s.delete_photos()
-        .Deleted => s.say(std.mem.take(mut s.delete_news), mut cmds)
+        .Say => s.say(std.mem.take(mut s.to_say), mut cmds)
         .TitleSave => s.save_title()
         .TagsSave => s.todo.push(.NameTags)
         .AiSwitch => {
@@ -1150,7 +1154,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.index(s.active) is .None && !s.shown.is_empty() { s.activate(s.shown[0]) }
         }
         .Escape => {
-            if !(s.menu is .None) { s.menu = .None } else if s.active != 0 { s.only(s.active) }
+            if !(s.menu is .None) { s.menu = .None } else if !(s.desk.point is .None) { s.desk.point = .None } else if s.active != 0 { s.only(s.active) }
         }
     }
 }
@@ -1162,6 +1166,11 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
     if s.asset(s.active) is .Some(a) {
         let (w, h) = s.size_of(a)
         let box = fit(w, h, ui.Size { w: 248.0, h: 220.0 })
+        if s.screen is .Library && s.index(s.active) is .Some(i) {
+            // The same picture is in the grid, where it may be larger.
+            let tall = s.grid.rows[s.grid.row_of(i)].h
+            if tall > box.h { box = ui.Size { w: s.grid.ratios[i] * tall, h: tall } }
+        }
         out.push(want(s, s.active, box.w, box.h, scale))
     }
     if !(s.screen is .Library) {

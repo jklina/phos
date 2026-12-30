@@ -35,6 +35,38 @@ test "archived photos show only in the archive, and are in no count" {
     assert !s.archived(6) && s.mark(6).rating == 4 && s.shown.len() == 1
 }
 
+test "an AI app can make an album while the user is adding photos to one" {
+    provide { Native } {
+        let s = roll(4)
+        s.create_album("Mine", "mine")
+        s.source = .All
+        s.refresh()
+        s.only(2)
+        tap(mut s, .Ask { dialog: .Albums })
+        tap(mut s, .Check { ix: 0 })
+        let args = std.json.Value.parse("{\"album\":\"Theirs\"}")?
+        assert s.answer("App", "organize_album", args, 0) is .Say { .. }
+        assert s.own.len() == 2 && s.checked(0) && !s.checked(1)
+        tap(mut s, .AiUndoAll)
+        assert s.own.len() == 1 && s.checks.len() == 1 && s.checked(0)
+    }
+}
+
+test "selected photos that a filter hides aren't deleted" {
+    let s = roll(4)
+    tap(mut s, .All)
+    tap(mut s, .Archive)
+    s.source = .Archived
+    s.refresh()
+    tap(mut s, .Star { key: 2, n: 5 })
+    tap(mut s, .All)
+    tap(mut s, .MinStars { n: 5 })
+    assert s.shown.len() == 1 && s.picked.len() == 4
+    s.todo = []
+    tap(mut s, .DeletePhotos)
+    assert s.todo.len() == 1 && s.todo[0] == .DeletePhotos { keys: [2] }
+}
+
 test "only archived photos can be deleted, seen in the archive, once at a time" {
     let s = roll(4)
     s.only(4)
@@ -51,10 +83,10 @@ test "only archived photos can be deleted, seen in the archive, once at a time" 
     assert s.todo.len() == 1 && s.todo[0] == .DeletePhotos { keys: [4] }
     // Saying no changes nothing, and it can be tried again.
     s.apply(NativeEvent { kind: EV_DELETED, status: 1, count: 1 })
-    assert !s.deleting && s.archived(4) && s.shown.len() == 1 && s.delete_news.is_empty()
+    assert !s.deleting && s.archived(4) && s.shown.len() == 1 && s.to_say.is_empty()
     tap(mut s, .DeletePhotos)
     s.apply(NativeEvent { kind: EV_DELETED, status: 0, count: 1 })
-    tap(mut s, .Deleted)
+    tap(mut s, .Say)
     assert s.toast == "Moved 1 photo to Recently Deleted in Photos" && !s.can_take_back()
     // Then Photos reports that it is gone.
     s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..3], [])

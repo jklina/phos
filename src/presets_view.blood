@@ -18,7 +18,7 @@ fn presets_screen(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'r' }, ui.Mods {}, .Edit { do: .Crop })
     v.key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .All)
     v.key(.Escape, ui.Mods {}, .Escape)
-    if !s.undo.is_empty() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .UndoBatch) }
+    if s.can_take_back() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .UndoBatch) }
     if s.picked.len() == 1 { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Edit { do: .Copy }) }
 }
 

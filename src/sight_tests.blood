@@ -78,7 +78,9 @@ test "photos are looked at once, newest first, and not while paused" {
     assert s.sight.left == 0 && s.sight.flying == 0
     // The library changes: only the new photo is looked at, not the ones that had no picture.
     s.set_library([Asset { key: i + 1, w: 1000, h: 1000 } for i in 0u32..61], [])
-    assert s.sight.more(s.assets) == [61]
+    assert s.sight.left == 1 && s.sight.more(s.assets) == [61]
+    s.sight.landed()
+    assert s.sight.left == 0
 }
 
 test "what a model made of photos is saved per model" {

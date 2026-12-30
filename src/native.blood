@@ -1,4 +1,5 @@
-/// The macOS side of Safelight, `native/safelight.h`. It only ever reads from Photos.
+/// The macOS side of Safelight, `native/safelight.h`. It only reads from
+/// Photos, but for `delete_photos`, which macOS asks the user about every time.
 namespace safelight
 
 /// One queued result, `sl_event` in C.

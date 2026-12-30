@@ -85,8 +85,9 @@ pub fn Sight.learn(mut g: Sight, key: u32, data: [u8]) {
 /// The library was read, again perhaps: new photos have to be looked at.
 pub fn Sight.recount(mut g: Sight, assets: [Asset]) {
     g.next = 0
-    g.left = 0
-    for a in assets { if !g.has(a.key) { g.left += 1 } }
+    // Photos without a picture were asked for, and won't be again before the next launch.
+    g.left = g.flying
+    for a in assets { if !g.has(a.key) && !(a.key.to_u64() < g.asked.len() && g.asked[a.key.to_u64()]) { g.left += 1 } }
 }
 
 /// Which photos to look at now, newest first.

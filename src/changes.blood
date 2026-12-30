@@ -160,6 +160,8 @@ pub fn State.change_all(mut s: State, changes: [Change], back: bool, label: str)
                 // Only ever taken back, and only while nothing was added to it since.
                 let .Some(i) = s.own_ix(c.id) else { continue }
                 if !back || !s.own[i].keys.is_empty() { continue }
+                // The boxes of an open "Add to album" stay with their albums.
+                s.checks = [s.checks[j] for j in 0..s.checks.len() if j != i]
                 s.own.retain { a => a.id != c.id }
                 s.todo.push(.DropAlbum { id: c.id })
                 if s.source is .Own { id } && id == c.id { s.source = .All }
@@ -181,8 +183,11 @@ pub fn State.change_all(mut s: State, changes: [Change], back: bool, label: str)
         s.desk.point = .None
         let _ = s.record(keys, label, edits)
     }
-    s.recount()
-    s.refresh()
+    // Edits did this already.
+    if done.len() > keys.len() {
+        s.recount()
+        s.refresh()
+    }
     done
 }
 
@@ -230,6 +235,13 @@ pub fn State.all_archived(s: State) -> bool {
     !s.picked.is_empty()
 }
 
+/// Selects the photo now at `at`, when the ones selected were archived: nothing hidden may stay selected,
+/// or the next key would change it unseen.
+fn State.select_near(mut s: State, at: u64) {
+    s.picked.clear()
+    if s.shown.is_empty() { s.active = 0 } else { s.only(s.shown[std.num.min(at, s.shown.len() - 1)]) }
+}
+
 /// Moves the chosen photos into the archive, or out when all are in it, and goes on to the next photo.
 pub fn State.archive(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let keys = s.chosen()
@@ -240,11 +252,7 @@ pub fn State.archive(mut s: State, mut cmds: ui.Cmds<Msg>) {
     for k in keys { next = std.num.min(next, s.index(k) ?? std.u64.MAX) }
     let changes: Vec<Change> = [s.to_be(.Archived, k, 0, if inside { "1" } else { "0" }) for k in keys]
     let done = s.change_all(changes, false, "")
-    if next != std.u64.MAX && s.index(s.active) is .None {
-        // Nothing hidden may stay selected, or the next key would change it unseen.
-        s.picked.clear()
-        if s.shown.is_empty() { s.active = 0 } else { s.only(s.shown[std.num.min(next, s.shown.len() - 1)]) }
-    }
+    if next != std.u64.MAX && s.index(s.active) is .None { s.select_near(next) }
     if done.is_empty() { return }
     s.say(if inside { "Archived ${photos_text(done.len())}" } else { "Moved ${photos_text(done.len())} out of the archive" }, mut cmds)
     s.undo_changes = done
@@ -254,14 +262,17 @@ pub fn State.archive(mut s: State, mut cmds: ui.Cmds<Msg>) {
 /// takes two steps. AI apps have no way here.
 pub fn State.delete_photos(mut s: State) {
     if s.deleting || !s.all_archived() || !(s.source is .Archived) { return }
+    // Not the ones a filter hides: nobody sees that they would go too.
+    let keys: Vec<u32> = [k for k in s.chosen() if !(s.index(k) is .None)]
+    if keys.is_empty() { return }
     s.deleting = true
-    s.todo.push(.DeletePhotos { keys: s.chosen() })
+    s.todo.push(.DeletePhotos { keys })
 }
 
 /// What came of it. The photos themselves leave when Photos reports the change.
 pub fn State.deleted(mut s: State, status: u32, n: u64) {
     s.deleting = false
-    s.delete_news = match status {
+    s.to_say = match status {
         0 => "Moved ${photos_text(n)} to Recently Deleted in Photos"
         1 => ""
         2 => "Photos doesn’t allow deleting some of these, so none were deleted"

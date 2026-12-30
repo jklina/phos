@@ -71,6 +71,16 @@ priv fn texts_in(v: std.json.Value, name: str) -> Vec<str> fails { Bad } {
     out
 }
 
+/// A day, month or year. Other ways to write one would quietly find the wrong photos.
+priv fn date_in(v: std.json.Value, name: str) -> str fails { Bad } {
+    let text = text_in(v, name)?
+    let parts = std.text.split(text, "-")
+    let good = parts.len() <= 3
+    for i in 0..parts.len() { if parts[i].len() != if i == 0 { 4 } else { 2 } || (std.num.parse_u32(parts[i]) ?? 10_000) == 10_000 { good = false } }
+    if !text.is_empty() && !good { fail Bad.Because { why: "\"$name\" is a date such as 2025-06-30, 2025-06 or 2025." } }
+    text
+}
+
 /// The photos listed under `name`, each once.
 priv fn State.photos_in(s: State, v: std.json.Value, name: str, most: u64) -> Vec<u32> needs { Native } fails { Bad } {
     let out: Vec<u32> = []
@@ -237,8 +247,8 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         if s.sight.broken || !s.sight.knows(alike) { fail Bad.Because { why: "Searching by content isn’t available right now. Use view_photos instead." } }
     }
     let ranks = if alike.is_empty() { [] } else { s.sight.rank(alike, s.at.len()) }
-    let from = text_in(v, "from")?
-    let to = text_in(v, "to")?
+    let from = date_in(v, "from")?
+    let to = date_in(v, "to")?
     let lo = num_in(v, "min_rating", 0.0, 0.0, 5.0)?.to_u8()
     let hi = num_in(v, "max_rating", 5.0, 0.0, 5.0)?.to_u8()
     let flag = text_in(v, "flag")?
@@ -378,8 +388,11 @@ priv fn State.update_photos(mut s: State, app: str, v: std.json.Value, at: i64) 
         changes[i].id = s.tag_for(name, fold)
         changes[i].was = s.value(.Tag, changes[i].key, changes[i].id)
     }
+    let was = s.index(s.active)
     let done = s.change_all(changes, false, "")
     if done.is_empty() { return "Nothing changed: the photos already were like that." }
+    for c in done { if c.what is .Archived && s.index(c.key) is .None { let _ = s.picked.remove(c.key) } }
+    if was is .Some(at) && s.screen is .Library && s.archived(s.active) && s.index(s.active) is .None { s.select_near(at) }
     let hit: Set<u32> = Set.new()
     for c in done { let _ = hit.insert(c.key) }
     let _ = s.log_act(at, app, "Changed ${joined(kinds)} of ${photos_text(hit.len())}", done)
@@ -408,6 +421,7 @@ priv fn State.organize_album(mut s: State, app: str, v: std.json.Value, at: i64)
         id = s.next_album()
         s.todo.push(.SaveAlbum { id, title: title.clone(), kind: 0 })
         s.own.push(Album { id, title: title.clone(), keys: [], fold })
+        s.checks.push(0)  // "Add to album" may be open
         changes.push(Change { what: .Made, id, was: "0", now: "1" })
     }
     let moves: Vec<Change> = []
@@ -519,6 +533,8 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     let flip = bool_in(v, "flip", false)?
     let reset = bool_in(v, "reset", false)?
 
+    // What the user is typing or sliding counts too.
+    s.wrap_up()
     let changes: Vec<Change> = []
     for k in keys {
         let e = if s.saved(k) is .Some(x) { x.edit.clone() } else { Edit.new() }
@@ -534,7 +550,6 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         changes.push(s.to_be(.Edit, k, 0, e.to_text()))
     }
     let label = if preset is .Some(i) { "AI: ${s.presets[i].name}" } else if sets.len() == 1 { "AI: ${setting_title(sets[0].0)} ${number(sets[0].1)}" } else if reset && sets.is_empty() { "AI: Reset" } else { "AI edit" }
-    s.wrap_up()
     let done = s.change_all(changes, false, label)
     if done.is_empty() { return "Nothing changed: the photos already look like that." }
     let n = done.len()

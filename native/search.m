@@ -104,7 +104,11 @@ static uint32_t run(NSMutableArray<MLModel *> *free, NSString *name, NSString *i
             if (ask) got = [[m predictionFromFeatures:ask error:&e] featureValueForName:@"final_emb_1"].multiArrayValue;
             if (e) fprintf(stderr, "search: %s\n", e.localizedDescription.UTF8String);
         } @catch (NSException *why) { fprintf(stderr, "search: %s\n", why.reason.UTF8String); }
-        if (got) LOCKED([free addObject:m]); else atomic_store(&g_no_gpu, YES);
+        if (got) LOCKED([free addObject:m]); else {
+            // The idle copies were made for the graphics chip too.
+            atomic_store(&g_no_gpu, YES);
+            LOCKED([free removeAllObjects]);
+        }
     }
     if (got.count != SL_SEEN_N) return SL_SEEN_NO_PICTURE;
     double sum = 0;

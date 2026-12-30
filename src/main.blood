@@ -233,9 +233,13 @@ struct Disk {
     store: Option<Store> = .None
     /// Changes that couldn't be saved yet, oldest first.
     owed: Vec<Todo> = []
+    /// What was saved has been read. Until then nothing is written: it would go over what is there.
+    read: bool = false
+    prefs: bool = false
 }
 
 priv const CANT_SAVE: str = "Safelight can’t save right now. Changes you make will be lost when you quit."
+priv const CANT_READ: str = "Safelight couldn’t read your saved ratings, albums and edits. Quit and open it again. Changes you make now won’t be saved."
 
 fn Disk.open(mut d: Disk) -> bool needs { Native, std.sys.Fs } {
     d.keep(.None)
@@ -257,8 +261,57 @@ priv fn Disk.keep(mut d: Disk, move store: Option<Store>) needs { std.sys.Fs } {
     if std.mem.replace(mut d.store, move store) is .Some(old) { old.close() }
 }
 
+/// The window's size and other settings, needed before the library is there.
+priv fn Disk.load_prefs(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
+    if d.store.take() is .Some(got) {
+        let st = got
+        try {
+            recall_prefs(mut s, mut st)?
+            d.prefs = true
+        } catch { e => log("database: $e") }
+        d.keep(.Some(st))
+    }
+}
+
+/// Reads what was saved about the photos in the library, and the first time also everything else. When
+/// that fails it is tried again with the next change of the library, unless something was changed since.
+fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
+    // While something is still unsaved, what's in memory is newer.
+    if !d.owed.is_empty() { return }
+    let first = !d.read
+    if first {
+        s.trouble = ""
+        if d.store is .None { let _ = d.open() }
+        if !d.prefs { d.load_prefs(mut s) }
+        if !d.prefs {
+            s.trouble = CANT_READ
+            return
+        }
+    }
+    if d.store.take() is .Some(got) {
+        let st = got
+        try {
+            recall_edits(mut s, mut st)?
+            recall(mut s, mut st)?
+            if first {
+                recall_acts(mut s, mut st)?
+                recall_presets(mut s, mut st)?
+                d.read = true
+            }
+        } catch { e => log("database: $e") }
+        // Without these they are only made again.
+        if first && d.read { try {
+            recall_names(mut s, mut st)?
+            recall_seen(mut s, mut st)?
+        } catch { e => log("database: $e") } }
+        d.keep(.Some(st))
+    }
+    if !d.read { s.trouble = CANT_READ }
+}
+
 /// Saves a change, and any that couldn't be saved before.
 fn Disk.save(mut d: Disk, mut s: State, move t: Todo) needs { Native, std.sys.Fs } {
+    if !d.read && t is .SavePrefs { return }
     if !(t is .SavePrefs) || !d.owed.contains(t) { d.owed.push(t) }
     d.settle(mut s)
 }
@@ -266,15 +319,26 @@ fn Disk.save(mut d: Disk, mut s: State, move t: Todo) needs { Native, std.sys.Fs
 /// Writes what is owed, reopening the file once if that fails, and says so when it can't.
 fn Disk.settle(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
     if d.owed.is_empty() { return }
+    if !d.read {
+        s.trouble = CANT_READ
+        return
+    }
     for _try in 0u32..2u32 {
         if d.store.take() is .Some(got) {
             let st = got
             let left: Vec<Todo> = []
+            let held = false
             for t in d.owed {
-                // One that fails doesn't hold up the others.
+                // One that fails doesn't hold up the others, but for these the order matters.
+                let ordered = t is .SaveEdits { .. } | .SaveMembers { .. }
+                if ordered && held {
+                    left.push(t.clone())
+                    continue
+                }
                 try { write(mut st, s, t)? } catch { e => {
                     log("database: $e")
                     left.push(t.clone())
+                    if ordered { held = true }
                 } }
             }
             d.owed = move left
@@ -352,7 +416,7 @@ priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
         if got is .Some(paths) { s.take_files(paths) }
     } catch { e => {
         log("open dialog: $e")
-        s.trouble = "The dialog for choosing files couldn’t be opened. Drop the files on the window instead."
+        s.to_say = "The dialog for choosing files couldn’t be opened. Drop the files on the window instead."
     } }
 }
 
@@ -388,7 +452,7 @@ priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs 
     } catch { e => {
         log("save dialog: $e")
         s.dialog = .None
-        s.trouble = "The dialog for choosing a folder couldn’t be opened. Nothing was exported."
+        s.to_say = "The dialog for choosing a folder couldn’t be opened. Nothing was exported."
     } }
 }
 
@@ -478,30 +542,10 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .OpenLibrary => Native.library_open()
             .ReadLibrary => {
                 d.settle(mut s)
-                let first = !s.recalled
-                s.recalled = true
                 let start = std.perf.now_ns()
                 read_library(mut s)
-                if d.store.take() is .Some(got) {
-                    let st = got
-                    try {
-                        // While something is still unsaved, what's in memory is newer.
-                        if d.owed.is_empty() {
-                            recall_edits(mut s, mut st)?
-                            recall(mut s, mut st)?
-                        }
-                        if first {
-                            recall_names(mut s, mut st)?
-                            recall_presets(mut s, mut st)?
-                            recall_acts(mut s, mut st)?
-                            recall_seen(mut s, mut st)?
-                        }
-                    } catch { e => {
-                        log("database: $e")
-                        s.trouble = "Safelight couldn’t read your saved ratings, albums and edits."
-                    } }
-                    d.keep(.Some(st))
-                }
+                d.load(mut s)
+                s.recalled = d.read
                 log("library shown after ${(std.perf.now_ns() - start) / 1_000_000} ms, ${s.own.len()} albums of our own")
                 Native.names_load()
             }
@@ -545,7 +589,8 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             }
             .ReadText { text } => if s.sight.wants(text) { read_text(mut s, mut words, text) }
             .CopyCommand => Native.copy_text(std.bytes.of_str(s.ai_command).view_of())
-            .DeletePhotos { keys } => Native.delete_photos(keys)
+            // An AI app may have moved one out of the archive since the click.
+            .DeletePhotos { keys } => if (keys.all { k => s.archived(k) }) { Native.delete_photos(keys) } else { s.deleting = false }
             .ChooseFiles => choose_files(mut s)
             .ChooseFolder => choose_folder(mut s)
             .ExportOpen { key } => {
@@ -1018,15 +1063,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let s = State {}
     let d = Disk { path: data_path() }
     defer d.close()
-    if d.open() {
-        if d.store.take() is .Some(got) {
-            let st = got
-            try { recall_prefs(mut s, mut st)? } catch { e => log("database: $e") }
-            d.keep(.Some(st))
-        }
-    } else {
-        s.trouble = CANT_SAVE
-    }
+    if d.open() { d.load_prefs(mut s) }
     let opening = s.win
     s.ai_command = connect_command()
     let link = Link { path: socket_path(d.path) }
@@ -1085,7 +1122,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         if drain(mut s, mut d, mut waiting, mut chosen, mut deep, mut link, mut fresh) { r.invalidate(ui.app.MAIN) }
         for item in chosen { if s.menu_msg(item) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, m.clone(), on) } }
         chosen.clear()
-        if !s.delete_news.is_empty() { let _ = r.send(mut s, ui.app.MAIN, .Deleted, on) }
+        if !s.to_say.is_empty() { let _ = r.send(mut s, ui.app.MAIN, .Say, on) }
         link.follow(mut s)
         link.turn(mut s, mut looks, mut d)
         if link.eager() { r.wake_now() }
@@ -1122,7 +1159,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             let _ = r.send(mut s, ui.app.MAIN, .Export { do: .End }, on)
             r.wake_now()
         }
-        if !s.intake.waiting.is_empty() {
+        // The last file waits for a dialog to close, as what came of it may need one too.
+        if s.intake.waiting.len() > 1 || (s.intake.waiting.len() == 1 && s.dialog is .None) {
             // One file a turn, so the window stays alive.
             import_next(mut s)
             let left = s.intake.waiting.len()
