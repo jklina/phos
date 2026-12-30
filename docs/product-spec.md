@@ -75,6 +75,8 @@ Photo in the middle, tools under it, filmstrip of the current Library list at th
 | Color mixer | Eight color buttons; Hue, Saturation, Brightness for the chosen one (starts on Blue) |
 | Toning | Shadow color and amount, Highlight color and amount |
 | Depth light | Near brightness, Far brightness, Near warmth, Far warmth, Reach, Softness. Added after the mockup |
+| Fog | Fog, Fog start. Added after the mockup |
+| Lamp | Brightness, warmth, spread, depth, across, down. While the section is open, a ring on the photo moves the lamp. Added after the mockup |
 | Detail and effects | Clarity, Dehaze, Sharpening, Noise reduction, Vignette, Grain |
 | History | Every step, newest first. Click to go back or forward |
 

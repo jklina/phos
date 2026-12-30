@@ -254,7 +254,7 @@ test "the histogram stands where the brightness is" {
     assert out[(39 * 64 + 32) * 4] > 200 && out[(64 + 32) * 4] < 40 && out[(39 * 64 + 10) * 4] < 40
 }
 
-test "every one of the 44 settings is one step, one undo, and saved exactly" {
+test "every setting is one step, one undo, and saved exactly" {
     let s = desk_of(3)
     for ix in 0..SETTINGS {
         let _ = saves(mut s)

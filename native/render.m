@@ -19,6 +19,7 @@ typedef struct {
     float look_n;   // steps; below 0 for a table of three curves
     uint32_t w, h, x, y;
     uint32_t depth;  // 1 when there is a depth map to use
+    float air[3];
 } job;
 
 static NSString *const SHADER = @R"MSL(
@@ -31,12 +32,14 @@ struct Job {
           clarity, dehaze, sharpen, noise, vignette, grain, sh_hue, sh_amt, hi_hue, hi_amt;
     float mix[24];
     float near_light, far_light, near_warm, far_warm, reach, softness;
+    float fog, fog_start, lamp, lamp_warm, spread, lamp_depth, lamp_x, lamp_y;
     float look_amount;
     uint look;
     float look_min[3], look_max[3];
     float look_n;
     uint w, h, x, y;
     uint depth;
+    float air[3];
 };
 
 constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
@@ -77,10 +80,46 @@ static float curve_at(constant float *curve, float x) {
     return mix(curve[i], curve[i + 1], at - i);
 }
 
+// Brightened colors near white without reaching it, and keep their hue.
+static float3 held_back(float3 c, float was) {
+    float top = max3(c.r, c.g, c.b), knee = max(.7, was);
+    return top > knee && knee < 1 ? c * (knee + (1 - knee) * (1 - exp((knee - top) / (1 - knee)))) / top : c;
+}
+
+// How much of the lamp reaches a spot. Lengths are in long edges; depth is RELIEF deep.
+constant float RELIEF = .45;
+static float lamplight(constant Job &j, texture2d<float> shape, float2 uv, float2 sides, float d) {
+    float3 lamp = float3(float2(j.lamp_x, j.lamp_y) * sides, (j.lamp_depth * 1.6 - .15) * RELIEF);
+    float4 form = shape.sample(smp, uv);
+    float3 here = float3(uv * sides, d * RELIEF);
+    float2 slope = form.xy * RELIEF;
+    slope /= 1 + .3 * length(slope);  // an outline isn't a cliff
+    float3 to = lamp - here;
+    float away = max(length(to), 1e-4), range = .06 + .9 * j.spread * j.spread;
+    float facing = clamp((dot(normalize(float3(-slope, 1)), to / away) + .2) / 1.2, 0., 1.);
+    float fall = 1 / (1 + away * away / (range * range));
+    // Shadows: is something between here and the lamp? Things are taken to be a hand's breadth thick.
+    // Looked at from several places on the bulb, which makes their edges soft.
+    float dark = 0;
+    for (int k = 0; k < 6; k++) {
+        float3 bulb = lamp + float3(cos(k * 1.0472), sin(k * 1.0472), 0) * (k % 2 ? .07 : .035);
+        float most = 0;
+        for (int i = 0; i < 16; i++) {
+            float3 p = mix(here, bulb, (i + (k + .5) / 6) / 16);  // staggered, or edges repeat
+            float over = shape.sample(smp, p.xy / sides).z * RELIEF - p.z;
+            most = max(most, smoothstep(.01, .07, over) * (1 - smoothstep(.07, .25, over)));
+        }
+        dark += most / 6;
+    }
+    // Sky and mountains are out of any lamp's reach.
+    return facing * fall * fall * (1 - .6 * dark) * smoothstep(.01, .08, form.w);
+}
+
 kernel void develop(texture2d<float> img [[texture(0)]],
                     texture3d<float> look [[texture(1)]],
                     texture2d<float, access::write> out [[texture(2)]],
                     texture2d<float> depth [[texture(3)]],
+                    texture2d<float> shape [[texture(4)]],
                     constant Job &j [[buffer(0)]],
                     constant float *curve [[buffer(1)]],
                     device const packed_float3 *line [[buffer(2)]],
@@ -117,7 +156,7 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     }
     // 4. Wide blur
     float3 wide = 0;
-    if (j.clarity != 0 || j.shadows != 0 || j.highlights != 0) {
+    if (j.clarity != 0 || j.shadows != 0 || j.highlights != 0 || (j.depth && j.lamp > 0)) {
         float far = max(0., log2(longest) - 5.5);
         float2 s = exp2(far) * px;
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
@@ -138,16 +177,37 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         c = max((c - k) / (1 - k), 0.);
         c = mix(float3(lum(c)), c, 1 + j.dehaze * .25);
     }
+    float3 L = pow(max(c, 0.), 2.2);  // dehaze can leave a channel just below 0
+    // 6b. Fog, and what the lamp will add
+    float d = 0;
+    float3 lit = 0;
+    if (j.depth) {
+        float4 a = depth.sample(smp, uv);
+        d = clamp(dot(a.rgb, source) + a.a, 0., 1.);
+        if (j.lamp > 0) {
+            // Dividing by the light around gives dark parts their share.
+            float3 paint = L / (lum(pow(max(wide, 0.), 2.2)) * .9 + .12) * .5;
+            float3 glow = float3(1 + .5 * j.lamp_warm, 1, 1 - .6 * j.lamp_warm);
+            lit = paint * glow * j.lamp * 9 * lamplight(j, shape, uv, size / longest, d);
+        }
+        if (j.fog > 0) {
+            // The map is about 1 / distance. This is distance again, 1 for the farthest.
+            float x = .07 / (d + .07), from = .065 + .6 * j.fog_start;
+            x = clamp((x - from) / (1 - from), 0., 1.);
+            float clear = exp(-3 * j.fog * x);
+            L = mix(pow(float3(j.air[0], j.air[1], j.air[2]), 2.2), L, clear);
+            lit *= clear;
+        }
+    }
     // 7. Exposure and white balance
     float gain = exp2(j.exposure);
-    float3 L = pow(max(c, 0.), 2.2) * gain;  // dehaze can leave a channel just below 0
+    L *= gain;
     L *= float3(1 + j.temp * .38, 1 + j.temp * .03 - j.tint * .2, 1 - j.temp * .42)
        * float3(1 + j.tint * .1, 1, 1 + j.tint * .1);
     // 7b. Depth light: brightness and warmth by how near things are
     if (j.depth) {
-        float4 a = depth.sample(smp, uv);
         float half_w = .02 + .48 * j.softness, mid = 1 + half_w - j.reach * (1 + 2 * half_w);
-        float near = smoothstep(mid - half_w, mid + half_w, clamp(dot(a.rgb, source) + a.a, 0., 1.));
+        float near = smoothstep(mid - half_w, mid + half_w, d);
         float ev = mix(j.far_light, j.near_light, near) * 2, warm = mix(j.far_warm, j.near_warm, near);
         // Blown-out parts have nothing to darken or tint: they would turn flat gray, or green.
         float keep = 1 - .85 * smoothstep(.7, 1., lum(source));
@@ -155,9 +215,10 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         warm *= keep;
         float was = max3(L.r, L.g, L.b);
         L *= exp2(ev) * float3(1 + warm * .38, 1 + warm * .03, 1 - warm * .42);
-        // What gets brighter nears white without reaching it, and keeps its color.
-        float top = max3(L.r, L.g, L.b), knee = max(.7, was);
-        if (top > knee && knee < 1) L *= (knee + (1 - knee) * (1 - exp((knee - top) / (1 - knee)))) / top;
+        L = held_back(L, was);
+        // The lamp comes last, so that a darkened scene can be lit by it.
+        was = max3(L.r, L.g, L.b);
+        L = held_back(L + lit, was);
     }
     c = pow(max(L, 0.), 1 / 2.2);
     // 8, 9. Shadows and highlights, by how bright the surroundings are
@@ -243,11 +304,18 @@ kernel void shrink(texture2d<float> img [[texture(0)]],
 @implementation SLLook
 @end
 
-// A photo, and the map from sl_depth_fit once something needed it.
+// What sl_depth_fit makes.
+@interface SLDepth : NSObject { @public id<MTLTexture> map, shape; float air[3]; }
+@end
+@implementation SLDepth
+@end
+
+// A photo, the depth its file came with, and what was made of it once something needed it.
 enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
-@interface SLPhoto : NSObject { @public id<MTLTexture> tex, map; int depth; }
+@interface SLPhoto : NSObject { @public id<MTLTexture> tex; float *given; SLDepth *map; int depth; }
 @end
 @implementation SLPhoto
+- (void)dealloc { free(given); }
 @end
 
 static id<MTLDevice> g_dev;
@@ -397,6 +465,8 @@ uint32_t sl_image_load(CGImageSourceRef src, uint32_t edge, sl_loaded *out) {
         *out = (sl_loaded){(uint32_t)CGImageGetWidth(img), (uint32_t)CGImageGetHeight(img), smaller};
     }
     uint32_t image = sl_image_adopt(img);
+    SLPhoto *p = image ? held(image, SLPhoto.class) : nil;
+    if (p) p->given = sl_depth_given(src, ix, (double)CGImageGetWidth(img) / CGImageGetHeight(img));
     CGImageRelease(img);
     return image;
 }
@@ -434,7 +504,10 @@ void sl_look_drop(uint32_t look) { if (g_held) drop(look); }
 
 // ---- depth ----
 
-static BOOL wants_depth(const sl_recipe *r) { return r->v[44] != 0 || r->v[45] != 0 || r->v[46] != 0 || r->v[47] != 0; }
+static BOOL wants_depth(const sl_recipe *r) {
+    const float *v = r->v;
+    return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0;
+}
 
 static float *shrunk(id<MTLTexture> img, uint32_t w, uint32_t h) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
@@ -459,26 +532,30 @@ static float *shrunk(id<MTLTexture> img, uint32_t w, uint32_t h) {
 }
 
 // The depth map of a photo. 1024 pixels are enough at any size, as it only holds formulas.
-static id<MTLTexture> depth_map(id<MTLTexture> img) {
+static SLDepth *depth_map(SLPhoto *p) {
+    id<MTLTexture> img = p->tex;
     double k = MIN(1, 1024. / MAX(img.width, img.height));
     uint32_t w = MAX(1, lround(img.width * k)), h = MAX(1, lround(img.height * k));
-    float *small = shrunk(img, DEPTH_W, DEPTH_H), *guide = shrunk(img, w, h);
-    __fp16 *px = malloc((size_t)w * h * 8);
-    id<MTLTexture> map = nil;
-    if (small && guide && px && sl_depth_fit(small, guide, w, h, px)) {
+    float *small = p->given ? NULL : shrunk(img, DEPTH_W, DEPTH_H), *guide = shrunk(img, w, h);
+    __fp16 *px = malloc((size_t)w * h * 8), *shape = malloc((size_t)w * h * 8);
+    SLDepth *out = [SLDepth new];
+    BOOL ok = (small || p->given) && guide && px && shape && sl_depth_fit(small, p->given, guide, w, h, px, shape, out->air);
+    if (ok) {
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                                      width:w height:h mipmapped:NO];
         d.usage = MTLTextureUsageShaderRead;
-        map = [g_dev newTextureWithDescriptor:d];
-        [map replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)w * 8];
+        out->map = [g_dev newTextureWithDescriptor:d];
+        out->shape = [g_dev newTextureWithDescriptor:d];
+        [out->map replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)w * 8];
+        [out->shape replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:shape bytesPerRow:(NSUInteger)w * 8];
     }
-    free(small); free(guide); free(px);
-    return map;
+    free(small); free(guide); free(px); free(shape);
+    return ok && out->map && out->shape ? out : nil;
 }
 
-static id<MTLTexture> map_of(SLPhoto *p) {
+static SLDepth *map_of(SLPhoto *p) {
     os_unfair_lock_lock(&g_mu);
-    id<MTLTexture> map = p->map;
+    SLDepth *map = p->map;
     os_unfair_lock_unlock(&g_mu);
     return map;
 }
@@ -501,7 +578,7 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
     if (was == DEPTH_NONE) dispatch_async(soon ? first : later, ^{
         @autoreleasepool {
             if (!held(image, SLPhoto.class)) return;  // dropped while it waited
-            id<MTLTexture> map = depth_map(p->tex);
+            SLDepth *map = depth_map(p);
             os_unfair_lock_lock(&g_mu);
             p->map = map;
             p->depth = map ? DEPTH_READY : DEPTH_FAILED;
@@ -509,7 +586,7 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
             sl_push_event((sl_event){.kind = SL_EV_DEPTH, .status = map != nil, .count = image});
         }
     });
-    return sl_depth_model() == 1 ? SL_DEPTH_FIRST : SL_DEPTH_COMING;
+    return sl_depth_model() == 1 && !p->given ? SL_DEPTH_FIRST : SL_DEPTH_COMING;
 }
 
 // ---- rendering ----
@@ -517,7 +594,7 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
 // Adds the drawing of one part of a w by h picture to cb. `to` is the size of the part.
-static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, id<MTLTexture> map, SLLook *l, const sl_recipe *r, const float *curve,
+static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, SLDepth *map, SLLook *l, const sl_recipe *r, const float *curve,
                    uint32_t w, uint32_t h, uint32_t x, uint32_t y, id<MTLTexture> to) {
     job j = { .r = *r, .w = w, .h = h, .x = x, .y = y };
     if (l) {
@@ -528,12 +605,14 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, id<MTLTexture> m
         j.r.look_amount = 0;
     }
     j.depth = map && wants_depth(r);
+    if (map) memcpy(j.air, map->air, sizeof j.air);
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
     [e setComputePipelineState:g_pso];
     [e setTexture:img atIndex:0];
     [e setTexture:l && l->tex ? l->tex : g_no_look atIndex:1];
     [e setTexture:to atIndex:2];
-    [e setTexture:map ?: img atIndex:3];
+    [e setTexture:map ? map->map : img atIndex:3];
+    [e setTexture:map ? map->shape : img atIndex:4];
     [e setBytes:&j length:sizeof j atIndex:0];
     [e setBytes:curve length:CURVE_STEPS * sizeof(float) atIndex:1];
     [e setBuffer:l && l->line ? l->line : g_no_line offset:0 atIndex:2];
@@ -616,7 +695,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
 
 static void free_pixels(void *info, const void *data, size_t size) { free((void *)data); }
 
-static CGImageRef draw_strips(id<MTLTexture> img, id<MTLTexture> map, SLLook *l, const sl_recipe *r, const float *curve,
+static CGImageRef draw_strips(id<MTLTexture> img, SLDepth *map, SLLook *l, const sl_recipe *r, const float *curve,
                               uint32_t w, uint32_t h, BOOL (^stopped)(void)) {
     size_t row = (size_t)w * 4;
     uint8_t *px = malloc(row * h);
@@ -658,7 +737,7 @@ void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint6
     NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
     dispatch_async(q, ^{
         @autoreleasepool {
-            id<MTLTexture> map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: depth_map(img->tex) : nil;
+            SLDepth *map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: depth_map(img) : nil;
             CGImageRef out = img && fits ? draw_strips(img->tex, map, l, &recipe, steps.bytes, w, h, stopped) : NULL;
             img = nil;  // hundreds of megabytes, not needed while the file is made
             done(out, !map && wants_depth(&recipe));

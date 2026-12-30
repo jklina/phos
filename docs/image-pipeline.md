@@ -44,7 +44,7 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 6. **Dehaze.** `k = 0.22·dehaze`; `c = max(0, (c−k)/(1−k))`; `c = mix(lum(c), c, 1 + 0.25·dehaze)`
 7. **Exposure and white balance**, in linear light, using plain gamma 2.2: `L = c^2.2 · 2^exposure`, then
    R × `(1 + .38·temp)(1 + .1·tint)`, G × `(1 + .03·temp − .2·tint)`, B × `(1 − .42·temp)(1 + .1·tint)`. Back with `^(1/2.2)`.
-   - **7b. Depth light** (not in the mockup), only when a near or far slider isn't 0. See "Depth light" below.
+   - **Fog** goes in just before this step; **depth light**, then the **lamp**, right after it. None are in the mockup. See "Depth: light, fog and lamp" below.
 8. **Local brightness.** `wl = (lum(wide^2.2) · 2^exposure)^(1/2.2)`
 9. **Shadows, highlights.** `c *= 2^(1.15·shadows·(1 − ss(0, .62, wl)))`, then `c *= 2^(.85·highlights·ss(.35, 1, wl))`
 10. **Whites, blacks.** `c += .28·whites·c²`, then `c += .18·blacks·(1 − clip(c))³`
@@ -58,12 +58,14 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
 19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.
 
-## Depth light
+## Depth: light, fog and lamp
 
-Brightness and warmth for what is near and far. Settings `nearLight`, `farLight`, `nearWarm`, `farWarm` (−100 to 100) and `reach`, `softness` (0 to 100, default 50; a preset's strength leaves these two alone).
+All three need the depth map; without one they are left out.
+
+Depth light is brightness and warmth for what is near and far. Settings `nearLight`, `farLight`, `nearWarm`, `farWarm` (−100 to 100) and `reach`, `softness` (0 to 100, default 50; a preset's strength leaves these two alone).
 
 **The map** (`native/depth.m`), made once per opened photo, thumbnail and export:
-1. The whole photo is squeezed to 518 × 392, whatever its shape, and goes through Depth Anything V2 Small with Core ML. Squeezing worked better on portrait photos than borders, which gave bright strips at the edges.
+1. If the file holds a depth map from the camera (iPhone Portrait photos and some others), that one is used: turned upright, gaps filled. Not when its shape doesn't match the photo, a fifth or more is missing, or everything is so far off that it is flat (range under 0.05 in 1/m). Thumbnails come without the file, so they always use the model. Otherwise the whole photo is squeezed to 518 × 392, whatever its shape, and goes through Depth Anything V2 Small with Core ML. Squeezing worked better on portrait photos than borders, which gave bright strips at the edges.
 2. The result is stretched so that its 1st and 99th percentiles become 0 (far) and 1 (near).
 3. A guided filter with the photo's colors as guide, on a copy at most 1024 px long: radius long edge ÷ 100, epsilon 0.0004. What is kept is the filter's four factors per spot, not the depth. The shader applies them to the photo's own pixels, so edges are sharp at every size.
 
@@ -72,6 +74,15 @@ Brightness and warmth for what is near and far. Settings `nearLight`, `farLight`
 - `ev = 2·mix(farLight, nearLight, n)`; `w = mix(farWarm, nearWarm, n)`
 - Blown-out parts are held back: `keep = 1 − .85·ss(.7, 1, lum(source))`; `w *= keep`, and `ev *= keep` when negative. Without it white skies turn flat gray and suns get a green rim.
 - `L *= 2^ev · (1 + .38w, 1 + .03w, 1 − .42w)`. Where the largest channel then passes `knee = max(.7, what it was)`, all three are scaled so that it nears 1 without reaching it.
+
+**Fog.** Settings `fog` and `fogStart` (0 to 100, default 0 and 20). The map is about 1 ÷ distance, so `x = .07 / (d + .07)` is distance again; `from = .065 + .6·fogStart`; `x = clip((x − from)/(1 − from))`; `L = mix(air, L, e^(−3·fog·x))`. `air` is the average color of the far parts (weight `(1−d)⁴`), 40% toward gray and 35% toward white. Fog comes before exposure and depth light, which therefore also change it.
+
+**Lamp.** Settings `lamp` (0 to 100), `lampWarm` (−100 to 100, default 40), `lampSpread`, `lampDepth`, `lampX`, `lampY` (0 to 100; percent of the photo before turning and cropping). Lengths are in long edges, and near to far is taken as 0.45 of one.
+- The surface's direction comes from the map's slopes, taken from the side of each spot where depth changes least, so outlines don't count as walls.
+- `light = facing · (1/(1 + (distance/range)²))² · (1 − .6·shadow)`, `range = .06 + .9·spread²`. Shadows look for something in the way in 16 steps to each of 6 places on the bulb. Light ends where depth is within 1 to 8% of endlessly far, so sky and mountains stay dark.
+- What is added: `L before exposure ÷ (.9·surrounding brightness + .12) · .5 · color · lamp · 9 · light`, dimmed by fog. It is added after exposure and depth light, so a darkened scene can be lit.
+
+A preset's strength changes fog and lamp brightness, not where they are or their color.
 
 The model file is in `native/depth-model/`, with its source and license.
 

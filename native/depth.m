@@ -1,5 +1,6 @@
-// Depth from a single photo: Depth Anything V2 Small, run by Core ML on this Mac, then lined up
-// with the photo's edges (a guided filter, He et al.). See docs/image-pipeline.md, "Depth light".
+// Depth of a photo: what the camera saved, or else a guess by Depth Anything V2 Small, run by Core
+// ML on this Mac. Then lined up with the photo's edges (a guided filter, He et al.). See docs/image-pipeline.md, "Depth light".
+#import <AVFoundation/AVFoundation.h>
 #import <CoreML/CoreML.h>
 #import <CoreVideo/CoreVideo.h>
 #include <pthread.h>
@@ -63,13 +64,61 @@ static BOOL predict(const float *small, float *out) {
     return YES;
 }
 
+float *sl_depth_given(CGImageSourceRef src, size_t ix, double aspect) {
+    @autoreleasepool {
+        AVDepthData *got = nil;
+        for (id kind in @[(id)kCGImageAuxiliaryDataTypeDisparity, (id)kCGImageAuxiliaryDataTypeDepth]) {
+            NSDictionary *info = got ? nil : CFBridgingRelease(CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, ix, (__bridge CFStringRef)kind));
+            if (info) got = [AVDepthData depthDataFromDictionaryRepresentation:info error:NULL];
+        }
+        if (!got) return NULL;
+        NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, ix, NULL));
+        int turn = [props[(id)kCGImagePropertyOrientation] intValue];
+        if (turn > 1 && turn <= 8) got = [got depthDataByApplyingExifOrientation:turn];
+        got = [got depthDataByConvertingToDepthDataType:kCVPixelFormatType_DisparityFloat32];
+        CVPixelBufferRef map = got.depthDataMap;
+        size_t w = map ? CVPixelBufferGetWidth(map) : 0, h = map ? CVPixelBufferGetHeight(map) : 0;
+        // A photo cropped since would no longer fit its map.
+        if (w < 32 || h < 32 || fabs((double)w / h / aspect - 1) > .03) return NULL;
+        float *out = malloc(DEPTH_W * DEPTH_H * sizeof *out);
+        if (!out) return NULL;
+        CVPixelBufferLockBaseAddress(map, kCVPixelBufferLock_ReadOnly);
+        const uint8_t *base = CVPixelBufferGetBaseAddress(map);
+        size_t row = CVPixelBufferGetBytesPerRow(map), holes = 0;
+        float lo = INFINITY, hi = -INFINITY;
+        for (int y = 0; y < DEPTH_H; y++) {
+            float last = NAN;
+            for (int x = 0; x < DEPTH_W; x++) {
+                float fx = simd_clamp((x + .5f) / DEPTH_W * w - .5f, 0.f, w - 1.f), fy = simd_clamp((y + .5f) / DEPTH_H * h - .5f, 0.f, h - 1.f);
+                size_t i = MIN((size_t)fx, w - 2), j = MIN((size_t)fy, h - 2);
+                float sum = 0, all = 0;
+                for (int k = 0; k < 4; k++) {  // spots the camera couldn't measure don't count
+                    float v = ((const float *)(base + (j + k / 2) * row))[i + k % 2];
+                    float part = (k % 2 ? fx - i : 1 - fx + i) * (k / 2 ? fy - j : 1 - fy + j);
+                    if (isfinite(v)) { sum += v * part; all += part; }
+                }
+                if (all > 1e-3f) { last = sum / all; lo = MIN(lo, last); hi = MAX(hi, last); } else holes++;
+                out[y * DEPTH_W + x] = last;
+            }
+            for (int x = DEPTH_W - 2; x >= 0; x--) if (isnan(out[y * DEPTH_W + x])) out[y * DEPTH_W + x] = out[y * DEPTH_W + x + 1];
+        }
+        CVPixelBufferUnlockBaseAddress(map, kCVPixelBufferLock_ReadOnly);
+        for (int i = DEPTH_W; i < DEPTH_W * DEPTH_H; i++) if (isnan(out[i])) out[i] = out[i - DEPTH_W];
+        for (int i = DEPTH_W * (DEPTH_H - 1) - 1; i >= 0; i--) if (isnan(out[i])) out[i] = out[i + DEPTH_W];
+        // Everything far off looks the same to the camera's sensors (disparity is 1 / meters). The model does better.
+        if (holes > DEPTH_W * DEPTH_H / 5 || !(hi - lo > .05f)) { free(out); return NULL; }
+        return out;
+    }
+}
+
 static int up(const void *a, const void *b) {
     float x = *(const float *)a, y = *(const float *)b;
     return (x > y) - (x < y);
 }
 
-// Stretches the map to 0-1, leaving the outermost 1% out.
-static BOOL stretch(float *d) {
+// Stretches the map to 0-1, leaving the outermost 1% out. floor: what 0 was, as a part of what 1 was;
+// near 0 when the farthest things are as good as endlessly far.
+static BOOL stretch(float *d, float *floor) {
     enum { STEP = 7, N = DEPTH_W * DEPTH_H / STEP };
     float *s = malloc(N * sizeof *s);
     if (!s) return NO;
@@ -77,6 +126,7 @@ static BOOL stretch(float *d) {
     qsort(s, N, sizeof *s, up);
     float lo = s[N / 100], hi = s[N * 99 / 100];
     free(s);
+    *floor = hi > 0 ? simd_clamp(lo / hi, 0.f, 1.f) : 0;
     // The same distance everywhere, such as a photo of a page: all of it is in the middle.
     for (int i = 0; i < DEPTH_W * DEPTH_H; i++) d[i] = hi - lo < 1e-3f ? .5f : simd_clamp((d[i] - lo) / (hi - lo), 0.f, 1.f);
     return YES;
@@ -114,12 +164,19 @@ static float sample(const float *d, float x, float y) {
     return simd_mix(simd_mix(p[0], p[1], x - i), simd_mix(p[DEPTH_W], p[DEPTH_W + 1], x - i), y - j);
 }
 
-BOOL sl_depth_fit(const float *small, const float *guide, uint32_t w, uint32_t h, __fp16 *out) {
+static float gentler(float a, float b) { return a * b <= 0 ? 0 : fabsf(a) < fabsf(b) ? a : b; }
+
+BOOL sl_depth_fit(const float *small, const float *given, const float *guide, uint32_t w, uint32_t h,
+                  __fp16 *map, __fp16 *shape, float air[3]) {
     size_t n = (size_t)w * h;
     float *d = malloc(DEPTH_W * DEPTH_H * sizeof *d);
     // Averages of the color with the depth, their product, and the products of the colors.
     simd_float4 *m = malloc(n * 16), *cd = malloc(n * 16), *s1 = malloc(n * 16), *s2 = malloc(n * 16), *t = malloc(n * 16);
-    BOOL ok = d && m && cd && s1 && s2 && t && predict(small, d) && stretch(d);
+    BOOL ok = d && m && cd && s1 && s2 && t;
+    if (ok && given) memcpy(d, given, DEPTH_W * DEPTH_H * sizeof *d);
+    else ok = ok && predict(small, d);
+    float floor = 0;
+    ok = ok && stretch(d, &floor);
     if (ok) {
         for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
             size_t i = (size_t)y * w + x;
@@ -142,7 +199,40 @@ BOOL sl_depth_fit(const float *small, const float *guide, uint32_t w, uint32_t h
             cd[i] = simd_make_float4(a, m[i].w - simd_dot(a, c));
         }
         blur(cd, t, w, h, r);
-        for (size_t i = 0; i < n; i++) for (int c = 0; c < 4; c++) out[i * 4 + c] = cd[i][c];
+        simd_float3 far = 0;
+        float all = 1e-6f;
+        for (size_t i = 0; i < n; i++) {
+            for (int c = 0; c < 4; c++) map[i * 4 + c] = cd[i][c];
+            simd_float3 g = {guide[i * 4], guide[i * 4 + 1], guide[i * 4 + 2]};
+            float p = simd_clamp(simd_dot(cd[i].xyz, g) + cd[i].w, 0.f, 1.f), away = (1 - p) * (1 - p);
+            m[i] = p;
+            far += g * away * away;
+            all += away * away;
+        }
+        // Fog has the color of the distance, but paler and brighter.
+        far /= all;
+        far = simd_mix((simd_float3)simd_dot(far, (simd_float3){.2126f, .7152f, .0722f}), far, (simd_float3).6f);
+        far += (1 - far) * .35f;
+        for (int c = 0; c < 3; c++) air[c] = far[c];
+        // Slopes, from the side where depth changes least: across an outline there is none.
+        int s = MAX(1, (int)MAX(w, h) / 256), soft = MAX(1, (int)MAX(w, h) / 200);
+        float k = (float)MAX(w, h) / s;
+        for (int y = 0; y < (int)h; y++) for (int x = 0; x < (int)w; x++) {
+            size_t i = (size_t)y * w + x;
+            float p = m[i].x;
+            s1[i] = (simd_float4){
+                gentler(p - m[(size_t)y * w + MAX(x - s, 0)].x, m[(size_t)y * w + MIN(x + s, (int)w - 1)].x - p) * k,
+                gentler(p - m[(size_t)MAX(y - s, 0) * w + x].x, m[(size_t)MIN(y + s, (int)h - 1) * w + x].x - p) * k, 0, 0};
+        }
+        blur(s1, t, w, h, soft); blur(s1, t, w, h, soft);
+        int fine = MAX(1, soft / 2);  // single hairs would draw lines in shadows
+        blur(m, t, w, h, fine); blur(m, t, w, h, fine);
+        for (size_t i = 0; i < n; i++) {
+            shape[i * 4] = s1[i].x;
+            shape[i * 4 + 1] = s1[i].y;
+            shape[i * 4 + 2] = m[i].x;
+            shape[i * 4 + 3] = floor + (1 - floor) * m[i].x;
+        }
     }
     free(d); free(m); free(cd); free(s1); free(s2); free(t);
     return ok;

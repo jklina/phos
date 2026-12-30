@@ -137,7 +137,7 @@ fn State.export_event(mut s: State, ev: NativeEvent) {
             s.out.done += 1
             if ev.total == 1 {
                 if !note.is_empty() { note.push(" ") }
-                note.push("Its depth light couldn’t be made, so it was left out.")
+                note.push("Its depth light, fog and lamp couldn’t be made, so they were left out.")
             }
             if !note.is_empty() { s.out.snags.push(Snag { name, note }) }
         } else { s.out.snags.push(Snag { name, error: export_error(ev.total) }) }

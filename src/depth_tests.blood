@@ -119,3 +119,61 @@ test "an export without its depth light says so" {
     hear(mut s, EV_EXPORT_SAVED, 7, 0, 1)
     assert s.out.done == 1 && s.out.snags.len() == 1 && s.out.snags[0].note.contains("depth light")
 }
+
+test "fog hides what is far, and the lamp lights what is around it" {
+    provide { std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let image = Native.image_put(field_scene(480, 360), 480, 360)
+        assert Native.depth_want(image, 1) != DEPTH_NONE && wait_event(EV_DEPTH).status == 1
+        let plain = draw_at(image, Edit.new(), 480, 360)
+        let e = Edit.new()
+        e.set(FOG, 80.0)
+        let fog = draw_at(image, e, 480, 360)
+        // Just below the horizon the field fades towards the paler air; the nearest rows stay.
+        assert change(plain, fog, 480, 146, 156) > 10.0
+        assert std.f64.abs(change(plain, fog, 480, 345, 360)) < 3.0
+        let l = Edit.new()
+        l.set(LAMP, 80.0)
+        l.set(LAMP_X, 50.0)
+        l.set(LAMP_Y, 85.0)
+        let lit = draw_at(image, l, 480, 360)
+        assert change(plain, lit, 480, 290, 330) > 10.0
+        assert change(plain, lit, 480, 290, 330) > 3.0 * change(plain, lit, 480, 0, 60)
+        // A lamp keeps its light when the scene is darkened.
+        let dusk = Edit.new()
+        dusk.set(EXPOSURE, -3.0)
+        let dark = draw_at(image, dusk, 480, 360)
+        dusk.set(LAMP, 80.0)
+        dusk.set(LAMP_Y, 85.0)
+        assert change(dark, draw_at(image, dusk, 480, 360), 480, 290, 330) > 30.0
+        Native.image_drop(image)
+    }
+}
+
+test "the lamp's handle is where the lamp is, also on a turned, flipped and cropped photo" {
+    let s = desk_of(3)
+    s.desk.image = 1
+    assert s.lamp_spot() is .None
+    edit(mut s, .Fold { ix: 8 })
+    edit(mut s, .Crop)
+    edit(mut s, .Turn)
+    edit(mut s, .Flip)
+    edit(mut s, .Angle { to: 7.0 })
+    edit(mut s, .Shape { ix: 2 })
+    assert s.lamp_spot() is .None
+    edit(mut s, .CropEnd { keep: true })
+    let .Some((x, y)) = s.lamp_spot() else { fail std.NotFound {} }
+    let st = s.stage()
+    let steps = s.desk.steps.len()
+    // Taking hold turns it on, and the grab point stays under the pointer.
+    edit(mut s, .Drag { kind: .Start, x: x + 5.0, y, from_x: x + 5.0, from_y: y, w: st.w, h: st.h })
+    assert s.desk.edit.p[LAMP] == 50.0
+    edit(mut s, .Drag { kind: .Move, x: x - 35.0, y: y + 30.0, from_x: x + 5.0, from_y: y, w: st.w, h: st.h })
+    edit(mut s, .Drag { kind: .End, x: x - 35.0, y: y + 30.0, from_x: x + 5.0, from_y: y, w: st.w, h: st.h })
+    let .Some((x2, y2)) = s.lamp_spot() else { fail std.NotFound {} }
+    assert std.f32.abs(x2 - (x - 40.0)) < 0.5 && std.f32.abs(y2 - (y + 30.0)) < 0.5
+    assert s.desk.steps.len() == steps + 1 && s.desk.steps[steps].label == "Move lamp"
+    // Elsewhere on the photo nothing is grabbed.
+    edit(mut s, .Drag { kind: .Start, x: x2 + 60.0, y: y2, from_x: x2 + 60.0, from_y: y2, w: st.w, h: st.h })
+    assert s.desk.grab is .None
+}

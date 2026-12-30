@@ -78,7 +78,7 @@ void     sl_photo_close(void);
 
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
-    float v[50];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float v[58];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
 } sl_recipe;
@@ -90,8 +90,8 @@ void     sl_image_drop(uint32_t image);
 // channel. range: 3 minimums, 3 maximums.
 uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, const float *range, uint64_t range_len);
 void     sl_look_drop(uint32_t look);
-// Depth light (settings 44 to 47) needs a map of how near things are. Asks for one, which is made on
-// another thread, ending with SL_EV_DEPTH; until then renders leave the depth light out. soon 1: for
+// Depth light, fog and lamp (settings 44 to 47, 50 and 52) need a map of how near things are. Asks for one, which is made on
+// another thread, ending with SL_EV_DEPTH; until then renders leave them out. soon 1: for
 // the photo on screen; 0: for thumbnails. Exports make their own.
 enum { SL_DEPTH_NONE = 0, SL_DEPTH_COMING = 1, SL_DEPTH_READY = 2, SL_DEPTH_FIRST = 3 };  // NONE: can't be made
 uint32_t sl_depth_want(uint32_t image, uint32_t soon);      // FIRST: coming, but macOS has to get the model ready

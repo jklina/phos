@@ -25,6 +25,8 @@ pub enum Grab {
     Corner { crop: Crop, left: bool, top: bool }
     Pan { x: f64, y: f64 }
     Divider
+    /// The lamp, and how far from its middle it was grabbed.
+    Lamp { dx: f32, dy: f32 }
     Point { ix: u64, moved: bool }
 }
 
@@ -61,8 +63,8 @@ pub struct Desk {
     pub shape: Shape = .Free
     pub grab: Grab = .None
 
-    /// Which sections are open: Light, Color, Look, Curve, Color mixer, Toning, Depth light, Detail and effects, History.
-    pub folds: [bool; 9] = [true, true, false, false, false, false, false, false, false]
+    /// Which sections are open: Light, Color, Look, Curve, Color mixer, Toning, Depth light, Fog, Lamp, Detail and effects, History.
+    pub folds: [bool; 11] = [true, true, false, false, false, false, false, false, false, false, false]
     /// The mixer's chosen color.
     pub mix: u64 = 5
     /// The setting being typed, and the text so far.
@@ -466,6 +468,7 @@ priv fn State.norm(s: State) -> f64 {
 priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32, w: f32, h: f32) {
     if kind is .Start {
         s.desk.grab = if s.cropping() { grab_crop(s.desk.edit.crop, x, y, w, h) }
+            else if s.grab_lamp(x, y) is .Some(g) { g }
             else if s.comparing() { .Divider }
             else if s.zoomed() { .Pan { x: s.desk.pan_x, y: s.desk.pan_y } } else { .None }
     }
@@ -474,6 +477,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
     match s.desk.grab {
         .Move { crop } => s.desk.edit.crop = crop.moved(dx, dy)
         .Corner { crop, left, top } => s.desk.edit.crop = crop.pulled(left, top, dx, dy, s.norm())
+        .Lamp { dx: off_x, dy: off_y } => s.lamp_to(x - off_x, y - off_y)
         .Divider => s.desk.wipe = std.f64.clamp((x / w).to_f64(), 0.0, 1.0)
         .Pan { x: px, y: py } => {
             let st = s.stage()
@@ -481,7 +485,37 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
         }
         _ => {}
     }
-    if kind is .End | .Cancel { s.desk.grab = .None }
+    if kind is .End | .Cancel {
+        if s.desk.grab is .Lamp { .. } { s.commit("Move lamp") }
+        s.desk.grab = .None
+    }
+}
+
+// ---- the lamp ----
+
+/// Where the lamp's handle is on the visible part of the photo, in points. Shown while its section is open.
+pub fn State.lamp_spot(s: State) -> Option<(f32, f32)> {
+    if !(s.screen is .Edit) || !s.desk.folds[8] || s.cropping() || s.desk.original || s.desk.image == 0 { return .None }
+    let .Some(a) = s.asset(s.desk.key) else { return .None }
+    let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.desk.edit.p[LAMP_X] / 100.0, s.desk.edit.p[LAMP_Y] / 100.0)
+    let st = s.stage()
+    .Some((x.to_f32() * st.w - st.see.x, y.to_f32() * st.h - st.see.y))
+}
+
+/// Taking hold of a lamp that is off turns it on.
+priv fn State.grab_lamp(mut s: State, x: f32, y: f32) -> Option<Grab> {
+    let .Some((at_x, at_y)) = s.lamp_spot() else { return .None }
+    if std.f64.hypot((x - at_x).to_f64(), (y - at_y).to_f64()) > 20.0 { return .None }
+    if s.desk.edit.p[LAMP] == 0.0 { s.desk.edit.set(LAMP, 50.0) }
+    .Some(.Lamp { dx: x - at_x, dy: y - at_y })
+}
+
+priv fn State.lamp_to(mut s: State, x: f32, y: f32) {
+    let .Some(a) = s.asset(s.desk.key) else { return }
+    let st = s.stage()
+    let (u, v) = s.desk.edit.geometry(a.w, a.h, false).to_photo(((x + st.see.x) / st.w).to_f64(), ((y + st.see.y) / st.h).to_f64())
+    s.desk.edit.set(LAMP_X, u * 100.0)
+    s.desk.edit.set(LAMP_Y, v * 100.0)
 }
 
 /// Corners can be grabbed within 28 by 28 points, starting 7 outside; anywhere else inside moves the crop.

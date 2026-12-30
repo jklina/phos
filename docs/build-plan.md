@@ -13,7 +13,8 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 6 | Presets and imports | Built; needs the user's checks below |
 | 7 | Export | Built; needs the user's checks below |
 | 8 | Finish | Built; needs the user's checks below |
-| 9 | Depth light | Built; needs the user's checks below |
+| 9 | Depth light | Built; the user liked it |
+| 10 | Portrait depth, fog, lamp | Built; needs the user's checks below |
 
 ## 0. Setup
 
@@ -270,7 +271,21 @@ Added at the user's request after milestone 8: light the near and far parts of a
 
 Open checks, for the user: a few real photos, full-size and with people; an export next to the screen.
 
-Not done: using the depth map saved in iPhone Portrait photos, fog, a lamp that can be moved, correcting the map by hand.
+## 10. Portrait depth, fog and a lamp
+
+**Done when:** a photo that comes with depth uses it; fog thickens with distance; a lamp can be dragged around the photo and lights what faces it. All work with undo, presets, copy and paste, thumbnails and export.
+
+### Results, 29 December 2026
+
+- 126 tests pass, two of them new: fog and lamp on a drawn scene, and dragging the lamp on a turned, flipped, tilted and cropped photo.
+- Saved depth: tried with made-up HEIC photos that hold a depth map, upright and with a rotation tag. The light fell on the right spot in both. **Not tried with a real iPhone photo.**
+- Fog on three stock photos and the lamp on six were judged by eye, and the lamp's formula changed until outlines, lit skies and hard shadow edges were gone. Very faint arcs remain in the shadow on the cat photo, seen only close up.
+- In the real app: snapshots of both sections, with the lamp's ring on the photo. Four fog snapshots in a row were identical.
+- The lamp takes about 1 ms for a 1-megapixel drawing on an M5 Pro; fog next to nothing.
+
+Open checks, for the user: a real Portrait photo; dragging the lamp; an export next to the screen.
+
+Not done: correcting the map by hand, more than one lamp, choosing the model over the saved depth.
 
 ### Known gaps
 
@@ -280,6 +295,7 @@ From Blood 0.0.26:
 - Reduce Motion is read when the app starts, not while it runs.
 
 In Safelight:
+- The lamp guesses shapes from a rough map. Shadows can fall in the wrong place, and thumbnails of Portrait photos can differ slightly from Edit.
 - Depth is an estimate. Glass, mirrors, and thin branches or hair against a bright sky can be lit wrongly at strong settings.
 - Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
