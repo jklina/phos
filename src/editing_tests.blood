@@ -276,10 +276,14 @@ test "pinching zooms where the pointer is, and only on the photo" {
     let s = large()
     let pinch = NativeEvent { kind: EV_PINCH, status: 1_500_000, count: 700, total: 300 }
     let under = s.under(700.0, 300.0)
+    // The middle of the window is the middle of the picture.
+    let room = s.stage_size()
+    let mid = s.under(room.w / 2.0, TOP_H + room.h / 2.0)
+    assert std.f64.abs(mid.0 - 0.5) < 0.001 && std.f64.abs(mid.1 - 0.5) < 0.001 && under.0 > mid.0 && under.1 < mid.1
     for _ in 0..3 {
         s.apply(pinch)
         let now = s.under(700.0, 300.0)
-        assert std.f32.abs(now.0 - under.0) < 0.002 && std.f32.abs(now.1 - under.1) < 0.002
+        assert std.f64.abs(now.0 - under.0) < 0.002 && std.f64.abs(now.1 - under.1) < 0.002
     }
     assert std.f32.abs(s.desk.zoom - 3.375) < 0.001
     for _ in 0..9 { s.apply(pinch) }
@@ -297,13 +301,6 @@ test "pinching zooms where the pointer is, and only on the photo" {
     tell(mut s, .Go { to: .Library })
     s.apply(pinch)
     assert s.desk.zoom == 1.0
-}
-
-/// Which part of the picture is under a place in the window, 0-1.
-priv fn State.under(s: State, x: f32, y: f32) -> (f32, f32) {
-    let room = s.stage_size()
-    let st = s.stage()
-    ((x - (room.w - st.see.w) / 2.0 + st.see.x) / st.w, (y - TOP_H - (room.h - st.see.h) / 2.0 + st.see.y) / st.h)
 }
 
 priv fn shows(s: State, percent: f64) -> bool { std.f64.abs((s.shown_percent() ?? 0).to_f64() - percent) <= 0.51 }

@@ -645,9 +645,17 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
 }
 
 /// Shows a different list from its top.
-fn State.start_over(mut s: State) {
+priv fn State.start_over(mut s: State) {
     s.refilter()
     s.relayout_at(0, 0.0)
+}
+
+priv fn State.clear_filters(mut s: State) {
+    s.min_stars = 0
+    s.flag_by = .Any
+    s.query = ""
+    s.query_fold = ""
+    s.start_over()
 }
 
 /// Takes a new reading of the library. Selection survives by key; when the active photo is gone,
@@ -694,6 +702,22 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
 
 // ---- selection ----
 
+/// Selects the photos that were just added, once all of them are in the library.
+fn State.show_added(mut s: State) {
+    if s.intake.show.is_empty() { return }
+    if !(s.screen is .Library) {
+        s.intake.show = []
+        return
+    }
+    for k in s.intake.show { if s.asset(k) is .None { return } }
+    let keys = std.mem.take(mut s.intake.show)
+    s.source = .All
+    s.clear_filters()
+    s.only(keys[0])
+    for k in keys { let _ = s.picked.insert(k) }
+    if s.index(keys[0]) is .Some(i) { s.reveal(i) }
+}
+
 pub fn State.only(mut s: State, key: u32) {
     s.picked.clear()
     let _ = s.picked.insert(key)
@@ -729,7 +753,7 @@ pub fn State.pick(mut s: State, key: u32, how: How) {
     }
 }
 
-fn State.reveal(mut s: State, i: u64) {
+priv fn State.reveal(mut s: State, i: u64) {
     s.scroll = s.grid.reveal(s.grid.row_of(i), s.scroll, s.grid_h().to_f64())
 }
 
@@ -1056,13 +1080,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.sight.off = !s.sight.off
             s.todo.push(.SavePrefs)
         }
-        .ClearFilters => {
-            s.min_stars = 0
-            s.flag_by = .Any
-            s.query = ""
-            s.query_fold = ""
-            s.start_over()
-        }
+        .ClearFilters => s.clear_filters()
         .Star { key, n } => {
             let m = s.mark(key)
             s.change([key], Mark { rating: if m.rating == n { 0 } else { n }, ..m }, .Rating)

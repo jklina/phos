@@ -347,9 +347,8 @@ pub struct Intake {
     pub added: Vec<u32> = []
     /// Files are read or photos added; `end_import` says what became of them.
     pub busy: bool = false
-    /// Paths of the photos to add to Apple Photos, how many macOS was asked to, and how many it answered.
+    /// Paths of the photos macOS was asked to add to Apple Photos, and how many it answered.
     pub photos: Vec<str> = []
-    pub sent: u64 = 0
     pub back: u64 = 0
     /// The keys of those that were added, and those to select once the library has them.
     pub new: Vec<u32> = []
@@ -363,6 +362,9 @@ pub fn State.can_import(s: State) -> bool { s.open && s.dialog is .None }
 pub fn State.take_files(mut s: State, paths: [str]) {
     if !s.can_import() || paths.is_empty() { return }
     s.menu = .None
+    // Buttons of the message before don't belong to the progress.
+    s.toast_show = .None
+    s.forget_undo()
     if !s.intake.busy { s.intake = Intake { busy: true } }
     let all: Vec<str> = []
     for i in 0..paths.len() { all.push(paths[paths.len() - 1 - i].clone()) }
@@ -370,18 +372,17 @@ pub fn State.take_files(mut s: State, paths: [str]) {
     s.intake.waiting = move all
 }
 
-/// The photos macOS hasn't been asked to add yet, with the number of the first.
-pub fn State.photos_to_add(mut s: State) -> (u64, Vec<str>) {
-    let from = s.intake.sent
-    let out = [s.intake.photos[i].clone() for i in from..s.intake.photos.len()]
-    s.intake.sent = s.intake.photos.len()
-    if !out.is_empty() { s.count_adding() }
-    (from, out)
+/// Notes a photo to add, and gives the number macOS answers with.
+pub fn State.photo_dropped(mut s: State, path: str) -> u64 {
+    s.intake.photos.push(path.clone())
+    s.intake.photos.len() - 1
 }
 
-priv fn State.count_adding(mut s: State) {
-    let left = s.intake.sent - s.intake.back
-    s.toast = if left > 0 { "Adding ${photos_text(left)} to Apple Photos" } else { "" }
+/// The message while files are read and photos added.
+pub fn State.count_import(mut s: State) {
+    let files = s.intake.waiting.len()
+    let photos = s.intake.photos.len() - s.intake.back
+    s.toast = if files > 0 { "Importing, $files to go" } else if photos > 0 { "Adding ${photos_text(photos)} to Apple Photos" } else { "" }
 }
 
 /// Whether everything that was dropped or chosen is done, and it can be said.
@@ -393,7 +394,7 @@ pub fn State.import_done(s: State) -> bool {
 pub fn State.photo_added(mut s: State, ix: u64, how: u32, key: u32) {
     if ix >= s.intake.photos.len() { return }
     s.intake.back += 1
-    s.count_adding()
+    s.count_import()
     if how == 0 {
         s.intake.new.push(key)
         return
@@ -404,26 +405,6 @@ pub fn State.photo_added(mut s: State, ix: u64, how: u32, key: u32) {
         3 => "Safelight isn’t allowed to add photos to Apple Photos."
         _ => "Apple Photos couldn’t add it. Try again."
     })
-}
-
-/// Selects the photos that were just added, once all of them are in the library.
-pub fn State.show_added(mut s: State) {
-    if s.intake.show.is_empty() { return }
-    if !(s.screen is .Library) {
-        s.intake.show = []
-        return
-    }
-    for k in s.intake.show { if s.asset(k) is .None { return } }
-    let keys = std.mem.take(mut s.intake.show)
-    s.source = .All
-    s.min_stars = 0
-    s.flag_by = .Any
-    s.query = ""
-    s.query_fold = ""
-    s.start_over()
-    s.only(keys[0])
-    for k in keys { let _ = s.picked.insert(k) }
-    if s.index(keys[0]) is .Some(i) { s.reveal(i) }
 }
 
 pub fn State.refuse_file(mut s: State, name: str, why: str) { s.intake.results.push(Outcome { name: name.clone(), error: why.clone() }) }
@@ -475,17 +456,17 @@ pub fn State.end_import(mut s: State, mut cmds: ui.Cmds<Msg>) {
             let edit = s.desk.edit.applied(s.presets[ix], 100.0)
             let _ = s.record([s.desk.key], s.presets[ix].name.clone(), [edit])
         }
-        if !notes && photos == 0 {
-            s.say(if added.len() == 1 { "Imported ${s.intake.results[0].name}" } else { "Imported ${added.len()} files" }, mut cmds)
-            if !(s.screen is .Presets) { s.toast_show = .Presets }
-        }
-    }
-    if !notes && photos > 0 {
-        s.say(if added.is_empty() { "Added ${photos_text(photos)} to Apple Photos" } else { "Imported ${files_text(added.len())} and added ${photos_text(photos)} to Apple Photos" }, mut cmds)
     }
     if notes {
         s.toast = ""
         s.intake.added = move added  // the dialog counts them
         s.open_dialog(.Imported, mut cmds)
-    } else { s.intake.results = [] }
+        return
+    }
+    let files = if added.len() == 1 { s.intake.results[0].name.clone() } else { files_text(added.len()) }
+    s.intake.results = []
+    if !added.is_empty() || photos > 0 {
+        s.say(if photos == 0 { "Imported $files" } else if added.is_empty() { "Added ${photos_text(photos)} to Apple Photos" } else { "Imported $files and added ${photos_text(photos)} to Apple Photos" }, mut cmds)
+        if !added.is_empty() && !(s.screen is .Presets) { s.toast_show = .Presets }
+    }
 }

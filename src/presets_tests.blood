@@ -147,8 +147,10 @@ test "renaming checks names, built-in presets stay, and deleting the chosen one 
 priv fn dropped(mut s: State, photos: [str]) -> u64 {
     s.take_files(photos)
     s.intake.waiting = []
-    for p in photos { s.intake.photos.push(p.clone()) }
-    s.photos_to_add().1.len()
+    let ix: u64 = 0
+    for p in photos { ix = s.photo_dropped(p) }
+    s.count_import()
+    ix
 }
 
 test "dropped photos are added, and selected once the library has them" {
@@ -156,8 +158,9 @@ test "dropped photos are added, and selected once the library has them" {
     s.source = .Picks
     s.min_stars = 3
     tell(mut s, .Go { to: .Library })
-    assert dropped(mut s, ["/a/Lake.JPG", "/a/b.heic"]) == 2 && s.toast == "Adding 2 photos to Apple Photos"
-    assert s.photos_to_add().1.is_empty() && !s.import_done()
+    s.toast_show = .Files
+    assert dropped(mut s, ["/a/Lake.JPG", "/a/b.heic"]) == 1 && s.toast_show is .None && s.toast == "Adding 2 photos to Apple Photos"
+    assert !s.import_done()
     s.apply(NativeEvent { kind: EV_ADDED, status: 0, count: 0, total: 6 })
     assert !s.import_done() && s.toast == "Adding 1 photo to Apple Photos"
     s.apply(NativeEvent { kind: EV_ADDED, status: 0, count: 1, total: 7 })
@@ -177,12 +180,8 @@ test "dropped photos are added, and selected once the library has them" {
 
 test "photos that can't be added are listed, and a second drop meanwhile joins the first" {
     let s = shelf_of(5)
-    assert dropped(mut s, ["/a/Lake.JPG"]) == 1
-    s.take_files(["/a/c.png"])
-    s.intake.waiting = []
-    s.intake.photos.push("/a/c.png")
-    let (first, more) = s.photos_to_add()
-    assert first == 1 && more.len() == 1
+    assert dropped(mut s, ["/a/Lake.JPG"]) == 0
+    assert dropped(mut s, ["/a/c.png"]) == 1
     s.apply(NativeEvent { kind: EV_ADDED, status: 1, count: 0 })
     s.apply(NativeEvent { kind: EV_ADDED, status: 0, count: 1, total: 6 })
     tell(mut s, .Ask { dialog: .Keys })
@@ -193,7 +192,7 @@ test "photos that can't be added are listed, and a second drop meanwhile joins t
     assert s.dialog is .Imported && s.intake.results.len() == 1 && s.intake.results[0].name == "Lake.jpg" && s.toast.is_empty()
     // The next drop starts afresh.
     tell(mut s, .Ask { dialog: .None })
-    assert dropped(mut s, ["/a/d.png"]) == 1 && s.intake.results.is_empty() && s.intake.new.is_empty()
+    assert dropped(mut s, ["/a/d.png"]) == 0 && s.intake.results.is_empty() && s.intake.new.is_empty()
     // A dropped file nobody could read ends too.
     s.apply(NativeEvent { kind: EV_ADDED, status: 4, count: 0 })
     assert s.import_done()

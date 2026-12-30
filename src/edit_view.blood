@@ -35,7 +35,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     // ⌘+ is in the menu; this is the same key without Shift.
-    v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, act(.Zoom { to: s.zoom_now() * ZOOM_STEP }))
+    if s.menu_msg(11) is .Some(m) { v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, m.clone()) }
     if s.desk.mending {
         v.key(.Enter, ui.Mods {}, act(.Mend))
         v.key(.Escape, ui.Mods {}, act(if s.desk.fixing != 0 { .MendStop } else { .Mend }))
@@ -295,8 +295,7 @@ priv fn zoom_tool(s: State, mut v: ui.View<Msg>) {
     v.row("zoom", ui.Box { w: .Hug, h: pt(32.0), align: .Center, gap: 6.0 }) { mut v =>
         glyph(mut v, "icon", "plus.magnifyingglass", 16.0, 12.0, TEXT)
         let fit = s.fit_percent()
-        let off = s.zoom_max() <= 1.0
-        slider(mut v, "slider", "Zoom", if off { fit } else { fit * s.zoom_now() }, Track { min: fit, max: if off { fit + 1.0 } else { ZOOM_MOST }, step: 1.0, w: std.num.clamp(s.film_w() - 680.0, 110.0, 160.0), zero: fit, off, unit: "%" }) { x, _last => act(.Zoom { to: x / fit }) }
+        slider(mut v, "slider", "Zoom", fit * s.zoom_now(), Track { min: fit, max: std.num.max(ZOOM_MOST, fit + 1.0), step: 1.0, w: std.num.clamp(s.film_w() - 680.0, 110.0, 160.0), zero: fit, off: s.zoom_max() <= 1.0, unit: "%" }) { x, _last => act(.Zoom { to: x / fit }) }
     }
 }
 

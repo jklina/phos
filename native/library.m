@@ -190,8 +190,8 @@ static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
 }
 @end
 
-// A file of the developer library with its size, or nil when it isn't a picture.
-static SLItem *stock_item(NSString *path) {
+// A file with its size, or nil when it isn't a picture.
+static SLItem *file_item(NSString *path) {
     CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
     if (!src) return nil;
     NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
@@ -219,7 +219,7 @@ static BOOL read_stock(void) {
         NSArray<NSString *> *f = [line componentsSeparatedByString:@"\t"];
         if (f.count < 4) continue;
         NSString *path = f[0].absolutePath ? f[0] : [list.stringByDeletingLastPathComponent stringByAppendingPathComponent:f[0]];
-        SLItem *it = stock_item(path);
+        SLItem *it = file_item(path);
         if (!it) continue;
         it->date = [df dateFromString:f[1]];
         it->favorite = f[2].boolValue;
@@ -753,7 +753,7 @@ void sl_delete_photos(const uint32_t *keys, uint64_t n) {
 }
 
 static NSURL *url_of(const uint8_t *path, uint64_t len) {
-    NSString *s = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+    NSString *s = string_of(path, len);
     return s.length ? [NSURL fileURLWithPath:s] : nil;
 }
 
@@ -771,7 +771,7 @@ uint32_t sl_file_kind(const uint8_t *path, uint64_t len) {
 static uint32_t add_photo(NSURL *url, uint32_t *why) {
     *why = SL_ADD_NO_PHOTO;
     // Reading the size also turns down files that only have a photo's name.
-    SLItem *it = url ? stock_item(url.path) : nil;
+    SLItem *it = url ? file_item(url.path) : nil;
     if (!it) return 0;
     *why = SL_ADD_DONE;
     if (sl_is_stock()) {
