@@ -1,0 +1,365 @@
+namespace safelight
+
+priv struct Look3 { n: u32, rgb: Vec<f32>, range: Vec<f32> }
+
+/// Just enough of the .cube format for the fixtures; the real reader comes with imports.
+priv fn read_look(path: str) -> Look3 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let l = Look3 { n: 0, rgb: [], range: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0] }
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        if line.starts_with("LUT_3D_SIZE ") { l.n = (std.num.parse_f64(line[12..line.len()]) ?? 0.0).to_u32() }
+        let nums: Vec<f32> = []
+        for word in std.text.split(line, " ") {
+            let x = std.num.parse_f64(word) ?? std.f64.NAN
+            if std.f64.is_finite(x) { nums.push(x.to_f32()) }
+        }
+        if nums.len() == 3 { for x in nums { l.rgb.push(x) } }
+    }
+    l
+}
+
+priv fn read_settings(c: std.json.Cursor, mut e: Edit) fails { std.json.Bad } {
+    let at = c
+    while at.next_field()? is .Some(f) {
+        let ix = setting_named(f.key_str()?) ?? SETTINGS
+        assert ix < SETTINGS
+        e.p[ix] = f.value.as_f64()?
+    }
+}
+
+priv fn flat(r: u8, g: u8, b: u8, w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for _ in 0..w * h { px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(255) }
+    px
+}
+
+priv fn off_by(a: u8, b: f64) -> f64 { std.f64.abs(a.to_f64() - b) }
+
+test "every flat color case matches the mockup within 2" {
+    provide { std.sys.SystemFs, Native } {
+        let text = std.sys.Fs.read_text("fixtures/color-expected.json")?
+        let doc = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+        let look = read_look("fixtures/luts/channel-rotate-33.cube")?
+        let table = Native.look_put(look.rgb.view_of(), look.n, look.range.view_of())
+        assert table != 0
+        let checked: u64 = 0
+        let worst: f64 = 0.0
+        let inputs = doc.field("inputs")?
+        while inputs.next_field()? is .Some(f) {
+            let name = f.key_str()?
+            let rgb = f.value
+            let image = Native.image_put(flat(rgb.index(0)?.as_f64()?.to_u8(), rgb.index(1)?.as_f64()?.to_u8(),
+                rgb.index(2)?.as_f64()?.to_u8(), 64, 64).view_of(), 64, 64)
+            assert image != 0
+            let cases = doc.field("cases")?
+            while cases.next_elem()? is .Some(c) {
+                let e = Edit.new()
+                read_settings(c.field("settings")?, mut e)?
+                if c.opt_field("curve")? is .Some(points) {
+                    e.curve = []
+                    let at = points
+                    while at.next_elem()? is .Some(p) {
+                        e.curve.push(CurvePoint { x: p.index(0)?.as_f64()?, y: p.index(1)?.as_f64()? })
+                    }
+                }
+                let with_look = c.opt_field("look")?
+                if with_look is .Some(l) { e.look = .Some(Look { id: "x", name: "x", amount: l.field("amount")?.as_f64()? }) }
+                let r = e.recipe(e.geometry(64, 64, false), if with_look is .Some(_) { table } else { 0 })
+                let px = develop(image, r, curve_table(e.curve.view_of(), CURVE_STEPS).view_of(), 64, 64, Tile { w: 64, h: 64 })
+                assert px.len() == 64 * 64 * 4
+                let at: u64 = if c.str_or("sample", "center")? == "corner" { 65 * 4 } else { (32 * 64 + 32) * 4 }
+                let want = c.field("expected")?.field(name)?
+                for i in 0..3 {
+                    let off = off_by(px[at + i], want.index(i)?.as_f64()?)
+                    if off > 2.0 {
+                        let what = c.field("name")?.as_str()?
+                        dbg("$what on $name channel $i is off by $off")
+                    }
+                    worst = std.f64.max(worst, off)
+                }
+                checked += 1
+            }
+            Native.image_drop(image)
+        }
+        Native.look_drop(table)
+        dbg("$checked colors checked, worst $worst")
+        assert checked == 76 * 15
+        assert worst <= 2.0
+    }
+}
+
+/// Edges, fine texture and gradients, in whole numbers so the mockup could be given the same picture.
+priv fn detail_picture(w: u64, h: u64) -> Vec<u8> {
+    let px: Vec<u8> = std.Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let n = (x * 7919 + y * 104729 + (x * y) % 8191) % 41
+            let e = (x / 64 + y / 32) % 2 * 46
+            px.push((20 + x * 150 / w + e + n).to_u8())
+            px.push((30 + y * 140 / h + e + n * 3 % 41).to_u8())
+            px.push((200 - x * 160 / w + e / 2 + n * 5 % 19).to_u8())
+            px.push(255)
+        }
+    }
+    px
+}
+
+test "detail and geometry match the mockup on a textured picture" {
+    provide { std.sys.SystemFs, Native } {
+        let text = std.sys.Fs.read_text("fixtures/detail-expected.json")?
+        let image = Native.image_put(detail_picture(1300, 867).view_of(), 1300, 867)
+        let cases = std.json.Cursor.new(std.bytes.of_str(text).view_of()).field("cases")?
+        let bad: u64 = 0
+        let checked: u64 = 0
+        while cases.next_elem()? is .Some(c) {
+            let e = Edit.new()
+            read_settings(c.field("settings")?, mut e)?
+            let geo = c.field("geometry")?
+            e.rot = geo.u64_or("rot", 0)?.to_u32()
+            e.flip = geo.bool_or("flip", false)?
+            e.angle = geo.f64_or("angle", 0.0)?
+            if geo.opt_field("crop")? is .Some(k) {
+                e.crop = Crop { x: k.field("x")?.as_f64()?, y: k.field("y")?.as_f64()?, w: k.field("w")?.as_f64()?, h: k.field("h")?.as_f64()? }
+            }
+            let g = e.geometry(1300, 867, false)
+            let (w, h) = g.fit(1300)
+            assert w.to_u64() == c.field("w")?.as_u64()? && h.to_u64() == c.field("h")?.as_u64()?
+            let px = develop(image, e.recipe(g, 0), curve_table(e.curve.view_of(), CURVE_STEPS).view_of(), w, h, Tile { w, h })
+            let want = c.field("px")?
+            let worst: f64 = 0.0
+            for k in 0..60u64 {
+                let x = (k * 389 + 37) % w.to_u64()
+                let y = (k * 211 + 19) % h.to_u64()
+                for i in 0..3 {
+                    worst = std.f64.max(worst, off_by(px[(y * w.to_u64() + x) * 4 + i], want.index(k * 3 + i)?.as_f64()?))
+                }
+            }
+            let name = c.field("name")?.as_str()?
+            dbg("$name: worst $worst")
+            if worst > 3.0 { bad += 1 }
+            checked += 1
+        }
+        Native.image_drop(image)
+        assert checked == 14
+        assert bad == 0
+    }
+}
+
+// ---- geometry against a plain rearranging of pixels ----
+
+/// A picture held as one number per pixel, so it can be turned by hand.
+priv struct Sheet { w: u64, h: u64, at: Vec<u64> }
+
+priv fn Sheet.turned(s: Sheet) -> Sheet {
+    let at: Vec<u64> = []
+    for y in 0..s.w { for x in 0..s.h { at.push(s.at[(s.h - 1 - x) * s.w + y]) } }
+    Sheet { w: s.h, h: s.w, at }
+}
+
+priv fn Sheet.mirrored(s: Sheet) -> Sheet {
+    let at: Vec<u64> = []
+    for y in 0..s.h { for x in 0..s.w { at.push(s.at[y * s.w + s.w - 1 - x]) } }
+    Sheet { w: s.w, h: s.h, at }
+}
+
+priv fn Sheet.cut(s: Sheet, x0: u64, y0: u64, w: u64, h: u64) -> Sheet {
+    let at: Vec<u64> = []
+    for y in 0..h { for x in 0..w { at.push(s.at[(y0 + y) * s.w + x0 + x]) } }
+    Sheet { w, h, at }
+}
+
+test "every mix of turn, flip and crop puts each pixel in its place" {
+    provide { Native } {
+        let start = Sheet { w: 40, h: 24, at: [i for i in 0..40u64 * 24] }
+        let px: Vec<u8> = []
+        for i in start.at {
+            px.push((i % 40 * 6).to_u8())
+            px.push((i / 40 * 10).to_u8())
+            px.push(77)
+            px.push(255)
+        }
+        let image = Native.image_put(px.view_of(), 40, 24)
+        let line = curve_table(straight_curve().view_of(), CURVE_STEPS)
+        let turned = start.clone()
+        for rot in 0..4u32 {
+            for flip in [false, true] {
+                for cropped in [false, true] {
+                    let e = Edit.new()
+                    e.rot = rot
+                    e.flip = flip
+                    let want = if flip { turned.mirrored() } else { turned.clone() }
+                    if cropped {
+                        e.crop = Crop { x: 0.25, y: 0.5, w: 0.5, h: 0.25 }
+                        want = want.cut(want.w / 4, want.h / 2, want.w / 2, want.h / 4)
+                    }
+                    let g = e.geometry(40, 24, false)
+                    let (w, h) = g.fit(std.num.max(want.w, want.h).to_u32())
+                    assert w.to_u64() == want.w && h.to_u64() == want.h
+                    let got = develop(image, e.recipe(g, 0), line.view_of(), w, h, Tile { w, h })
+                    for i in 0..want.at.len() {
+                        assert off_by(got[i * 4], (want.at[i] % 40 * 6).to_f64()) <= 1.0
+                        assert off_by(got[i * 4 + 1], (want.at[i] / 40 * 10).to_f64()) <= 1.0
+                    }
+                }
+            }
+            turned = turned.turned()
+        }
+        Native.image_drop(image)
+    }
+}
+
+test "straightening shows no empty corners and keeps the middle in place" {
+    for size in [(4000u32, 3000u32), (3000u32, 4000u32), (3000u32, 3000u32), (6000u32, 1000u32)] {
+        for rot in 0..4u32 {
+            for flip in [false, true] {
+                for tenth in 0..41 {
+                    let e = Edit.new()
+                    e.rot = rot
+                    e.flip = flip
+                    e.angle = tenth.to_f64() - 20.0
+                    let m = e.geometry(size.0, size.1, false).m
+                    assert std.f64.abs(m[0] * 0.5 + m[2] * 0.5 + m[4] - 0.5) < 0.000001
+                    assert std.f64.abs(m[1] * 0.5 + m[3] * 0.5 + m[5] - 0.5) < 0.000001
+                    for corner in [(0.0f64, 0.0f64), (1.0f64, 0.0f64), (0.0f64, 1.0f64), (1.0f64, 1.0f64)] {
+                        let x = m[0] * corner.0 + m[2] * corner.1 + m[4]
+                        let y = m[1] * corner.0 + m[3] * corner.1 + m[5]
+                        assert x > -0.000001 && x < 1.000001 && y > -0.000001 && y < 1.000001
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a positive angle turns the picture clockwise" {
+    let e = Edit.new()
+    e.angle = 10.0
+    // The right end of the middle line comes from higher up in the photo.
+    let m = e.geometry(1000, 1000, false).m
+    assert m[1] < 0.0
+    e.crop = Crop { x: 0.2, y: 0.3, w: 0.5, h: 0.4 }
+    assert e.geometry(1000, 1000, true).m[1] == m[1]
+    assert e.geometry(1000, 1000, true).w == 1000.0 && e.geometry(1000, 1000, false).w == 500.0
+}
+
+test "a picture drawn in tiles is the same as in one go" {
+    provide { Native } {
+        let image = Native.image_put(detail_picture(300, 200).view_of(), 300, 200)
+        let e = Edit.new()
+        for ix in 0..MIXER { e.set(ix, 30.0) }
+        e.set(EXPOSURE, 0.3)
+        e.angle = 4.0
+        let g = e.geometry(300, 200, false)
+        let r = e.recipe(g, 0)
+        let curve = curve_table(e.curve.view_of(), CURVE_STEPS)
+        let whole = develop(image, r, curve.view_of(), 600, 400, Tile { w: 600, h: 400 })
+        for t in [Tile { x: 0, y: 0, w: 350, h: 250 }, Tile { x: 350, y: 0, w: 250, h: 250 }, Tile { x: 100, y: 250, w: 500, h: 150 }] {
+            let part = develop(image, r, curve.view_of(), 600, 400, t)
+            for y in 0..t.h.to_u64() {
+                for x in 0..t.w.to_u64() * 4 {
+                    assert part[y * t.w.to_u64() * 4 + x] == whole[((y + t.y.to_u64()) * 600 + t.x.to_u64()) * 4 + x]
+                }
+            }
+        }
+        assert develop(image, r, curve.view_of(), 600, 400, Tile { x: 500, w: 200, h: 100 }).is_empty()
+        Native.image_drop(image)
+        assert develop(image, r, curve.view_of(), 600, 400, Tile { w: 600, h: 400 }).is_empty()
+    }
+}
+
+/// How rough the picture is: the mean difference between neighbors, 0-255.
+priv fn roughness(px: [u8], w: u64) -> f64 {
+    let sum: f64 = 0.0
+    let n: u64 = 0
+    let i: u64 = 0
+    while i + 4 < px.len() {
+        if (i / 4 + 1) % w != 0 {
+            sum += off_by(px[i], px[i + 4].to_f64())
+            n += 1
+        }
+        i += 4
+    }
+    sum / n.to_f64()
+}
+
+test "grain belongs to the photo: same in place at any size, finer when small" {
+    provide { Native } {
+        let e = Edit.new()
+        e.set(GRAIN, 100.0)
+        let curve = curve_table(e.curve.view_of(), CURVE_STEPS)
+        let image = Native.image_put(flat(128, 128, 128, 2600, 1300).view_of(), 2600, 1300)
+        let r = e.recipe(e.geometry(2600, 1300, false), 0)
+        let big = develop(image, r, curve.view_of(), 2600, 1300, Tile { w: 260, h: 130 })
+        let half = develop(image, r, curve.view_of(), 1300, 650, Tile { w: 130, h: 65 })
+        let tiny = develop(image, r, curve.view_of(), 130, 65, Tile { w: 130, h: 65 })
+        assert roughness(half.view_of(), 130) > 4.0
+        assert roughness(tiny.view_of(), 130) < roughness(half.view_of(), 130) / 4.0
+        // Four pixels in the large one cover one in the small one, and only the right one.
+        let here: f64 = 0.0
+        let beside: f64 = 0.0
+        for y in 0..65u64 {
+            for x in 0..129u64 {
+                let at = (y * 2 * 260 + x * 2) * 4
+                let mean = (big[at].to_f64() + big[at + 4].to_f64() + big[at + 1040].to_f64() + big[at + 1044].to_f64()) / 4.0
+                here += off_by(half[(y * 130 + x) * 4], mean)
+                beside += off_by(half[(y * 130 + x + 1) * 4], mean)
+            }
+        }
+        assert here < beside * 0.6
+        Native.image_drop(image)
+    }
+}
+
+test "settings keep their names and ranges" {
+    for ix in 0..SETTINGS { assert setting_named(setting_key(ix)) == Option.Some(ix) }
+    assert setting_named("m7l") == Option.Some(43u64) && setting_named("m8h") is .None
+    let e = Edit.new()
+    assert e.is_plain()
+    e.preset = "Silver"
+    assert e.is_plain()
+    e.set(EXPOSURE, 9.0)
+    e.set(GRAIN, -5.0)
+    assert e.p[EXPOSURE] == 4.0 && e.p[GRAIN] == 0.0 && !e.is_plain()
+}
+
+test "the curve passes through its points and never overshoots" {
+    let t = curve_table([CurvePoint { x: 0.0, y: 0.1 }, CurvePoint { x: 0.5, y: 0.9 }, CurvePoint { x: 0.6, y: 0.9 }, CurvePoint { x: 0.9, y: 0.2 }], 1001)
+    assert t.len() == 1001
+    assert std.f64.abs(t[500].to_f64() - 0.9) < 0.0001 && std.f64.abs(t[900].to_f64() - 0.2) < 0.0001
+    assert t[1000] == t[900]
+    for v in t { assert v >= 0.0999 && v <= 0.9001 }
+}
+
+test "a 2,500 px preview with everything on: time on the graphics chip" {
+    provide { Native } {
+        let image = Native.image_put(detail_picture(2500, 1667).view_of(), 2500, 1667)
+        let e = Edit.new()
+        for ix in 0..SETTINGS { if !is_hue(ix) { e.set(ix, if ix == EXPOSURE { 0.4 } else { 30.0 }) } }
+        e.angle = 3.0
+        e.curve = [CurvePoint { x: 0.0, y: 0.05 }, CurvePoint { x: 0.4, y: 0.5 }, CurvePoint { x: 1.0, y: 0.97 }]
+        let two: Vec<f32> = []
+        for i in 0..8 { two.push((i % 2).to_f32())
+            two.push((i / 2 % 2).to_f32())
+            two.push((i / 4).to_f32()) }
+        let look = Native.look_put(two.view_of(), 2, [0.0f32, 0.0, 0.0, 1.0, 1.0, 1.0])
+        e.look = .Some(Look { id: "x", name: "x", amount: 50.0 })
+        let g = e.geometry(2500, 1667, false)
+        let (w, h) = g.fit(2500)
+        let curve = curve_table(e.curve.view_of(), CURVE_STEPS)
+        let times: Vec<f64> = []
+        for _ in 0..40 {
+            assert !develop(image, e.recipe(g, look), curve.view_of(), w, h, Tile { w, h }).is_empty()
+            times.push(Native.render_ms())
+        }
+        times.sort()
+        let mid = times[20]
+        let most = times[39]
+        dbg("2500 px, everything on: middle $mid ms, slowest $most ms")
+        // The goal is 16 ms on its own; other tests share the chip, so this only catches a disaster.
+        assert mid < 60.0
+        Native.look_drop(look)
+        Native.image_drop(image)
+    }
+}

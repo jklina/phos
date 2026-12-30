@@ -51,6 +51,28 @@ void     sl_thumb_cancel(uint32_t key);
 uint32_t sl_thumb_next(sl_thumb *out);                      // 1 when there is one
 uint64_t sl_thumb_take(uint8_t *out, uint64_t cap);         // its RGBA pixels; removes it
 
+// ---- the image engine (render.m) ----
+// Preview, thumbnails, preset tiles and export all go through the same shader.
+// Images and looks are numbers, 1 and up; 0 means it failed.
+
+typedef struct {
+    float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
+    float v[44];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float look_amount;
+    uint32_t look;       // 0 for none
+} sl_recipe;
+typedef struct { uint32_t x, y, w, h; } sl_part;
+
+uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);  // sRGB, upright
+void     sl_image_drop(uint32_t image);
+// n*n*n rows of red, green, blue with red changing fastest; range: 3 minimums, 3 maximums.
+uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t n, const float *range, uint64_t range_len);
+void     sl_look_drop(uint32_t look);
+// Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps.
+uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                          uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);
+double   sl_render_ms(void);   // time the last render took on the graphics chip
+
 // ---- developer options ----
 // -stock FILE [-stock-count N] shows stock pictures instead of Photos; -snapshot PNG saves the
 // window, and only works with -stock; --bench-scroll scrolls for 55 seconds and prints timings.

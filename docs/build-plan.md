@@ -8,7 +8,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 1 | Two experiments, then a decision | Done, except the open checks below. Decision: continue with Blood |
 | 2 | Browse the real library | In use and approved by the user; two checks open below |
 | 3 | Organize, and remember it | Built; needs the user's checks below |
-| 4 | Image engine | Not started |
+| 4 | Image engine | Done, tests only; it reaches the app with the Edit screen |
 | 5 | Edit screen | Not started |
 | 6 | Presets and imports | Not started |
 | 7 | Export | Not started |
@@ -129,6 +129,19 @@ The full pipeline in `image-pipeline.md`, without its interface. It takes a deco
 - All 76 cases in `fixtures/color-expected.json` pass within ±2.
 - Crop, straighten, rotate and flip have their own tests, including combinations.
 - A 2,500 px preview with every adjustment active renders in 16 ms or less, or the measured time is reported.
+
+### Results, 29 December 2026
+
+The shader is in `native/render.m`; the edit record, geometry and curve are in `src/edit.blood`.
+
+- All 76 cases on all 15 colors are within 2.
+- `fixtures/detail-expected.json` is new: the mockup's own output for a textured picture, covering noise reduction, sharpening, clarity, local shadows and highlights, a mix of settings, and crop with turns, flip and straightening. All 14 cases are within 1.
+- Three stock photos drawn by both engines: never more than 1 apart without grain. Grain is random, so it was compared by eye on one photo; it looks the same.
+- Every mix of quarter turn, flip and crop is checked pixel by pixel. Straightening shows no empty corners from -20 to 20 degrees.
+- 2,500 px with every adjustment active: 3.5 to 5 ms typical, 6.7 ms at most, on the graphics chip of an M5 Pro. Copying the pixels out isn't counted.
+- Drawing in tiles gives exactly the same pixels as in one go, for large exports.
+
+Not done yet: loading a full photo from Photos into the engine (milestone 5). Input is 8 bits per channel so far, held as 16-bit float. 1D LUTs come with imports.
 
 ## 5. Edit screen
 

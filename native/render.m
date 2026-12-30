@@ -1,0 +1,361 @@
+// The image engine: one Metal shader that turns a photo and an edit into pixels. The steps and
+// numbers come from mockups/js/engine.js; docs/image-pipeline.md explains them.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#include <os/lock.h>
+#include "safelight.h"
+
+#define CURVE_STEPS 1024
+#define MAX_SIDE 16384
+
+// What the shader gets: the recipe, then what only this file knows. Mirrored in SHADER.
+typedef struct {
+    sl_recipe r;
+    float look_min[3], look_max[3];
+    float look_n;
+    uint32_t w, h, x, y;
+} job;
+
+static NSString *const SHADER = @R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct Job {
+    float geo[6];
+    float exposure, contrast, highlights, shadows, whites, blacks, temp, tint, vibrance, saturation,
+          clarity, dehaze, sharpen, noise, vignette, grain, sh_hue, sh_amt, hi_hue, hi_amt;
+    float mix[24];
+    float look_amount;
+    uint look;
+    float look_min[3], look_max[3];
+    float look_n;
+    uint w, h, x, y;
+};
+
+constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
+constexpr sampler smp(filter::linear, mip_filter::linear, address::clamp_to_edge);
+constexpr sampler smp3(filter::linear, address::clamp_to_edge);
+
+static float lum(float3 c) { return dot(c, float3(.2126, .7152, .0722)); }
+
+static float3 hsv(float3 c) {
+    float4 K = float4(0, -1. / 3., 2. / 3., -1);
+    float4 p = mix(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+    float4 q = mix(float4(p.xyw, c.r), float4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    return float3(abs(q.z + (q.w - q.y) / (6 * d + 1e-6)), d / (q.x + 1e-6), q.x);
+}
+
+static float3 rgb(float3 c) {
+    float3 p = abs(fract(c.xxx + float3(1, 2. / 3., 1. / 3.)) * 6 - 3);
+    return c.z * mix(float3(1), clamp(p - 1, 0., 1.), c.y);
+}
+
+static float hash(float2 p) {
+    float3 q = fract(float3(p.xyx) * .1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Grain sits on the photo at a fixed size, so it moves with it and looks the same in an export.
+static float grain_at(float2 p) {
+    float2 i = floor(p), f = p - i;
+    return mix(mix(hash(i), hash(i + float2(1, 0)), f.x),
+               mix(hash(i + float2(0, 1)), hash(i + float2(1, 1)), f.x), f.y);
+}
+
+static float curve_at(constant float *curve, float x) {
+    float at = clamp(x, 0., 1.) * 1023;
+    uint i = min(uint(at), 1022u);
+    return mix(curve[i], curve[i + 1], at - i);
+}
+
+kernel void develop(texture2d<float> img [[texture(0)]],
+                    texture3d<float> look [[texture(1)]],
+                    texture2d<float, access::write> out [[texture(2)]],
+                    constant Job &j [[buffer(0)]],
+                    constant float *curve [[buffer(1)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    // 1. Geometry
+    float2 v = (float2(gid + uint2(j.x, j.y)) + .5) / float2(j.w, j.h);
+    float2 gx = float2(j.geo[0], j.geo[1]), gy = float2(j.geo[2], j.geo[3]);
+    float2 uv = gx * v.x + gy * v.y + float2(j.geo[4], j.geo[5]);
+    float2 size = float2(img.get_width(), img.get_height()), px = 1 / size;
+    float longest = max(size.x, size.y);
+    float lod = max(0., log2(max(length(gx * size) / j.w, length(gy * size) / j.h)));
+    // Distances in pixels were tuned on photos 1300 px long.
+    float scale = max(longest / 1300, 1.);
+    float near_lod = max(lod, log2(scale));
+
+    float3 source = img.sample(smp, uv, level(lod)).rgb, c = source;
+
+    // 2. Noise reduction
+    if (j.noise > 0) {
+        float3 s = 0; float t = 0;
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+            float3 n = img.sample(smp, uv + float2(x, y) * px * 1.3 * scale, level(near_lod)).rgb, d = n - c;
+            float w = exp(-dot(d, d) * 60);
+            s += n * w; t += w;
+        }
+        c = mix(c, s / t, j.noise);
+    }
+    // 3. Sharpening
+    if (j.sharpen > 0) {
+        float2 dx = float2(px.x * scale, 0), dy = float2(0, px.y * scale);
+        float3 b = (img.sample(smp, uv + dx, level(near_lod)).rgb + img.sample(smp, uv - dx, level(near_lod)).rgb
+                  + img.sample(smp, uv + dy, level(near_lod)).rgb + img.sample(smp, uv - dy, level(near_lod)).rgb) * .25;
+        c += (source - b) * j.sharpen * 2;
+    }
+    // 4. Wide blur
+    float3 wide = 0;
+    if (j.clarity != 0 || j.shadows != 0 || j.highlights != 0) {
+        float far = max(0., log2(longest) - 5.5);
+        float2 s = exp2(far) * px;
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            float w = (x == 0 ? 2 : 1) * (y == 0 ? 2 : 1);
+            wide += w * img.sample(smp, uv + float2(x, y) * s, level(far)).rgb;
+        }
+        wide /= 16;
+    }
+    // 5. Clarity
+    if (j.clarity != 0) {
+        float l = lum(c);
+        c += (l - lum(wide)) * j.clarity * (1 - abs(l * 2 - 1) * .7) * .8;
+    }
+    c = max(c, 0.);
+    // 6. Dehaze
+    if (j.dehaze != 0) {
+        float k = j.dehaze * .22;
+        c = max((c - k) / (1 - k), 0.);
+        c = mix(float3(lum(c)), c, 1 + j.dehaze * .25);
+    }
+    // 7. Exposure and white balance
+    float gain = exp2(j.exposure);
+    float3 L = pow(max(c, 0.), 2.2) * gain;  // dehaze can leave a channel just below 0
+    L *= float3(1 + j.temp * .38, 1 + j.temp * .03 - j.tint * .2, 1 - j.temp * .42)
+       * float3(1 + j.tint * .1, 1, 1 + j.tint * .1);
+    c = pow(max(L, 0.), 1 / 2.2);
+    // 8, 9. Shadows and highlights, by how bright the surroundings are
+    float wl = pow(lum(pow(max(wide, 0.), 2.2)) * gain, 1 / 2.2);
+    c *= exp2(j.shadows * 1.15 * (1 - smoothstep(0., .62, wl)));
+    c *= exp2(j.highlights * .85 * smoothstep(.35, 1., wl));
+    // 10. Whites and blacks
+    c += j.whites * .28 * c * c;
+    float3 inv = 1 - clamp(c, 0., 1.);
+    c += j.blacks * .18 * inv * inv * inv;
+    // 11. Soft highlight edge
+    c = mix(c, 1 - exp(-(c - .8) * 5) * .2, step(.8, c) * clamp(j.exposure, 0., 1.));
+    c = clamp(c, 0., 1.);
+    // 12. Contrast
+    c = j.contrast > 0 ? mix(c, c * c * (3 - 2 * c), j.contrast) : mix(c, .5 + (c - .5) * .55, -j.contrast);
+    // 13. Curve
+    c = float3(curve_at(curve, c.r), curve_at(curve, c.g), curve_at(curve, c.b));
+    // 14. Color mixer
+    float3 h = hsv(c), shift = 0;
+    float deg = h.x * 360;
+    for (int i = 0; i < 8; i++) {
+        float n = i == 7 ? 360 : C[i + 1], p = i == 0 ? -45 : C[i - 1], d = deg - C[i];
+        if (d > 180) d -= 360;
+        if (d < -180) d += 360;
+        float w = d >= 0 ? 1 - d / (n - C[i]) : 1 + d / (C[i] - p);
+        shift += float3(j.mix[i * 3], j.mix[i * 3 + 1], j.mix[i * 3 + 2]) * clamp(w, 0., 1.);
+    }
+    float gate = smoothstep(.04, .25, h.y);
+    c = rgb(float3(fract(h.x + shift.x * gate / 12), clamp(h.y * (1 + shift.y * gate), 0., 1.), h.z));
+    c *= 1 + shift.z * gate * .55 * h.y;
+    // 15. Vibrance and saturation
+    float s = hsv(clamp(c, 0., 1.)).y, g = lum(c);
+    c = mix(float3(g), c, 1 + j.vibrance * (1 - s) * .9);
+    c = mix(float3(g), c, 1 + j.saturation);
+    // 16. Toning
+    c += (rgb(float3(j.sh_hue / 360, 1, 1)) - .5) * j.sh_amt * .32 * (1 - smoothstep(0., .65, g));
+    c += (rgb(float3(j.hi_hue / 360, 1, 1)) - .5) * j.hi_amt * .26 * smoothstep(.35, 1., g);
+    // 17. Look
+    if (j.look_amount > 0) {
+        float3 lo = float3(j.look_min[0], j.look_min[1], j.look_min[2]);
+        float3 hi = float3(j.look_max[0], j.look_max[1], j.look_max[2]);
+        float3 q = clamp((clamp(c, 0., 1.) - lo) / (hi - lo), 0., 1.);
+        c = mix(c, look.sample(smp3, (q * (j.look_n - 1) + .5) / j.look_n).rgb, j.look_amount);
+    }
+    // 18. Vignette
+    float vg = smoothstep(.3, 1.05, length((v - .5) * 1.4142));
+    c = j.vignette < 0 ? c * (1 + j.vignette * .85 * vg) : mix(c, float3(1), j.vignette * .7 * vg);
+    // 19. Grain. A picture smaller than the grain averages it out, as shrinking a print would.
+    if (j.grain > 0) {
+        float cells = longest / 1300, step = max(length(gx * size) / j.w, length(gy * size) / j.h) / cells;
+        c += (grain_at(uv * size / cells - .5) - .5) * j.grain * .24 / max(step, 1.) * (1 - abs(g * 2 - 1) * .6);
+    }
+    out.write(float4(clamp(c, 0., 1.), 1), gid);
+}
+)MSL";
+
+// ---- the device, photos and looks ----
+
+@interface SLLook : NSObject { @public id<MTLTexture> tex; float range[6]; uint32_t n; }
+@end
+@implementation SLLook
+@end
+
+static id<MTLDevice> g_dev;
+static id<MTLCommandQueue> g_queue;
+static id<MTLComputePipelineState> g_pso;
+static id<MTLTexture> g_no_look;
+static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSNumber *, id> *g_held;  // photos (MTLTexture) and looks (SLLook)
+static uint32_t g_last;
+static _Atomic double g_ms;
+
+static id<MTLTexture> cube_texture(uint32_t n) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+    d.textureType = MTLTextureType3D;
+    d.pixelFormat = MTLPixelFormatRGBA16Float;
+    d.width = d.height = d.depth = n;
+    d.usage = MTLTextureUsageShaderRead;
+    return [g_dev newTextureWithDescriptor:d];
+}
+
+static BOOL ready(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_held = [NSMutableDictionary new];
+        g_dev = MTLCreateSystemDefaultDevice();
+        NSError *e = nil;
+        id<MTLLibrary> lib = [g_dev newLibraryWithSource:SHADER options:nil error:&e];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"develop"];
+        if (fn) g_pso = [g_dev newComputePipelineStateWithFunction:fn error:&e];
+        if (!g_pso) { fprintf(stderr, "image engine: %s\n", e.localizedDescription.UTF8String ?: "no Metal device"); return; }
+        g_queue = [g_dev newCommandQueue];
+        g_no_look = cube_texture(1);
+    });
+    return g_pso != nil;
+}
+
+static uint32_t hold(id thing) {
+    os_unfair_lock_lock(&g_mu);
+    uint32_t n = ++g_last;
+    g_held[@(n)] = thing;
+    os_unfair_lock_unlock(&g_mu);
+    return n;
+}
+
+static id held(uint32_t n, Class kind) {
+    os_unfair_lock_lock(&g_mu);
+    id thing = g_held[@(n)];
+    os_unfair_lock_unlock(&g_mu);
+    return [thing isKindOfClass:SLLook.class] == (kind == SLLook.class) ? thing : nil;
+}
+
+static void drop(uint32_t n) {
+    os_unfair_lock_lock(&g_mu);
+    id thing = g_held[@(n)];
+    [g_held removeObjectForKey:@(n)];
+    os_unfair_lock_unlock(&g_mu);
+    (void)thing;  // freed here, outside the lock
+}
+
+uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+    if (!w || !h || w > MAX_SIDE || h > MAX_SIDE || len != (uint64_t)w * h * 4 || !ready()) return 0;
+    @autoreleasepool {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                     width:w height:h mipmapped:YES];
+        d.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> t = [g_dev newTextureWithDescriptor:d];
+        __fp16 half_of[256], *row = malloc((size_t)w * 8);
+        if (!t || !row) { free(row); return 0; }
+        for (int i = 0; i < 256; i++) half_of[i] = i / 255.f;
+        for (uint32_t y = 0; y < h; y++) {
+            const uint8_t *from = rgba + (size_t)y * w * 4;
+            for (size_t i = 0; i < (size_t)w * 4; i++) row[i] = half_of[from[i]];
+            [t replaceRegion:MTLRegionMake2D(0, y, w, 1) mipmapLevel:0 withBytes:row bytesPerRow:(NSUInteger)w * 8];
+        }
+        free(row);
+        if (t.mipmapLevelCount > 1) {
+            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b generateMipmapsForTexture:t];
+            [b endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+        }
+        return hold(t);
+    }
+}
+
+void sl_image_drop(uint32_t image) { if (g_held) drop(image); }
+
+uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t n, const float *range, uint64_t range_len) {
+    if (n < 2 || n > 129 || len != (uint64_t)n * n * n * 3 || range_len != 6 || !ready()) return 0;
+    for (int i = 0; i < 3; i++) if (!(range[i] < range[i + 3])) return 0;
+    @autoreleasepool {
+        SLLook *l = [SLLook new];
+        l->tex = cube_texture(n);
+        l->n = n;
+        memcpy(l->range, range, sizeof l->range);
+        size_t cells = (size_t)n * n * n;
+        __fp16 *px = malloc(cells * 8);
+        if (!l->tex || !px) { free(px); return 0; }
+        for (size_t i = 0; i < cells; i++) {
+            for (int c = 0; c < 3; c++) px[i * 4 + c] = rgb[i * 3 + c];
+            px[i * 4 + 3] = 1;
+        }
+        [l->tex replaceRegion:MTLRegionMake3D(0, 0, 0, n, n, n) mipmapLevel:0 slice:0 withBytes:px
+                  bytesPerRow:(NSUInteger)n * 8 bytesPerImage:(NSUInteger)n * n * 8];
+        free(px);
+        return hold(l);
+    }
+}
+
+void sl_look_drop(uint32_t look) { if (g_held) drop(look); }
+
+// ---- rendering ----
+
+// Adds the drawing of one part of a w by h picture to cb. `to` is the size of the part.
+static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, const sl_recipe *r, const float *curve,
+                   uint32_t w, uint32_t h, uint32_t x, uint32_t y, id<MTLTexture> to) {
+    job j = { .r = *r, .w = w, .h = h, .x = x, .y = y };
+    SLLook *l = r->look ? held(r->look, SLLook.class) : nil;
+    if (l) {
+        memcpy(j.look_min, l->range, sizeof j.look_min);
+        memcpy(j.look_max, l->range + 3, sizeof j.look_max);
+        j.look_n = l->n;
+    } else {
+        j.r.look_amount = 0;
+    }
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e setComputePipelineState:g_pso];
+    [e setTexture:img atIndex:0];
+    [e setTexture:l ? l->tex : g_no_look atIndex:1];
+    [e setTexture:to atIndex:2];
+    [e setBytes:&j length:sizeof j atIndex:0];
+    [e setBytes:curve length:CURVE_STEPS * sizeof(float) atIndex:1];
+    NSUInteger tw = g_pso.threadExecutionWidth;
+    [e dispatchThreads:MTLSizeMake(to.width, to.height, 1)
+        threadsPerThreadgroup:MTLSizeMake(tw, g_pso.maxTotalThreadsPerThreadgroup / tw, 1)];
+    [e endEncoding];
+}
+
+uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                          uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap) {
+    if (curve_len != CURVE_STEPS || !w || !h || !part->w || !part->h || part->w > MAX_SIDE || part->h > MAX_SIDE
+        || (uint64_t)part->x + part->w > w || (uint64_t)part->y + part->h > h
+        || cap < (uint64_t)part->w * part->h * 4 || !ready()) return 0;
+    @autoreleasepool {
+        id<MTLTexture> img = held(image, Nil);
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                     width:part->w height:part->h mipmapped:NO];
+        d.usage = MTLTextureUsageShaderWrite;
+        id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:d] : nil;
+        if (!to) return 0;
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        encode(cb, img, r, curve, w, h, part->x, part->y, to);
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+        g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
+        [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
+        return 1;
+    }
+}
+
+double sl_render_ms(void) { return g_ms; }

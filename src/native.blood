@@ -47,9 +47,28 @@ pub extern service Native {
     fn thumb_cancel(key: u32) = "sl_thumb_cancel"
     fn thumb_next(mut out: ThumbHead) -> u32 = "sl_thumb_next"
     fn thumb_take(mut out: [u8]) -> u64 = "sl_thumb_take"
+    fn image_put(rgba: [u8], w: u32, h: u32) -> u32 = "sl_image_put"
+    fn image_drop(image: u32) = "sl_image_drop"
+    fn look_put(rgb: [f32], n: u32, range: [f32]) -> u32 = "sl_look_put"
+    fn look_drop(look: u32) = "sl_look_drop"
+    fn render_pixels(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, mut out: [u8]) -> u32 = "sl_render_pixels"
+    fn render_ms() -> f64 = "sl_render_ms"
     fn dev_text(which: u32, mut out: [u8]) -> u64 = "sl_dev_text"
     fn is_stock() -> u32 = "sl_is_stock"
     fn log(line: [u8]) = "sl_log"
     fn bench_scroll() -> u32 = "sl_bench_scroll"
     fn bench_frame(host: u64, seen: u32, missing: u32, at: f64) = "sl_bench_frame"
 }
+
+/// One edit as the shader reads it, `sl_recipe` in C. Made by `Edit.recipe`.
+@repr(C)
+pub struct Recipe {
+    pub geo: [f32; 6] = [0.0; 6]
+    pub v: [f32; 44] = [0.0; 44]
+    pub look_amount: f32 = 0.0
+    pub look: u32 = 0
+}
+
+/// A rectangle of the output picture in pixels, `sl_part` in C.
+@repr(C) @derive(Copy, Eq)
+pub struct Tile { pub x: u32 = 0, pub y: u32 = 0, pub w: u32 = 0, pub h: u32 = 0 }

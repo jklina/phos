@@ -1,0 +1,216 @@
+/// An edit: a small record of settings. The photo itself is never changed.
+/// Formulas and ranges: `docs/image-pipeline.md`.
+namespace safelight
+
+// Settings by number, in the order the shader reads them (native/render.m).
+pub const EXPOSURE: u64 = 0
+pub const CONTRAST: u64 = 1
+pub const HIGHLIGHTS: u64 = 2
+pub const SHADOWS: u64 = 3
+pub const WHITES: u64 = 4
+pub const BLACKS: u64 = 5
+pub const TEMP: u64 = 6
+pub const TINT: u64 = 7
+pub const VIBRANCE: u64 = 8
+pub const SATURATION: u64 = 9
+pub const CLARITY: u64 = 10
+pub const DEHAZE: u64 = 11
+pub const SHARPEN: u64 = 12
+pub const NOISE: u64 = 13
+pub const VIGNETTE: u64 = 14
+pub const GRAIN: u64 = 15
+pub const SHADOW_HUE: u64 = 16
+pub const SHADOW_AMOUNT: u64 = 17
+pub const HIGHLIGHT_HUE: u64 = 18
+pub const HIGHLIGHT_AMOUNT: u64 = 19
+/// The mixer follows: hue, saturation and brightness for each of eight colors.
+pub const MIXER: u64 = 20
+pub const SETTINGS: u64 = 44
+
+pub const CURVE_STEPS: u64 = 1024
+
+/// The name a setting has in saved edits, presets and fixtures.
+pub fn setting_key(ix: u64) -> str {
+    match ix {
+        0 => "exposure", 1 => "contrast", 2 => "highlights", 3 => "shadows", 4 => "whites", 5 => "blacks"
+        6 => "temp", 7 => "tint", 8 => "vibrance", 9 => "saturation", 10 => "clarity", 11 => "dehaze"
+        12 => "sharpen", 13 => "noise", 14 => "vignette", 15 => "grain"
+        16 => "shHue", 17 => "shAmt", 18 => "hiHue", 19 => "hiAmt"
+        _ => {
+            let color = (ix - MIXER) / 3
+            let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
+            "m$color$part"
+        }
+    }
+}
+
+pub fn setting_named(key: str) -> Option<u64> {
+    for ix in 0..SETTINGS {
+        if setting_key(ix) == key { return .Some(ix) }
+    }
+    .None
+}
+
+pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE }
+
+pub fn setting_default(ix: u64) -> f64 {
+    if ix == SHADOW_HUE { 220.0 } else if ix == HIGHLIGHT_HUE { 45.0 } else { 0.0 }
+}
+
+pub fn setting_min(ix: u64) -> f64 {
+    if ix == EXPOSURE { return -4.0 }
+    if ix == SHARPEN || ix == NOISE || (ix >= GRAIN && ix < MIXER) { 0.0 } else { -100.0 }
+}
+
+pub fn setting_max(ix: u64) -> f64 {
+    if ix == EXPOSURE { 4.0 } else if is_hue(ix) { 360.0 } else { 100.0 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct CurvePoint { pub x: f64, pub y: f64 }
+
+/// A part of the straightened photo, in fractions of it.
+@derive(Copy, Eq, Show)
+pub struct Crop { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 1.0, pub h: f64 = 1.0 }
+
+/// An imported color table on top of the other settings.
+@derive(Eq, Show)
+pub struct Look { pub id: str, pub name: str, pub amount: f64 = 100.0 }
+
+@derive(Eq)
+pub struct Edit {
+    pub p: Vec<f64>
+    pub curve: Vec<CurvePoint>
+    pub crop: Crop = Crop {}
+    /// Straightening in degrees, clockwise.
+    pub angle: f64 = 0.0
+    /// Quarter turns clockwise, 0-3.
+    pub rot: u32 = 0
+    pub flip: bool = false
+    pub preset: str = ""
+    pub strength: f64 = 100.0
+    pub look: Option<Look> = .None
+}
+
+pub fn Edit.new() -> Edit {
+    let p: Vec<f64> = []
+    for ix in 0..SETTINGS { p.push(setting_default(ix)) }
+    Edit { p, curve: straight_curve() }
+}
+
+pub fn straight_curve() -> Vec<CurvePoint> { [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }] }
+
+/// Changes one setting, held to its range.
+pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
+    if ix < SETTINGS && std.f64.is_finite(to) { e.p[ix] = std.f64.clamp(to, setting_min(ix), setting_max(ix)) }
+}
+
+/// True when the photo looks as it did before any editing. The preset's name doesn't count.
+pub fn Edit.is_plain(e: Edit) -> bool {
+    let plain = Edit.new()
+    e.p == plain.p && e.curve == plain.curve && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip
+        && e.look is .None
+}
+
+/// Where the edited picture comes from: position `(vx, vy)` in it, 0-1, shows the photo at
+/// `(m[0]*vx + m[2]*vy + m[4], m[1]*vx + m[3]*vy + m[5])`, 0-1 as well.
+@derive(Copy, Show)
+pub struct Geometry { pub m: [f64; 6], pub w: f64, pub h: f64 }
+
+/// The geometry of a `w` by `h` photo. `whole` leaves the crop out, for the crop tool.
+pub fn Edit.geometry(e: Edit, w: u32, h: u32, whole: bool) -> Geometry {
+    let odd = e.rot % 2 == 1
+    let pw = std.num.max(w, 1).to_f64()
+    let ph = std.num.max(h, 1).to_f64()
+    let bw = if odd { ph } else { pw }
+    let bh = if odd { pw } else { ph }
+    let c = if whole { Crop {} } else { e.crop }
+    let o = e.source_of(c, bw, bh, 0.0, 0.0)
+    let i = e.source_of(c, bw, bh, 1.0, 0.0)
+    let j = e.source_of(c, bw, bh, 0.0, 1.0)
+    Geometry {
+        m: [(i.0 - o.0) / pw, (i.1 - o.1) / ph, (j.0 - o.0) / pw, (j.1 - o.1) / ph, o.0 / pw + 0.5, o.1 / ph + 0.5]
+        w: c.w * bw, h: c.h * bh
+    }
+}
+
+/// Undoes crop, straightening, flip and quarter turns, in that order. In photo pixels from its middle.
+priv fn Edit.source_of(e: Edit, c: Crop, bw: f64, bh: f64, vx: f64, vy: f64) -> (f64, f64) {
+    let a = e.angle * std.f64.PI / 180.0
+    let co = std.f64.cos(a)
+    let si = std.f64.sin(a)
+    // Zooms in just enough that no empty corner shows.
+    let z = std.f64.abs(co) + std.f64.abs(si) * std.f64.max(bw / bh, bh / bw)
+    let x0 = (c.x + vx * c.w - 0.5) * bw
+    let y0 = (c.y + vy * c.h - 0.5) * bh
+    let x = (x0 * co + y0 * si) / z
+    let y = (y0 * co - x0 * si) / z
+    if e.flip { x = -x }
+    for _ in 0..e.rot % 4 {
+        let was = x
+        x = y
+        y = -was
+    }
+    (x, y)
+}
+
+/// The picture's size with `long` pixels on its longer side.
+pub fn Geometry.fit(g: Geometry, long: u32) -> (u32, u32) {
+    let l = long.to_f64()
+    let r = g.w / g.h
+    if r >= 1.0 { (whole_px(l), whole_px(l / r)) } else { (whole_px(l * r), whole_px(l)) }
+}
+
+priv fn whole_px(v: f64) -> u32 { std.num.max(std.f64.floor(v + 0.5).to_u32(), 1) }
+
+/// The tone curve at `steps` even steps from 0 to 1: monotone cubic, flat beyond the end points.
+pub fn curve_table(pts: [CurvePoint], steps: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let n = pts.len()
+    if n < 2 {
+        for i in 0..steps { out.push((i.to_f64() / (steps - 1).to_f64()).to_f32()) }
+        return out
+    }
+    let d: Vec<f64> = []
+    for i in 0..n - 1 { d.push((pts[i + 1].y - pts[i].y) / std.f64.max(0.0001, pts[i + 1].x - pts[i].x)) }
+    let m: Vec<f64> = []
+    for i in 0..n {
+        m.push(if i == 0 { d[0] } else if i == n - 1 { d[n - 2] }
+            else if d[i - 1] * d[i] <= 0.0 { 0.0 } else { 2.0 * d[i - 1] * d[i] / (d[i - 1] + d[i]) })
+    }
+    let k: u64 = 0
+    for i in 0..steps {
+        let x = i.to_f64() / (steps - 1).to_f64()
+        let y = if x <= pts[0].x { pts[0].y } else if x >= pts[n - 1].x { pts[n - 1].y } else {
+            while x > pts[k + 1].x { k += 1 }
+            let h = pts[k + 1].x - pts[k].x
+            let t = (x - pts[k].x) / h
+            let t2 = t * t
+            let t3 = t2 * t
+            (2.0 * t3 - 3.0 * t2 + 1.0) * pts[k].y + (t3 - 2.0 * t2 + t) * h * m[k]
+                + (3.0 * t2 - 2.0 * t3) * pts[k + 1].y + (t3 - t2) * h * m[k + 1]
+        }
+        out.push(std.f64.clamp(y, 0.0, 1.0).to_f32())
+    }
+    out
+}
+
+/// What the shader needs to draw `e` on a `w` by `h` photo. `look` is a table given to
+/// `Native.look_put`, or 0.
+pub fn Edit.recipe(e: Edit, g: Geometry, look: u32) -> Recipe {
+    let r = Recipe { look }
+    for i in 0..6 { r.geo[i] = g.m[i].to_f32() }
+    for ix in 0..SETTINGS {
+        r.v[ix] = (if ix == EXPOSURE || is_hue(ix) { e.p[ix] } else { e.p[ix] / 100.0 }).to_f32()
+    }
+    if e.look is .Some(l) && look != 0 { r.look_amount = (l.amount / 100.0).to_f32() }
+    r
+}
+
+/// Draws the `part` of the edited picture, `w` by `h` pixels in all, as 8-bit RGBA.
+/// Empty when the photo is gone or the Mac has no usable graphics chip.
+pub fn develop(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile) -> Vec<u8> needs { Native } {
+    let out: Vec<u8> = std.Vec.filled(part.w.to_u64() * part.h.to_u64() * 4, 0)
+    if Native.render_pixels(image, r, curve, w, h, part, mut out) == 0 { return [] }
+    out
+}
