@@ -210,7 +210,7 @@ priv fn recall_pets(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fa
         let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
         if k != 0 { let _ = s.pets.finds.learn(k, x.data) }
     }
-    for (id, name) in st.pets()? { s.pets.list.push(Pet { id, name: name.clone(), fold: fold(name) }) }
+    for x in st.pets()? { s.pets.list.push(Pet { id: x.id, name: x.name.clone(), fold: fold(x.name), auto: x.auto }) }
     for x in st.animals()? {
         let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
         if k != 0 { s.pets.recall(k, x.nth, x.person, x.sure) }
@@ -280,7 +280,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
                 let f = s.pets.finds.faces[x.face]
                 rows.push(SavedFace { photo: id_of(f.photo), nth: f.nth, person: x.pet, sure: x.yes })
             }
-            let called: Vec<(u32, str)> = [(id, s.pets.name(id)) for id in names]
+            let called: Vec<SavedPet> = [SavedPet { id, name: s.pets.name(id), auto: s.pets.pet(id) is .Some(i) && s.pets.list[i].auto } for id in names]
             st.set_pets(rows, called, merged)?
         }
         .SaveMembers { id, keys, inside } => {
@@ -643,7 +643,7 @@ priv fn meet(mut s: State, mut counted: u64) -> (bool, bool) needs { Native } {
     counted = now
     if s.people.old { s.count_people() }
     // New suggestions would move the ones being answered.
-    if s.pets.old && !(s.source is .Guesses { .. }) { s.count_pets() }
+    if s.pets.old && !(s.source is .Guesses { .. } | .Added { .. }) { s.count_pets() }
     s.pets.old = false
     if s.source is .People | .Person { .. } | .Pets | .Pet { .. } | .Animals || !s.query_fold.is_empty() { s.refresh() }
     (more, true)
@@ -742,7 +742,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 d.save(mut s, t.clone())
             }
             .ReadText { text } => if s.sight.wants(text) { read_text(mut s, mut words, text) }
-            .CopyCommand => Native.copy_text(std.bytes.of_str(s.ai_command).view_of())
+            .CopyPrompt => Native.copy_text(std.bytes.of_str(s.ai_prompt).view_of())
             // An AI app may have moved one out of the archive since the click.
             .DeletePhotos { keys } => if (keys.all { k => s.archived(k) }) { Native.delete_photos(keys) } else { s.deleting = false }
             .ChooseFiles => choose_files(mut s)
@@ -1189,12 +1189,6 @@ priv fn socket_path(data: str) -> str needs { Native } {
     "$dir/ai.sock"
 }
 
-/// What connects Claude Code to this copy of Safelight.
-priv fn connect_command() -> str needs { Native } {
-    let app = app_path()
-    if app.is_empty() { "" } else { "claude mcp add --scope user safelight -- '$app/Contents/MacOS/safelight-mcp'" }
-}
-
 priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Clock } {
     let wake = Native.init()
     if wake < 0 { return 3 }
@@ -1203,7 +1197,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     defer d.close()
     if d.open() { d.load_prefs(mut s) }
     let opening = s.win
-    s.ai_command = connect_command()
+    let app = app_path()
+    if !app.is_empty() { s.ai_prompt = connect_prompt("$app/Contents/MacOS/safelight-mcp") }
     let link = Link { path: socket_path(d.path) }
     defer link.close()
     let told: u32 = 0

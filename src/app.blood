@@ -54,6 +54,8 @@ pub enum Source {
     Pet { id: u32 }
     Guesses { id: u32 }
     Animals
+    /// Photos added to a pet without asking.
+    Added { id: u32 }
 }
 
 @derive(Copy, Eq, Show)
@@ -119,8 +121,8 @@ pub enum Todo {
     /// Folds the typed tags, then calls `State.save_tags`.
     NameTags
     SaveAct { n: u32 }
-    /// Puts the command that connects an AI app on the clipboard.
-    CopyCommand
+    /// Puts the prompt that connects an AI app on the clipboard.
+    CopyPrompt
     /// Asks macOS to move these to Recently Deleted in Photos.
     DeletePhotos { keys: Vec<u32> }
     SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
@@ -133,7 +135,7 @@ pub enum Todo {
     KeepPeople { faces: Vec<u64>, ids: Vec<u32> }
     /// Folds the typed name, then calls `State.name_pet`.
     NamePet
-    /// Saves what the user said about pets, names by id, and that the first of two pets became part of the second.
+    /// Saves what the user said about pets, names and `auto` by id, and that the first of two pets became part of the second.
     KeepPets { told: Vec<Told>, names: Vec<u32>, merged: Option<(u32, u32)> }
     SavePrefs
     /// Loads the photo for editing, and its history.
@@ -216,6 +218,8 @@ pub enum Msg {
     PetName
     /// The selected photos show the pet looked at, or don't.
     PetIs { yes: bool }
+    /// Starts or stops adding clear matches to the pet looked at.
+    PetAuto
     /// Lets AI apps in, or keeps them out.
     AiSwitch
     AiCopy
@@ -334,7 +338,7 @@ pub struct State {
     pub ai: bool = false
     pub ai_trouble: str = ""
     /// What to type to connect one.
-    pub ai_command: str = ""
+    pub ai_prompt: str = ""
     pub acts: Vec<Act> = []
 
     pub dialog: Dialog = .None
@@ -424,7 +428,8 @@ pub fn State.note(s: State) -> str {
         else if s.source is .Person { .. } { "Someone else in a photo? Select it, then choose Not this person." }
         else if s.source is .Pets { "To add a pet, select a few photos of it and give it a name." }
         else if s.source is .Animals { "Select a few photos of one pet, the more different the better." }
-        else if s.source is .Pet { .. } { if s.pets.guesses.is_empty() { "No other photos look like this pet." } else { "Other photos may show this pet too." } }
+        else if s.source is .Pet { .. } { s.pet_note(s.pet()) }
+        else if s.source is .Added { .. } { "Safelight added these. Select right or wrong ones, and say so." }
         else if s.source is .Guesses { .. } { "Best guesses first. Select the right ones, or the wrong ones, and say so." }
         else if s.source is .People && s.people.hidden > 0 { if s.people.hiding { "These are hidden." } else if s.people.hidden == 1 { "1 person is hidden." } else { "${grouped(s.people.hidden)} people are hidden." } }
         else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
@@ -488,6 +493,7 @@ pub fn State.title(s: State) -> str {
         .Pet { id } => s.pets.name(id)
         .Guesses { id } => "Is this ${s.pets.name(id)}?"
         .Animals => "Cats and dogs"
+        .Added { id } => "Added to ${s.pets.name(id)}"
         .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
         .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
@@ -537,7 +543,7 @@ fn State.refilter(mut s: State) {
         return
     }
     let with: Vec<bool> = []
-    if s.source is .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals {
+    if s.source is .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } {
         with = Vec.filled<bool>(s.at.len(), false)
         if s.source is .Person { id } { s.people.mark(id, mut with) } else { s.pets.mark_for(s.source, mut with) }
     }
@@ -562,7 +568,7 @@ fn State.refilter(mut s: State) {
             .All | .Archived | .Duplicates | .Similar => a.shared == 0
             .Screenshots => a.shot == 1 && a.shared == 0
             .People | .Pets => false
-            .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals => with[key.to_u64()]
+            .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => with[key.to_u64()]
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
@@ -729,7 +735,7 @@ fn State.visit(mut s: State, source: Source) {
         s.count_people()
     }
     // A selection made elsewhere would be named or answered for unseen.
-    if source is .Pets | .Pet { .. } | .Guesses { .. } | .Animals {
+    if source is .Pets | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } {
         s.picked.clear()
         s.active = 0
         s.count_pets()
@@ -1199,14 +1205,15 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NotPerson => s.not_person(mut cmds)
         .PetName => s.todo.push(.NamePet)
         .PetIs { yes } => s.pet_is(yes, mut cmds)
+        .PetAuto => s.pet_auto(mut cmds)
         .AiSwitch => {
             s.ai = !s.ai
             s.ai_trouble = ""
             s.todo.push(.SavePrefs)
         }
         .AiCopy => {
-            s.todo.push(.CopyCommand)
-            s.say("Copied", mut cmds)
+            s.todo.push(.CopyPrompt)
+            s.say("Copied. Paste it into your AI app", mut cmds)
         }
         .AiDid { n } => {
             let .Some(ix) = s.act_ix(n) else { return }

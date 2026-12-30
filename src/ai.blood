@@ -557,3 +557,34 @@ priv fn crop_in(v: std.json.Value) -> Option<Crop> fails { Bad } {
     if x + w > 1.0001 || y + h > 1.0001 { fail Bad.Because { why: "The crop goes past the edge of the photo." } }
     .Some(Crop { x, y, w, h }.held())
 }
+
+/// What the user gives an AI app to connect it. It names no app, as each has its own way to add an MCP server.
+/// `program` is the full path of `safelight-mcp`.
+pub fn connect_prompt(program: str) -> str {
+    let path = std.json.encode(program)
+    "Please connect yourself to Safelight, the photo editor on this Mac, so you can help me with my photos.
+
+Safelight has a local MCP server that runs over stdio:
+- Name: safelight
+- Command: $program
+- Arguments: none
+- Environment variables: none
+
+In many apps the entry in the MCP settings looks like this:
+
+{
+  \"mcpServers\": {
+    \"safelight\": {
+      \"command\": $path,
+      \"args\": []
+    }
+  }
+}
+
+1. Add it the way the app you run in does it, with its own command or settings file if that is different. Make it available everywhere, not only in this project, and keep the servers that are already there. If a server called safelight is there already, update its path.
+2. If you can’t change the settings yourself, tell me step by step where to add it. If this app can’t use local MCP servers, say so.
+3. Tell me if I have to restart the app or start a new chat before it works.
+
+Once you are connected, call library_overview and tell me in a few lines what is in my library and what you can do with it. Don’t change any photos until I ask you to. If Safelight says AI access is off, tell me: I turn it on in Safelight, under AI access.
+"
+}

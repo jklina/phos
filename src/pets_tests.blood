@@ -126,11 +126,98 @@ test "pets come back as they were saved" {
     provide { std.sys.SystemFs } {
         let st = Store.in_memory()?
         defer st.close()
-        st.set_pets([told_row("a", 1, true), told_row("b", 1, false), told_row("c", 1, true)], [(1, "Miso")], .None)?
-        st.set_pets([told_row("b", 2, true), told_row("c", 2, false), told_row("d", 2, true)], [(2, "Tofu")], .None)?
+        st.set_pets([told_row("a", 1, true), told_row("b", 1, false), told_row("c", 1, true)], [SavedPet { id: 1, name: "Miso", auto: true }], .None)?
+        st.set_pets([told_row("b", 2, true), told_row("c", 2, false), told_row("d", 2, true)], [SavedPet { id: 2, name: "Tofu", auto: false }], .None)?
         st.set_pets([], [], .Some((2, 1)))?
-        assert st.pets()? == [(1u32, "Miso")].to_vec()
+        let pets = st.pets()?
+        assert pets.len() == 1 && pets[0].id == 1 && pets[0].name == "Miso" && pets[0].auto
         let yes: Vec<str> = [x.photo.clone() for x in st.animals()? if x.sure && x.person == 1]
         assert yes == ["a", "b", "c", "d"].to_vec() && st.animals()?.len() == 4
     }
+}
+
+/// Photos 1 to 12 show cat 1, 13 to 20 cat 2, which looks a little like cat 1 when `alike`, 21 and 22 two of cat 1.
+/// The cat in photo 6 looks a little different.
+priv fn full_zoo(alike: bool) -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..22], [])
+    for k in 1u32..23 {
+        let who: Vec<u64> = if k <= 12 { [1] } else if k <= 20 { [2] } else { [1, 1] }
+        let d = animals_found(who, k.to_u64())
+        if alike && who[0] == 2 { d[10 + 1] = 190 }
+        if k == 6 { d[10 + 3] = 190 }
+        let _ = s.pets.finds.learn(k, d)
+    }
+    s.count_pets()
+    s
+}
+
+priv fn name_all(mut s: State, keys: [u32], name: str) -> u32 {
+    s.visit(.Animals)
+    pick_all(mut s, keys)
+    s.name_pet(name.clone(), name.clone())
+    s.pet()
+}
+
+test "clear matches are added once the user wants it, and can be checked" {
+    let s = full_zoo(false)
+    let id = name_all(mut s, [1, 2, 3, 4], "miso")
+    assert !s.can_add(id) && s.note() == "Confirm 1 more to have clear matches added."
+    let _ = name_all(mut s, [5], "miso")
+    assert s.can_add(id) && s.shown.len() == 5
+    tell_pets(mut s, .PetAuto)
+    // One of the two cats in photos 21 and 22, and none of cat 2.
+    assert s.shown.len() == 14 && s.pets.added_to(id) == 9 && s.toast == "Added 9 photos to miso" && s.source == .Pet { id }
+    assert s.pets.was_added(id, 6) && !s.pets.was_added(id, 1) && !s.shown.contains(13)
+    assert s.todo[s.todo.len() - 1] == .KeepPets { told: [], names: [id], merged: .None }
+    // A wrong one goes and stays away; a right one becomes an example.
+    s.visit(.Added { id })
+    assert s.shown.len() == 9
+    pick_all(mut s, [6])
+    tell_pets(mut s, .PetIs { yes: false })
+    assert s.source == .Added { id } && !s.shown.contains(6) && !s.pets.was_added(id, 6)
+    pick_all(mut s, [7])
+    tell_pets(mut s, .PetIs { yes: true })
+    assert s.toast == "Confirmed 1 photo of miso" && !s.shown.contains(7) && s.pets.list[0].told == 6
+    // Stopping takes away what wasn't confirmed.
+    tell_pets(mut s, .PetAuto)
+    assert s.pets.added_to(id) == 0 && s.shown.len() == 6 && s.shown.contains(7)
+}
+
+test "new photos are added too, and only what the user said is saved" {
+    let s = full_zoo(false)
+    let id = name_all(mut s, [1, 2, 3, 4, 5], "miso")
+    tell_pets(mut s, .PetAuto)
+    let had = s.pets.added_to(id)
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..24], [])
+    let _ = s.pets.finds.learn(23, animals_found([1], 23))
+    let _ = s.pets.finds.learn(24, animals_found([2], 24))
+    s.count_pets()
+    assert s.pets.added_to(id) == had + 1 && s.pets.was_added(id, 23) && !s.pets.was_added(id, 24)
+    for t in s.todo { if t is .KeepPets { told, .. } { for x in told { assert x.face < 5 } } }
+}
+
+test "nothing is added to two pets that look alike" {
+    let s = full_zoo(true)
+    let a = name_all(mut s, [1, 2, 3, 4, 5], "miso")
+    tell_pets(mut s, .PetAuto)
+    assert s.pets.added_to(a) > 0
+    let b = name_all(mut s, [13, 14, 15, 16, 17], "tofu")
+    assert s.pets.added_to(a) == 0 && !s.can_add(b) && s.note() == "Looks much like miso, so none are added for you."
+    // Pets that differ don't get in each other's way.
+    let t = full_zoo(false)
+    let c = name_all(mut t, [1, 2, 3, 4, 5], "miso")
+    tell_pets(mut t, .PetAuto)
+    let d = name_all(mut t, [13, 14, 15, 16, 17], "tofu")
+    tell_pets(mut t, .PetAuto)
+    assert t.pets.added_to(c) == 9 && t.pets.added_to(d) == 3
+}
+
+test "the prompt that connects an AI app has settings that can be read, whatever the path" {
+    let text = connect_prompt("/My \"Apps\"/Safelight.app/Contents/MacOS/safelight-mcp")
+    let from = std.text.find(text, "\n{\n") ?? 0
+    let to = std.text.find(text, "\n}\n") ?? 0
+    let v = std.json.decode<std.json.Value>(text[from + 1..to + 2])?
+    assert std.json.encode(v) == "{\"mcpServers\":{\"safelight\":{\"command\":\"/My \\\"Apps\\\"/Safelight.app/Contents/MacOS/safelight-mcp\",\"args\":[]}}}"
+    assert !std.text.contains(text, "Claude")
 }

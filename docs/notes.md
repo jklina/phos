@@ -16,7 +16,7 @@ In Safelight:
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
 - Search by content guesses. It can miss things or show wrong matches, and reads text in photos poorly. A photo changed in Apple Photos isn't looked at again.
 - People: about 1 face in 170 went to the wrong person in a test with public pictures, mostly of adults facing the camera. Expect more mistakes with children, relatives, and faces turned away. One person can also show up as two; giving both the same name joins them. Safelight can't read the names given in Apple Photos.
-- Pets: in a test with public pictures, naming 3 photos of a cat brought up 92% of its others, and 1 in 4 suggestions was wrong; for dogs 69% and 1 in 30. The photos of one animal were often taken on the same day, so expect less. Only cats and dogs are found. Animals found while suggestions are open are suggested after the next answer.
+- Pets: in a test with public pictures, naming 3 photos of a cat brought up 92% of its others, and 1 in 4 suggestions was wrong; for dogs 69% and 1 in 30. The photos of one animal were often taken on the same day, so expect less. Only cats and dogs are found. Animals found while suggestions are open are suggested after the next answer. Clear matches can be added without asking, once 5 are confirmed. Tried on animals the model was not trained on, with 40 strangers and a second pet, also the most alike one: 99% or more of what was added was right, and it added 60 to 80% of a cat's other photos and 20 to 50% of a dog's. For two pets that look too much alike it adds none. The animals trained on came from the same two collections, so other photos may do worse.
 - Place names aren't shown. Looking them up would send locations off the Mac.
 - Safelight albums can't be renamed or deleted. Undo removes an album an AI app made.
 - Edits can't be moved to another Mac, and there is no backup besides that of the Mac itself.
@@ -45,7 +45,9 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 
 ## Decisions
 
-- Pets are named by hand and suggested, never grouped unasked: telling them apart is much less sure than people.
+- Pets are named by hand and suggested: telling them apart is much less sure than people. The user can have clear matches added for a pet. Those are marked, aren't saved, and never count as examples, so one mistake doesn't lead to more.
+- Avito's pet model (DINOv2-small, 1.9 million photos) was tried in December 2026. At 99% right it added far fewer photos than ours, 43% against 73% for cats and 4% against 52% for dogs, and part of what it was trained on is for research only.
+- The prompt that connects an AI app names no app or model, as every app adds MCP servers its own way.
 - Faces and the names of people and pets stay in Safelight's own data. AI apps get neither, and can't search by them.
 - Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
 - For the user's own Mac. No App Store, accounts, sync or cloud.

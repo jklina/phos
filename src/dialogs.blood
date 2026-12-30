@@ -228,11 +228,10 @@ priv fn ai_access(s: State, mut v: ui.View<Msg>) {
     note(mut v, "where", "A cloud AI such as Claude sends what it looks at to the company that runs it.", MUTED)
     button(mut v, "switch", if s.ai { "Turn off" } else { "Turn on" }, ButtonLook { primary: !s.ai, fill: true }, .AiSwitch)
     if !s.ai_trouble.is_empty() { note(mut v, "bad", s.ai_trouble, ERROR) }
-    if s.ai && !s.ai_command.is_empty() {
+    if s.ai && !s.ai_prompt.is_empty() {
         v.col("connect", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-            note(mut v, "how", "To connect Claude Code, run this once in Terminal:", MUTED)
-            note(mut v, "command", s.ai_command, TEXT)
-            v.row("do", ui.Box {}) { mut v => button(mut v, "copy", "Copy", ButtonLook { symbol: "doc.on.doc" }, .AiCopy) }
+            note(mut v, "how", "To connect an AI app on this Mac, paste this prompt into it. It tells the AI how to connect, or how to help you do it. The app has to support MCP.", MUTED)
+            v.row("do", ui.Box {}) { mut v => button(mut v, "copy", "Copy prompt", ButtonLook { symbol: "doc.on.doc" }, .AiCopy) }
         }
     }
     if !s.acts.is_empty() {

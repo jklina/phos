@@ -264,7 +264,7 @@ fn stage_people(mut s: State, scene: str) needs { Native } {
     }
 }
 
-/// Pets once the cats and dogs were found: "pets", "petguess", "petadd".
+/// Pets once the cats and dogs were found: "pets", "petguess", "petadd", "petauto", "petadded".
 fn stage_pets(mut s: State, scene: str) needs { Native } {
     log("pets: ${s.pets.finds.faces.len()} cats and dogs found in the stock photos")
     s.visit(.Animals)
@@ -278,9 +278,15 @@ fn stage_pets(mut s: State, scene: str) needs { Native } {
     s.only(s.shown[0])
     // In a library of pets with filenames that say which, three of the same.
     let name = s.names[s.shown[0].to_u64()].clone()
-    for k in s.shown { if s.picked.len() < 3 && s.names[k.to_u64()] == name { let _ = s.picked.insert(k) } }
+    for k in s.shown { if s.picked.len() < (if scene.starts_with("peta") { ENOUGH } else { 3 }) && s.names[k.to_u64()] == name { let _ = s.picked.insert(k) } }
     s.name_pet("Miso", "miso")
     log("${s.pets.guesses.len()} suggestions for $name: ${joined([s.names[s.pets.finds.faces[i].photo.to_u64()].clone() for i in s.pets.guesses])}")
+    if scene.starts_with("peta") {
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+        on(mut s, .PetAuto, mut cmds)
+        log("${s.pets.added_to(s.pet())} added to $name: ${joined([s.names[f.photo.to_u64()].clone() for f in s.pets.finds.faces if f.who != 0 && !f.sure])}")
+        if scene == "petadded" { s.visit(.Added { id: s.pet() }) }
+    }
     if scene == "petguess" { s.visit(.Guesses { id: s.pet() }) } else if scene == "pets" { s.visit(.Pets) }
 }
 

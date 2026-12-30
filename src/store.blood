@@ -30,6 +30,8 @@ pub struct SavedSeen { pub photo: str, pub data: Vec<u8> }
 
 /// Who the `nth` face of a photo is, and whether the user said so; see `People`.
 pub struct SavedFace { pub photo: str, pub nth: u32, pub person: u32, pub sure: bool }
+/// `auto`: clear matches are added to it.
+pub struct SavedPet { pub id: u32, pub name: str, pub auto: bool }
 /// Someone with a name or hidden.
 pub struct SavedPerson { pub id: u32, pub name: str, pub hidden: bool }
 
@@ -72,7 +74,7 @@ pub fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error
 /// Makes the tables, and adds the columns that came after the first version.
 priv fn set_up(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec(SCHEMA)?
-    for (table, column) in [("preset", "kind"), ("album", "kind"), ("photo", "archived")] {
+    for (table, column) in [("preset", "kind"), ("album", "kind"), ("photo", "archived"), ("pet", "auto")] {
         if db.query("SELECT 1 FROM sqlite_schema WHERE name = '$table' AND instr(sql, '$column') > 0")?.is_empty() {
             let _ = db.exec("ALTER TABLE $table ADD COLUMN $column INTEGER NOT NULL DEFAULT 0")?
         }
@@ -243,10 +245,9 @@ pub fn Store.people(mut s: Store) -> Vec<SavedPerson> needs { std.sys.Fs } fails
     [SavedPerson { id: int_at(r, 0).to_u32(), name: text_at(r, 1), hidden: int_at(r, 2) == 1 } for r in rows.rows]
 }
 
-/// Every pet's number and name.
-pub fn Store.pets(mut s: Store) -> Vec<(u32, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = s.db.query("SELECT id, name FROM pet ORDER BY id")?
-    [(int_at(r, 0).to_u32(), text_at(r, 1)) for r in rows.rows]
+pub fn Store.pets(mut s: Store) -> Vec<SavedPet> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT id, name, auto FROM pet ORDER BY id")?
+    [SavedPet { id: int_at(r, 0).to_u32(), name: text_at(r, 1), auto: int_at(r, 2) == 1 } for r in rows.rows]
 }
 
 /// Which animals are which pets, with `sure`, or aren't.
@@ -256,9 +257,9 @@ pub fn Store.animals(mut s: Store) -> Vec<SavedFace> needs { std.sys.Fs } fails 
 }
 
 /// Saves all of it or nothing. With `merged` the first pet becomes part of the second.
-pub fn Store.set_pets(mut s: Store, told: [SavedFace], names: [(u32, str)], merged: Option<(u32, u32)>) needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn Store.set_pets(mut s: Store, told: [SavedFace], names: [SavedPet], merged: Option<(u32, u32)>) needs { std.sys.Fs } fails { bsqlite.Error } {
     s.db.transaction(|mut tx| {
-        for (id, name) in names { let _ = tx.exec_params("INSERT OR REPLACE INTO pet(id, name) VALUES(?, ?)", [.Int(id.to_i64()), bsqlite.OwnedVal.text(name)])? }
+        for x in names { let _ = tx.exec_params("INSERT OR REPLACE INTO pet(id, name, auto) VALUES(?, ?, ?)", [.Int(x.id.to_i64()), bsqlite.OwnedVal.text(x.name), .Int(if x.auto { 1 } else { 0 })])? }
         for f in told {
             let _ = tx.exec_params("INSERT OR REPLACE INTO animal(photo, nth, pet, yes) VALUES(?, ?, ?, ?)",
                 [bsqlite.OwnedVal.text(f.photo), .Int(f.nth.to_i64()), .Int(f.person.to_i64()), .Int(if f.sure { 1 } else { 0 })])?

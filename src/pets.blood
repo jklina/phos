@@ -1,6 +1,9 @@
 /// The cats and dogs in the photos. native/faces.m finds them. Telling them apart isn't sure enough to be done
-/// unasked: the user names a pet in a few photos, gets suggestions, and says which are right. AI apps have no
-/// way here.
+/// unasked: the user names a pet in a few photos, gets suggestions, and says which are right. After that the
+/// user can have the clearest matches added. AI apps have no way here.
+///
+/// An animal the user confirmed has `Face.sure`. One that was added has not, isn't saved, and is found again at
+/// each launch; it never counts as an example.
 namespace safelight
 
 pub const PET_MODEL: str = "pets-1"
@@ -17,10 +20,26 @@ priv const PET_LEAST: f32 = 0.3
 /// Suggestions at once. The next ones are better for the answers to these.
 priv const GUESSES_MOST: u64 = 40
 
+/// When an animal is added without asking: how alike it has to be, and by how much more than to any other named
+/// pet. `TOO_ALIKE` is how alike two pets may be before nothing is added to either. Each is for cats, then dogs.
+/// Tried like above, with 5 to 16 photos named, or 8 for dogs, 40 strangers, and the most alike of the other
+/// animals as the second pet: at least 99% of what is added is right. See docs/notes.md.
+priv const CLEAR: [f32; 2] = [0.52, 0.45]
+priv const CLEAR_GAP: f32 = 0.1
+priv const TOO_ALIKE: [f32; 2] = [0.35, 0.25]
+/// Confirmed animals needed before any is added.
+pub const ENOUGH: u64 = 5
+
 pub struct Pet {
     pub id: u32
     pub name: str
     pub fold: str
+    /// The user wants clear matches added.
+    pub auto: bool = false
+    /// Animals the user confirmed, those added since, and a pet that looks too much like this one, 0 for none.
+    pub told: u64 = 0
+    pub added: u64 = 0
+    pub like: u32 = 0
     /// Photos, without archived ones, and the picture to show.
     pub photos: u64 = 0
     pub cover: u64 = 0
@@ -33,6 +52,9 @@ pub struct Pets {
     nos: Set<(u64, u32)> = Set.new()
     /// Counts are out of date.
     pub old: bool = false
+    /// The user said something, so all has to be added anew; otherwise only animals from `tried` on.
+    changed: bool = true
+    tried: u64 = 0
     /// Those shown on the Pets page, in order.
     pub shown: Vec<u32> = []
     /// Animals that may be the pet looked at, one for each photo, best first.
@@ -83,9 +105,103 @@ priv fn Pets.fit(p: Pets, face: u64, yes: [u64], no: [u64]) -> f32 {
     if n == 0 { 0.0 } else { sum / n.to_f32() }
 }
 
+/// How well an animal fits all of `yes`. With more examples it gets likelier that one is alike by chance, so
+/// they are taken in groups of 5 to 9.
+priv fn Pets.fit_all(p: Pets, face: u64, yes: [u64]) -> f32 {
+    let groups = std.num.max(yes.len() / ENOUGH, 1)
+    let sum: f32 = 0.0
+    for g in 0..groups { sum += p.fit(face, [yes[i] for i in 0..yes.len() if i % groups == g], []) }
+    if groups == 0 { 0.0 } else { sum / groups.to_f32() }
+}
+
+priv fn Pets.fit_each(p: Pets, faces: [u64], yes: [u64]) -> f32 {
+    let sum: f32 = 0.0
+    for f in faces { sum += p.fit_all(f, yes) }
+    if faces.is_empty() { 0.0 } else { sum / faces.len().to_f32() }
+}
+
+/// The pet that animal `face` clearly is, by its place in `list`, and how well it fits.
+priv fn Pets.clear(p: Pets, face: u64, yes: Vec<Vec<u64>>) -> Option<(u64, f32)> {
+    let f = p.finds.faces[face]
+    let best: f32 = -1.0
+    let next: f32 = -1.0
+    let at: u64 = 0
+    for i in 0..p.list.len() {
+        if yes[i].is_empty() || p.finds.faces[yes[i][0]].good != f.good || p.nos.contains((face, p.list[i].id)) { continue }
+        let fit = p.fit_all(face, yes[i])
+        if fit > best {
+            next = best
+            best = fit
+            at = i
+        } else if fit > next { next = fit }
+    }
+    if best < CLEAR[f.good.to_u64()] || best - next < CLEAR_GAP { return .None }
+    let x = p.list[at]
+    if !x.adds() || p.is_in(x.id, f.photo) { return .None }
+    let no: Vec<u64> = [n for (n, id) in p.nos.items_view() if id == x.id]
+    if p.fit(face, yes[at], no) <= 0.0 { .None } else { .Some((at, best)) }
+}
+
+/// Clear matches are added to it now.
+priv fn Pet.adds(x: Pet) -> bool { x.auto && x.told >= ENOUGH && x.like == 0 }
+
+/// Adds the clear matches, to at most one animal of each photo for each pet.
+priv fn Pets.settle(mut p: Pets) {
+    let n = p.finds.faces.len()
+    if !p.changed && p.tried == n { return }
+    let yes: Vec<Vec<u64>> = [[] for _ in p.list]
+    for i in 0..n {
+        let f = p.finds.faces[i]
+        if f.who == 0 { continue }
+        if f.sure { if p.pet(f.who) is .Some(at) { yes[at].push(i) } }
+            else if p.changed { p.finds.faces[i].who = 0 }
+    }
+    if p.changed {
+        p.tried = 0
+        for i in 0..p.list.len() {
+            p.list[i].told = yes[i].len()
+            p.list[i].like = 0
+        }
+        for a in 0..yes.len() { for b in a + 1..yes.len() {
+            if yes[a].is_empty() || yes[b].is_empty() { continue }
+            let kind = p.finds.faces[yes[a][0]].good
+            if p.finds.faces[yes[b][0]].good != kind { continue }
+            if std.num.max(p.fit_each(yes[a], yes[b]), p.fit_each(yes[b], yes[a])) < TOO_ALIKE[kind.to_u64()] { continue }
+            p.list[a].like = p.list[b].id
+            p.list[b].like = p.list[a].id
+        } }
+    }
+    p.changed = false
+    let i = p.tried
+    p.tried = n
+    if !(p.list.any { x => x.adds() }) { return }
+    while i < n {
+        let photo = p.finds.faces[i].photo
+        let hits: Vec<(u64, u64, f32)> = []
+        while i < n && p.finds.faces[i].photo == photo {
+            if p.finds.faces[i].who == 0 && p.clear(i, yes) is .Some((at, fit)) {
+                let better = true
+                for h in hits { if h.1 == at && h.2 >= fit { better = false } }
+                if better {
+                    hits.retain { h => h.1 != at }
+                    hits.push((i, at, fit))
+                }
+            }
+            i += 1
+        }
+        for h in hits { p.finds.faces[h.0].who = p.list[h.1].id }
+    }
+}
+
+/// Whether a photo was added to the pet without asking.
+pub fn Pets.was_added(p: Pets, id: u32, key: u32) -> bool {
+    for i in p.finds.faces_of(key) { if p.finds.faces[i].who == id && !p.finds.faces[i].sure { return true } }
+    false
+}
+
 /// Which animals to suggest for pet `id`, one for each photo, best first.
 priv fn Pets.guess(p: Pets, id: u32, skip: u32 -> bool) -> Vec<u64> {
-    let yes: Vec<u64> = [i for i in 0..p.finds.faces.len() if p.finds.faces[i].who == id]
+    let yes: Vec<u64> = [i for i in 0..p.finds.faces.len() if p.finds.faces[i].who == id && p.finds.faces[i].sure]
     let no: Vec<u64> = [f for (f, x) in p.nos.items_view() if x == id]
     if yes.is_empty() { return [] }
     let hits: Vec<(f32, u64)> = []
@@ -111,7 +227,7 @@ priv fn Pets.guess(p: Pets, id: u32, skip: u32 -> bool) -> Vec<u64> {
 /// The animal meant in each of these photos when the user names one pet in all of them: the only one, or the
 /// one most like those in the other photos.
 priv fn Pets.meant(p: Pets, id: u32, keys: [u32]) -> Vec<u64> {
-    let out: Vec<u64> = [i for i in 0..p.finds.faces.len() if id != 0 && p.finds.faces[i].who == id]
+    let out: Vec<u64> = [i for i in 0..p.finds.faces.len() if id != 0 && p.finds.faces[i].who == id && p.finds.faces[i].sure]
     let had = out.len()
     let hard: Vec<u32> = []
     for k in keys {
@@ -139,7 +255,11 @@ priv fn Pets.meant(p: Pets, id: u32, keys: [u32]) -> Vec<u64> {
 /// What the user said in an earlier run.
 pub fn Pets.recall(mut p: Pets, key: u32, nth: u32, id: u32, yes: bool) {
     let .Some(face) = p.finds.nth(key, nth) else { return }
-    if yes { p.finds.faces[face].who = id } else { let _ = p.nos.insert((face, id)) }
+    if yes {
+        p.finds.faces[face].who = id
+        p.finds.faces[face].sure = true
+    } else { let _ = p.nos.insert((face, id)) }
+    p.changed = true
 }
 
 fn Pets.mark(p: Pets, id: u32, mut out: Vec<bool>) {
@@ -151,6 +271,7 @@ fn Pets.mark_for(p: Pets, source: Source, mut out: Vec<bool>) {
     match source {
         .Pet { id } => p.mark(id, mut out)
         .Animals => p.mark(0, mut out)
+        .Added { id } => for f in p.finds.faces { if f.who == id && !f.sure && f.photo.to_u64() < out.len() { out[f.photo.to_u64()] = true } }
         .Guesses { .. } => for i in p.guesses { let k = p.finds.faces[i].photo.to_u64()
             if k < out.len() { out[k] = true } }
         _ => {}
@@ -170,20 +291,25 @@ pub fn Pets.names_in(p: Pets, key: u32) -> Vec<str> { [p.name(p.finds.faces[i].w
 // ---- in the library ----
 
 /// The pet looked at now, 0 for none.
-pub fn State.pet(s: State) -> u32 { match s.source { .Pet { id } | .Guesses { id } => id, _ => 0 } }
+pub fn State.pet(s: State) -> u32 { match s.source { .Pet { id } | .Guesses { id } | .Added { id } => id, _ => 0 } }
 
 /// Counts every pet's photos again, and finds suggestions for the one looked at.
 pub fn State.count_pets(mut s: State) {
     s.pets.old = false
+    s.pets.settle()
     let n = s.pets.list.len()
     let best = Vec.filled<f32>(n, -1.0)
     let was: Vec<u64> = [x.cover for x in s.pets.list]
-    for i in 0..n { s.pets.list[i].photos = 0 }
+    for i in 0..n {
+        s.pets.list[i].photos = 0
+        s.pets.list[i].added = 0
+    }
     for f in 0..s.pets.finds.faces.len() {
         let x = s.pets.finds.faces[f]
         if x.who == 0 || s.asset(x.photo) is .None || s.archived(x.photo) { continue }
         let .Some(i) = s.pets.pet(x.who) else { continue }
         s.pets.list[i].photos += 1
+        if !x.sure { s.pets.list[i].added += 1 }
         let size = x.wide.to_f32() * x.h / std.num.max(x.w, 0.001)
         if size > best[i] {
             best[i] = size
@@ -207,9 +333,11 @@ priv fn State.tell_pet(mut s: State, faces: [u64], id: u32, yes: bool) {
     let told: Vec<Told> = []
     for f in faces {
         s.pets.finds.faces[f].who = if yes { id } else { 0 }
+        s.pets.finds.faces[f].sure = yes
         if yes { let _ = s.pets.nos.remove((f, id)) } else { let _ = s.pets.nos.insert((f, id)) }
         told.push(Told { face: f, pet: id, yes })
     }
+    s.pets.changed = true
     s.todo.push(.KeepPets { told, names: [], merged: .None })
 }
 
@@ -234,6 +362,7 @@ pub fn State.name_pet(mut s: State, move name: str, move fold: str) {
                 if s.pets.finds.faces[f].who != same { let _ = s.pets.nos.insert((f, same)) }
             } }
             s.pets.list.retain { x => x.id != id }
+            s.pets.changed = true
             s.todo.push(.KeepPets { told: [], names: [], merged: .Some((id, same)) })
             s.to_say = "Added to ${s.pets.name(same)}"
             s.dialog = .None
@@ -268,14 +397,46 @@ pub fn State.pet_is(mut s: State, yes: bool, mut cmds: ui.Cmds<Msg>) {
     let id = s.pet()
     let keys = s.chosen()
     let guessing = s.source is .Guesses { .. }
-    let faces: Vec<u64> = if guessing { [i for i in s.pets.guesses if keys.contains(s.pets.finds.faces[i].photo)] } else { [i for i in 0..s.pets.finds.faces.len() if s.pets.finds.faces[i].who == id && keys.contains(s.pets.finds.faces[i].photo)] }
+    let checking = s.source is .Added { .. }
+    let faces: Vec<u64> = if guessing { [i for i in s.pets.guesses if keys.contains(s.pets.finds.faces[i].photo)] } else { [i for i in 0..s.pets.finds.faces.len() if s.pets.finds.faces[i].who == id && !(checking && s.pets.finds.faces[i].sure) && keys.contains(s.pets.finds.faces[i].photo)] }
     if id == 0 || faces.is_empty() { return }
     s.tell_pet(faces, id, yes)
     let name = s.pets.name(id)
-    s.say(if yes { "Added ${photos_text(faces.len())} to $name" } else if guessing { "${photos_text(faces.len())} won’t be suggested for $name again" } else { "Took ${photos_text(faces.len())} away from $name" }, mut cmds)
+    s.say(if yes && checking { "Confirmed ${photos_text(faces.len())} of $name" } else if yes { "Added ${photos_text(faces.len())} to $name" } else if guessing { "${photos_text(faces.len())} won’t be suggested for $name again" } else { "Took ${photos_text(faces.len())} away from $name" }, mut cmds)
     s.count_pets()
-    if guessing { s.visit(if s.pets.guesses.is_empty() { .Pet { id } } else { .Guesses { id } }) } else if s.pets.shown.contains(id) { s.visit(.Pet { id }) } else { s.visit(.Pets) }
+    if guessing { s.visit(if s.pets.guesses.is_empty() { .Pet { id } } else { .Guesses { id } }) } else if checking && s.pets.added_to(id) > 0 { s.visit(.Added { id }) } else if s.pets.shown.contains(id) { s.visit(.Pet { id }) } else { s.visit(.Pets) }
 }
+
+/// Photos added to the pet without asking.
+pub fn Pets.added_to(p: Pets, id: u32) -> u64 { if p.pet(id) is .Some(i) { p.list[i].added } else { 0 } }
+
+/// Adds clear matches to the pet looked at from now on, or stops and takes away the ones not confirmed.
+pub fn State.pet_auto(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let id = s.pet()
+    let .Some(i) = s.pets.pet(id) else { return }
+    let had = s.pets.list[i].added
+    s.pets.list[i].auto = !s.pets.list[i].auto
+    s.pets.changed = true
+    s.todo.push(.KeepPets { told: [], names: [id], merged: .None })
+    s.visit(.Pet { id })
+    let name = s.pets.name(id)
+    let n = s.pets.added_to(id)
+    s.say(if !s.pets.list[i].auto { if had == 0 { "No photos will be added to $name" } else { "Took ${photos_text(had)} away from $name again" } } else if n == 0 { "No clear matches for $name yet" } else { "Added ${photos_text(n)} to $name" }, mut cmds)
+}
+
+/// The line above the photos of a pet.
+fn State.pet_note(s: State, id: u32) -> str {
+    let .Some(i) = s.pets.pet(id) else { return "" }
+    let x = s.pets.list[i]
+    if x.like != 0 && x.told >= ENOUGH { "Looks much like ${s.pets.name(x.like)}, so none are added for you." }
+        else if x.adds() { "Clear matches are added for you." }
+        else if x.told >= ENOUGH { "Safelight can add clear matches now." }
+        else if s.pets.guesses.is_empty() { "No other photos look like this pet." }
+        else { "Confirm ${ENOUGH - x.told} more to have clear matches added." }
+}
+
+/// Whether the user can have clear matches added to the pet.
+fn State.can_add(s: State, id: u32) -> bool { s.pets.pet(id) is .Some(i) && !s.pets.list[i].auto && s.pets.list[i].told >= ENOUGH && s.pets.list[i].like == 0 }
 
 /// Where the picture of the pet with this key in the grid is.
 pub fn State.pet_face(s: State, key: u32) -> Option<Face> {
