@@ -101,6 +101,7 @@ static void read_library(void) {
         it->w = (uint32_t)a.pixelWidth;
         it->h = (uint32_t)a.pixelHeight;
         it->favorite = a.favorite;
+        it->shot = (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) != 0;
         [items addObject:it];
         by[@(it->key)] = it;
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -187,7 +188,7 @@ static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
 }
 @end
 
-// Developer library: a file with "path <tab> yyyy-mm-dd <tab> favorite 0/1 <tab> name" lines, repeated
+// Developer library: a file with "path <tab> yyyy-mm-dd <tab> favorite 0/1 <tab> name" lines (and <tab> 1 for a screenshot), repeated
 // up to -stock-count photos. It never touches Photos.
 static BOOL read_stock(void) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
@@ -210,6 +211,7 @@ static BOOL read_stock(void) {
         it->date = [df dateFromString:f[1]];
         it->favorite = f[2].boolValue;
         it->name = f[3];
+        it->shot = f.count > 4 && f[4].boolValue;
         it->w = [p[(id)kCGImagePropertyPixelWidth] unsignedIntValue];
         it->h = [p[(id)kCGImagePropertyPixelHeight] unsignedIntValue];
         if ([p[(id)kCGImagePropertyOrientation] intValue] > 4) { uint32_t t = it->w; it->w = it->h; it->h = t; }
@@ -222,7 +224,7 @@ static BOOL read_stock(void) {
     NSMutableDictionary *by = [NSMutableDictionary dictionaryWithCapacity:n];
     for (NSUInteger i = 0; i < n; i++) {
         SLItem *b = base[i % base.count], *it = [SLItem new];
-        it->path = b->path; it->date = b->date; it->favorite = b->favorite; it->name = b->name;
+        it->path = b->path; it->date = b->date; it->favorite = b->favorite; it->name = b->name; it->shot = b->shot;
         it->w = b->w; it->h = b->h;
         it->lid = [NSString stringWithFormat:@"stock/%lu", i];
         it->key = id_for(g_key_of, it->lid);
@@ -264,7 +266,7 @@ uint64_t sl_library_copy(sl_asset *out, uint64_t cap) {
     uint64_t i = 0;
     for (SLItem *it in items) {
         if (i >= cap) break;
-        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite};
+        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite, it->shot};
     }
     return items.count;
 }

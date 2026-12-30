@@ -16,7 +16,7 @@ priv const FIT_BEHIND: f32 = 0.09
 priv const FLYING_MOST: u64 = 96
 priv const FLYING_LOW: u64 = 48
 /// Descriptions remembered.
-priv const HEARD_MOST: u64 = 24
+priv const HEARD_MOST: u64 = 40
 /// Fewer letters than this say too little.
 pub const DESCRIBED_LEAST: u64 = 3
 
@@ -50,6 +50,8 @@ pub struct Sight {
     ranks: Vec<u32> = []
     ranks_text: str = ""
     ranks_rows: u64 = 0
+    /// What `stray` said before, by key: 1 no, 2 yes.
+    strays: Vec<u8> = []
 }
 
 // ---- the photos ----
@@ -151,7 +153,10 @@ pub fn Sight.hear(mut g: Sight, ask: u32, move v: Vec<f32>) -> str {
     if v.is_empty() { g.broken = true }
     g.heard.push(Heard { text: text.clone(), v })
     if g.heard.len() > HEARD_MOST {
-        let old = g.heard[0].text.clone()
+        // The signs of a screenshot stay.
+        let signs = shot_signs()
+        let old = ""
+        for h in g.heard { if old.is_empty() && !signs.contains(h.text) { old = h.text.clone() } }
         g.heard.retain { h => h.text != old }
     }
     text
@@ -197,6 +202,62 @@ pub fn by_fit(keys: [u32], ranks: [u32]) -> Vec<u32> {
     // The sort keeps the order of equals.
     all.sort_by { (a: (u32, u32), b: (u32, u32)) -> std.Ordering => b.0.cmp(a.0) }
     [x.1 for x in all]
+}
+
+// ---- accidental screenshots ----
+
+/// How many of `shot_signs` tell of a screenshot nobody meant to take. The others are worth keeping.
+priv const SIGNS_STRAY: u64 = 4
+/// How well one of the first has to fit, and how much better than all others. Tried on drawn screens:
+/// lock and home screens fit 0.29 or more and are 0.02 ahead, others fit 0.26 at most and are behind.
+priv const STRAY_LEAST: f32 = 0.28
+priv const STRAY_AHEAD: f32 = 0.01
+
+/// What a screenshot may show, as descriptions for the model.
+pub fn shot_signs() -> Vec<str> {
+    [
+        "a phone lock screen", "a lock screen with a big clock and notifications",
+        "a phone home screen with app icons", "a home screen with rows of app icons",
+        "a screenshot of a conversation", "a screenshot of a web page", "a screenshot of an article",
+        "a screenshot of a map", "a screenshot of a receipt", "a screenshot of a photo",
+        "a screenshot of a video", "a screenshot of a music player", "a screenshot of a settings menu",
+        "a screenshot of a game", "a screenshot of an app",
+    ]
+}
+
+/// Whether all signs have been turned into numbers.
+pub fn Sight.knows_signs(g: Sight) -> bool {
+    for t in shot_signs() { if !g.knows(t) { return false } }
+    true
+}
+
+/// Which of `keys`, all screenshots, look accidental: a lock screen, a home screen or a blank one.
+pub fn Sight.strays(mut g: Sight, keys: [u32]) -> Vec<bool> {
+    let signs: Vec<Vec<f32>> = []
+    for t in shot_signs() { for h in g.heard { if h.text == t && h.v.len() == SIGHT_N { signs.push(h.v.clone()) } } }
+    let ready = signs.len() == shot_signs().len()
+    let out: Vec<bool> = []
+    for key in keys {
+        let k = key.to_u64()
+        while g.strays.len() <= k { g.strays.push(0) }
+        if g.strays[k] == 0 && g.has(key) {
+            if g.prints.blank(key) { g.strays[k] = 2 } else if ready {
+                let r = g.row_at[k].to_u64() - 1
+                let row = g.rows[r * SIGHT_N..(r + 1) * SIGHT_N]
+                let stray: f32 = -1.0
+                let other: f32 = -1.0
+                for i in 0..signs.len() {
+                    let sum: f32 = 0.0
+                    for j in 0..SIGHT_N { sum += (row[j].to_f32() - 128.0) * signs[i][j] }
+                    let fit = sum / g.long[r]
+                    if i < SIGNS_STRAY { stray = std.f32.max(stray, fit) } else { other = std.f32.max(other, fit) }
+                }
+                g.strays[k] = if stray >= STRAY_LEAST && stray - other >= STRAY_AHEAD { 2 } else { 1 }
+            }
+        }
+        out.push(g.strays[k] == 2)
+    }
+    out
 }
 
 // ---- words ----

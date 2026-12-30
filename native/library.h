@@ -10,7 +10,7 @@
     NSString *path, *name;  // only for the developer stock library
     NSDate *date;
     uint32_t w, h;
-    BOOL favorite;
+    BOOL favorite, shot;    // shot: a screenshot
 }
 @end
 

@@ -13,21 +13,38 @@ priv const APART_ALL: u32 = 864
 priv const APART_ONE: u32 = 10
 /// Pictures with less between their darkest and lightest shade are too plain to tell apart.
 priv const PLAIN: u8 = 16
+/// Rows and columns of a print, and how much a blank screen may differ within itself.
+priv const PRINT_SIDE: u64 = 24
+priv const BLANK: u8 = 3
 
 pub struct Prints {
     shades: Vec<u8> = []
     pub keys: Vec<u32> = []
-    has: Vec<bool> = []
+    /// Where each key's shades are, plus 1.
+    at: Vec<u32> = []
 }
 
-pub fn Prints.has(p: Prints, key: u32) -> bool { key.to_u64() < p.has.len() && p.has[key.to_u64()] }
+pub fn Prints.has(p: Prints, key: u32) -> bool { key.to_u64() < p.at.len() && p.at[key.to_u64()] != 0 }
 
 pub fn Prints.learn(mut p: Prints, key: u32, data: [u8]) {
     if data.len() != PRINT_N || p.has(key) { return }
-    while p.has.len() <= key.to_u64() { p.has.push(false) }
-    p.has[key.to_u64()] = true
+    while p.at.len() <= key.to_u64() { p.at.push(0) }
     p.keys.push(key)
+    p.at[key.to_u64()] = p.keys.len().to_u32()
     for b in data { p.shades.push(b) }
+}
+
+/// Whether a screenshot has nothing on it but the line at the top and the bar at the bottom.
+pub fn Prints.blank(p: Prints, key: u32) -> bool {
+    if !p.has(key) { return false }
+    let i = (p.at[key.to_u64()].to_u64() - 1) * PRINT_N
+    let lo: u8 = 255
+    let hi: u8 = 0
+    for b in p.shades[i + 2 * PRINT_SIDE..i + PRINT_N - PRINT_SIDE] {
+        lo = std.num.min(lo, b)
+        hi = std.num.max(hi, b)
+    }
+    hi - lo < BLANK
 }
 
 priv fn same(a: [u8], b: [u8]) -> bool {
@@ -187,16 +204,25 @@ pub fn State.in_sets(s: State, sets: [Vec<u32>], keys: [u32]) -> (Vec<u32>, Vec<
 
 /// Selects all but the first of each set, except photos the user did something with. Says how it went.
 pub fn State.pick_extras(mut s: State) -> str {
+    let keys: Vec<u32> = []
+    let next: u64 = 0
+    for i in 0..s.shown.len() {
+        if next < s.starts.len() && s.starts[next] == i { next += 1 } else { keys.push(s.shown[i]) }
+    }
+    s.pick_uncared(keys, "Every extra has", "No extras here")
+}
+
+/// Selects the screenshots that look accidental, without those the user did something with.
+pub fn State.pick_strays(mut s: State) -> str {
+    let keys: Vec<u32> = [s.shown[i] for i in 0..std.num.min(s.strays, s.shown.len())]
+    s.pick_uncared(keys, "All of them have", "None look accidental")
+}
+
+priv fn State.pick_uncared(mut s: State, keys: [u32], all: str, none: str) -> str {
     let picked: Set<u32> = Set.new()
     let first: u32 = 0
     let left: u64 = 0
-    let next: u64 = 0
-    for i in 0..s.shown.len() {
-        if next < s.starts.len() && s.starts[next] == i {
-            next += 1
-            continue
-        }
-        let k = s.shown[i]
+    for k in keys {
         if s.cared_for(k) {
             left += 1
             continue
@@ -204,7 +230,7 @@ pub fn State.pick_extras(mut s: State) -> str {
         if first == 0 { first = k }
         let _ = picked.insert(k)
     }
-    if first == 0 { return if left > 0 { "Every extra has your stars, tags, album or edits. Select them yourself if you don’t need them." } else { "No extras here" } }
+    if first == 0 { return if left > 0 { "$all your stars, tags, album or edits. Select them yourself if you don’t need them." } else { none.clone() } }
     let n = picked.len()
     s.only(first)
     s.picked = move picked

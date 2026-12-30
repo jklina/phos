@@ -39,6 +39,8 @@ pub enum Source {
     Duplicates
     /// Shots of the same scene, taken one after the other.
     Similar
+    /// What Photos says is a screenshot, those that look accidental first.
+    Screenshots
     /// An album in Photos, which Safelight can only show.
     Album { id: u32 }
     /// An album made in Safelight.
@@ -161,6 +163,8 @@ pub enum Msg {
     SeeSwitch
     /// Selects all but the best of each set of copies.
     PickExtras
+    /// Selects the screenshots that look accidental.
+    PickStrays
     /// Archives the photos next to the selected ones in their sets.
     KeepPicked
     /// Rates one photo; its current rating again clears it.
@@ -262,6 +266,9 @@ pub struct State {
     /// Similar shots, found along with the copies, and how many photos that is.
     pub shots: Vec<Vec<u32>> = []
     pub similar: u64 = 0
+    /// Screenshots, and how many at the start of `shown` look accidental.
+    pub screenshots: u64 = 0
+    pub strays: u64 = 0
     /// Where each set starts in `shown`, when it is grouped.
     pub starts: Vec<u64> = []
 
@@ -368,7 +375,17 @@ pub fn State.note(s: State) -> str {
     if s.source is .Archived { "Hidden everywhere else in Safelight, still in Apple Photos. Deleted ones stay in Recently Deleted there for about 30 days." }
         else if s.source is .Duplicates { if s.shown.is_empty() { "" } else { "The same picture more than once. The one to keep comes first." } }
         else if s.source is .Similar { if s.shown.is_empty() { "" } else { "Taken close together. Select the ones to keep in a row." } }
+        else if s.source is .Screenshots { s.stray_note() }
         else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
+}
+
+priv fn State.stray_note(s: State) -> str {
+    if s.shown.is_empty() || s.sight.broken { return "" }
+    if !s.sight.knows_signs() { return "Checking which ones look accidental…" }
+    let more = if s.sight.left > 0 { " Safelight hasn’t looked at all photos yet." } else { "" }
+    if s.strays == 0 { return "None of these look accidental.$more" }
+    let look = if s.strays == 1 { "looks accidental and comes" } else { "look accidental and come" }
+    "${grouped(s.strays)} $look first: lock screens, home screens and blank ones.$more"
 }
 
 // ---- lookups ----
@@ -415,6 +432,7 @@ pub fn State.title(s: State) -> str {
         .Archived => "Archived"
         .Duplicates => "Duplicates"
         .Similar => "Similar shots"
+        .Screenshots => "Screenshots"
         .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
         .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
@@ -463,6 +481,7 @@ fn State.refilter(mut s: State) {
         let .Some(a) = s.asset(key) else { continue }
         let keep = match s.source {
             .All | .Archived | .Duplicates | .Similar => true
+            .Screenshots => a.shot == 1
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
@@ -493,6 +512,17 @@ fn State.refilter(mut s: State) {
         for k in by_fit(alike, ranks) { keys.push(k) }
     }
     s.starts.clear()
+    s.strays = 0
+    if s.source is .Screenshots && !keys.is_empty() {
+        for t in shot_signs() { if s.sight.wants(t) { s.todo.push(.ReadText { text: t.clone() }) } }
+        let stray = s.sight.strays(keys)
+        let first: Vec<u32> = [keys[i] for i in 0..keys.len() if stray[i]]
+        let rest: Vec<u32> = [keys[i] for i in 0..keys.len() if !stray[i]]
+        s.strays = first.len()
+        if !first.is_empty() && !rest.is_empty() { s.starts = [0, first.len()] }
+        keys = move first
+        for k in rest { keys.push(k) }
+    }
     if s.source is .Duplicates | .Similar {
         let (sets, starts) = s.in_sets(if s.source is .Similar { s.shots } else { s.twins }, keys)
         keys = move sets
@@ -526,15 +556,18 @@ fn State.recount(mut s: State) {
     let picks: u64 = 0
     let rejected: u64 = 0
     let archive: u64 = 0
+    let shots: u64 = 0
     for a in s.assets {
         if s.archived(a.key) {
             archive += 1
             continue
         }
         if s.favorite(a.key) { fav += 1 }
+        if a.shot == 1 { shots += 1 }
         match s.mark(a.key).flag { .Pick => picks += 1, .Reject => rejected += 1, .None => {} }
     }
     s.favorites = fav
+    s.screenshots = shots
     s.picks = picks
     s.rejected = rejected
     s.archive = archive
@@ -854,6 +887,7 @@ pub fn State.found(mut s: State, move fold: str) {
 pub fn State.heard(mut s: State, ask: u32, move v: Vec<f32>) {
     let text = s.sight.hear(ask, move v)
     if !text.is_empty() && text == s.query_fold { s.start_over() }
+        else if s.source is .Screenshots && s.sight.knows_signs() { s.refresh() }
 }
 
 // ---- messages ----
@@ -990,6 +1024,10 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Search { text } => s.query = move text  // `main.blood` folds it and calls `State.found`
         .PickExtras => {
             let news = s.pick_extras()
+            s.say(news, mut cmds)
+        }
+        .PickStrays => {
+            let news = s.pick_strays()
             s.say(news, mut cmds)
         }
         .KeepPicked => s.keep_picked(mut cmds)

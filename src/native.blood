@@ -38,7 +38,7 @@ pub const DEPTH_FIRST: u32 = 3
 
 /// One photo, `sl_asset` in C. `key` is 1 and up and lasts until the app quits.
 @repr(C) @derive(Copy, Eq)
-pub struct Asset { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub favorite: u32 = 0 }
+pub struct Asset { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub favorite: u32 = 0, pub shot: u32 = 0 }
 
 @repr(C) @derive(Copy, Eq)
 pub struct AlbumHead { pub id: u32 = 0, pub count: u32 = 0, pub title_len: u32 = 0 }

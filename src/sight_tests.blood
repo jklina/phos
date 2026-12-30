@@ -101,3 +101,65 @@ test "fewer photos at once on a small, warm or saving Mac" {
         assert Native.seen_workers(18, 2, 0) == 1 && Native.seen_workers(18, 3, 0) == 0
     }
 }
+
+/// Photos 1 to 6 are screenshots: 1 and 4 lock screens, 2 a chat, 3 blank, 5 not looked at yet, 6 a bit
+/// of both. Photo 7 looks like a lock screen but is a photo.
+priv fn screens() -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1170, h: 2532, shot: if i < 6 { 1 } else { 0 } } for i in 0u32..7], [])
+    let lively: Vec<u8> = [(i % 90).to_u8() for i in 0..PRINT_N]
+    // The clock at the top doesn't count.
+    let empty: Vec<u8> = [if i < 40 { 90 } else { 20 } for i in 0..PRINT_N]
+    for k in 1u32..8 {
+        if k == 5 { continue }
+        let v = Vec.filled<f32>(SIGHT_N, 0.0)
+        let (stray, other): (f32, f32) = match k { 1 => (0.32, 0.25), 4 => (0.3, 0.27), 6 => (0.3, 0.3), 7 => (0.33, 0.2), _ => (0.2, 0.3) }
+        v[0] = stray
+        v[1] = other
+        v[2] = std.f32.sqrt(1.0 - stray * stray - other * other)
+        s.sight.learn(k, pack_seen(v))
+        s.sight.prints.learn(k, if k == 3 { empty } else { lively })
+    }
+    s.source = .Screenshots
+    s.refresh()
+    s
+}
+
+/// Answers all that was asked for: the first signs point one way and the others another.
+priv fn answer(mut s: State) {
+    let signs = shot_signs()
+    for i in 0..signs.len() {
+        let ask = s.sight.ask(signs[i])
+        s.heard(ask, arrow(if i < 4 { 0 } else { 1 }, 3, 0.0))
+    }
+}
+
+test "screenshots that look accidental come first, once the model has said so" {
+    let s = screens()
+    let asked: Vec<str> = []
+    for t in s.todo { if t is .ReadText { text } { asked.push(text.clone()) } }
+    assert s.screenshots == 6 && asked == shot_signs()
+    // Blank ones are known without the model.
+    assert s.shown == [3, 6, 5, 4, 2, 1] && s.strays == 1
+    answer(mut s)
+    assert s.shown == [4, 3, 1, 6, 5, 2] && s.strays == 3 && s.starts == [0, 3]
+    // Many searches later the signs are still there.
+    for i in 0..60 {
+        let ask = s.sight.ask("text $i")
+        s.heard(ask, arrow(2, 3, 0.0))
+    }
+    assert s.sight.knows_signs() && s.sight.knows("text 59") && !s.sight.knows("text 1")
+}
+
+test "selecting accidental screenshots leaves out what the user did something with" {
+    let s = screens()
+    answer(mut s)
+    s.marks[4] = Mark { rating: 5 }
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .PickStrays, mut cmds)
+    assert s.picked.len() == 2 && s.picked.contains(1) && s.picked.contains(3)
+    s.archive(mut cmds)
+    assert s.shown == [4, 6, 5, 2] && s.strays == 1 && s.screenshots == 4
+    on(mut s, .PickStrays, mut cmds)
+    assert !s.archived(4)
+}

@@ -17,7 +17,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 10 | Portrait depth, fog, lamp | Built; needs the user's checks below |
 | 11 | AI access, titles, tags, the archive | Built; needs the user's checks below |
 | 12 | Search by content | Built; needs a try on the user's library |
-| 13 | Duplicates, similar shots | Built; needs a try on the user's library |
+| 13 | Duplicates, similar shots, screenshots | Built; needs a try on the user's library |
 
 ## 0. Setup
 
@@ -324,6 +324,8 @@ Photos are found by what is in them, with MobileCLIP-S2 on this Mac. `native/sea
 - A large library takes 0.1 seconds to compare.
 - Very plain pictures, such as a blank page, are never called copies.
 - Similar shots use the search model: 0.88 alike to the shot before, 0.82 to the first of the set, at most 60 seconds after the one before. Moved and closer versions of the stock photos score 0.87 and more, different scenes up to 0.79. Set on made-up retakes, not real bursts, so it may need tuning.
+- Accidental screenshots are told by the search model, which compares each with 4 descriptions of lock and home screens and 11 of others, or by being blank. Set on 44 drawn phone screens (20 accidental), not real ones: the 18 lock and home screens are ahead by 0.02 or more, all others behind. Other accidents, such as a half-scrolled page, aren't recognized.
+- Two screenshots that differ in a few small letters, such as two receipts of the same layout, can count as copies under Duplicates.
 - Photos shows apps only the chosen frame of a camera burst, so its other frames don't appear.
 - Core ML sometimes throws "Failed to add operation to E5 stream" on the graphics chip when the Mac is busy just after a build. That crashed a test, and could have crashed the app. Both models now try once more without the graphics chip. The cause wasn't found; the second try was tested by forcing the error.
 
