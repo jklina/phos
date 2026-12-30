@@ -218,7 +218,7 @@ void sl_menu_bar(uint64_t on, uint64_t marks) {
         FILL(app, 1, {0}, {37, @"AI Access…"}, {0});
         FILL(edit, edit.numberOfItems, {0}, {26, @"Copy Edits"}, {27, @"Paste Edits"}, {28, @"Reset Edits"}, {0}, {8, @"Find", @"f", CMD});
         FILL(view, 0, {4, @"Library", @"1", CMD}, {5, @"Edit", @"2", CMD}, {6, @"Presets", @"3", CMD}, {0},
-             {7, @"Sidebar", @"s", CMD | OPT}, {9, @"Original"}, {10, @"Compare"}, {11, @"Zoom 2×"}, {0});
+             {7, @"Sidebar", @"s", CMD | OPT}, {9, @"Original"}, {10, @"Compare"}, {11, @"Zoom In", @"+", CMD}, {39, @"Zoom Out", @"-", CMD}, {0});
         FILL(add_menu(bar, 1, @"File"), 0, {1, @"Import Presets and Looks…", @"i", CMD}, {2, @"New Album…", @"n", CMD | SHIFT}, {0}, {3, @"Export…", @"e", CMD});
         FILL(add_menu(bar, 4, @"Photo"), 0, {12, @"No Stars"}, {13, @"1 Star"}, {14, @"2 Stars"}, {15, @"3 Stars"}, {16, @"4 Stars"}, {17, @"5 Stars"}, {0},
              {18, @"Pick"}, {19, @"Reject"}, {20, @"Remove Flag"}, {21, @"Favorite in Safelight"}, {22, @"Add to Album…"}, {35, @"Rename…"}, {36, @"Tags…"}, {34, @"Archive"}, {0},

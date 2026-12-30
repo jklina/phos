@@ -252,6 +252,15 @@ test "dragging a slider in Edit changes the photo in one undoable step" {
     assert r.s.desk.edit.is_plain() && r.s.desk.steps.len() == 3
 }
 
+test "the zoom keys work in Edit and while repairing" {
+    let r = edit_rig()
+    r.key(.Char { ch: '=' }, ui.Mods { cmd: true })
+    assert r.s.desk.zoom == ZOOM_STEP && r.s.zoomed()
+    r.key(.Char { ch: 'q' }, ui.Mods {})
+    r.key(.Char { ch: '=' }, ui.Mods { cmd: true })
+    assert r.s.desk.mending && r.s.desk.zoom == ZOOM_STEP * ZOOM_STEP
+}
+
 test "typing in a number field, then clicking elsewhere, is one step" {
     let r = edit_rig()
     let y = TOP_H + HIST_H + 40.0 + 52.0 + 16.0

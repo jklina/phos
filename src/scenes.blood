@@ -167,7 +167,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     step(mut s, .Compare)
     s.desk.folds = [false, false, false, true, false, false, false, false, false, false, true]
     if scene == "editzoom" {
-        step(mut s, .Zoom)
+        step(mut s, .Zoom { to: 2.0 })
         step(mut s, .Pan { dx: 120.0, dy: -300.0 })
     }
     if scene == "editlibrary" {

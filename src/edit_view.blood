@@ -34,6 +34,8 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Down, more, act(.Stretch { dx: 0.0, dy: 0.01 }))
         return
     }
+    // ⌘+ is in the menu; this is the same key without Shift.
+    v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, act(.Zoom { to: s.desk.zoom * ZOOM_STEP }))
     if s.desk.mending {
         v.key(.Enter, ui.Mods {}, act(.Mend))
         v.key(.Escape, ui.Mods {}, act(if s.desk.fixing != 0 { .MendStop } else { .Mend }))
@@ -264,7 +266,7 @@ priv fn bar(mut v: ui.View<Msg>) -> ui.Box {
 priv fn tools(s: State, mut v: ui.View<Msg>) {
     v.row("tools", bar(mut v)) { mut v =>
         let bare = s.film_w() < 800.0
-        let tight = s.film_w() < 660.0
+        let tight = s.film_w() < 700.0
         button(mut v, "undo", "Undo", ButtonLook { symbol: "arrow.uturn.backward", off: !s.can_undo(), bare }, act(.Undo))
         button(mut v, "redo", "Redo", ButtonLook { symbol: "arrow.uturn.forward", off: !s.can_redo(), bare }, act(.Redo))
         v.space()
@@ -272,13 +274,22 @@ priv fn tools(s: State, mut v: ui.View<Msg>) {
         button(mut v, "mend", "Repair", ButtonLook { symbol: "bandage", bare: tight }, act(.Mend))
         button(mut v, "original", "Original", ButtonLook { symbol: "photo", lit: s.desk.original }, act(.Original))
         button(mut v, "compare", "Compare", ButtonLook { symbol: "square.split.2x1", lit: s.desk.compare }, act(.Compare))
-        button(mut v, "zoom", "Zoom 2×", ButtonLook { symbol: "plus.magnifyingglass", lit: s.desk.zoom }, act(.Zoom))
+        zoom_tool(s, mut v)
         // In a narrow window the divider is dragged on the photo only.
-        let room = std.num.min(270.0, s.film_w() - 785.0)
+        let room = std.num.min(270.0, s.film_w() - 865.0)
         if s.desk.compare && room >= 80.0 {
             words(mut v, "Divider", 13.0, ui.FACE_REGULAR, TEXT)
             slider(mut v, "divider", "Divider", (s.desk.wipe * 100.0).to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w: room, zero: (s.desk.wipe * 100.0).to_f32(), unit: "%" }) { x, _last => act(.Wipe { to: x.to_f64() / 100.0 }) }
         }
+    }
+}
+
+/// The zoom slider and how far it is.
+priv fn zoom_tool(s: State, mut v: ui.View<Msg>) {
+    v.row("zoom", ui.Box { w: .Hug, h: pt(32.0), align: .Center, gap: 6.0 }) { mut v =>
+        glyph(mut v, "icon", "plus.magnifyingglass", 16.0, 12.0, TEXT)
+        slider(mut v, "slider", "Zoom", s.desk.zoom, Track { min: 1.0, max: ZOOM_MAX, step: 0.05, w: std.num.clamp(s.film_w() - 720.0, 80.0, 120.0), zero: 1.0, unit: "×" }) { x, _last => act(.Zoom { to: x }) }
+        v.row("value", ui.Box { align: .Center, ..fixed(36.0, 24.0) }) { mut v => words(mut v, "${number(s.desk.zoom.to_f64())}×", 13.0, ui.FACE_REGULAR, TEXT) }
     }
 }
 
@@ -290,7 +301,7 @@ priv fn mend_tools(s: State, mut v: ui.View<Msg>) {
         words(mut v, "Brush size", 13.0, ui.FACE_REGULAR, TEXT)
         slider(mut v, "brush", "Brush size", s.desk.brush, Track { min: BRUSH_MIN, max: BRUSH_MAX, step: 1.0, w: std.num.clamp(s.film_w() - 520.0, 80.0, 200.0), zero: BRUSH_MIN, unit: "" }) { x, _last => act(.Brush { to: x }) }
         v.space()
-        button(mut v, "zoom", "Zoom 2×", ButtonLook { symbol: "plus.magnifyingglass", lit: s.desk.zoom, bare }, act(.Zoom))
+        zoom_tool(s, mut v)
         button(mut v, "done", "Done", ButtonLook { primary: true }, act(.Mend))
     }
 }

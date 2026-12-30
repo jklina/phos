@@ -102,7 +102,7 @@ pub fn State.news(s: State, mut was: Said) -> str {
 // ---- the menu bar ----
 
 /// Items are numbered from 1, the same as in `sl_menu_bar` in `native/safelight.m`.
-pub const MENU_ITEMS: u32 = 38
+pub const MENU_ITEMS: u32 = 39
 
 /// What a menu item does right now, or none when it's grayed out.
 pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
@@ -124,7 +124,8 @@ pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
         8 => (true, .Find)
         9 => (edit, .Edit { do: .Original })
         10 => (edit, .Edit { do: .Compare })
-        11 => (edit, .Edit { do: .Zoom })
+        11 => (edit && s.desk.zoom < ZOOM_MAX, .Edit { do: .Zoom { to: s.desk.zoom * ZOOM_STEP } })
+        39 => (edit && s.desk.zoom > 1.0, .Edit { do: .Zoom { to: s.desk.zoom / ZOOM_STEP } })
         x if x >= 12 && x < 18 => (some, .Rate { n: (item - 12).to_u8() })
         18 => (some, .SetFlag { flag: .Pick })
         19 => (some, .SetFlag { flag: .Reject })
@@ -159,7 +160,6 @@ pub fn State.menu_bits(s: State) -> (u64, u64) {
     if s.screen is .Edit {
         if s.desk.original { marks |= 1u64 << 9 }
         if s.desk.compare { marks |= 1u64 << 10 }
-        if s.desk.zoom { marks |= 1u64 << 11 }
         if s.desk.mending { marks |= 1u64 << 38 }
     }
     (on, marks)

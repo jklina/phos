@@ -287,7 +287,7 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
 
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 20] = [
+    let rows: [(str, str); 21] = [
         ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Library: select more photos")
@@ -295,7 +295,7 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("P / X / U", "Pick, reject, unflag")
         ("A", "Archive, or move out of the archive")
         ("R", "Crop. Return keeps it, Esc cancels")
-        ("Q", "Repair. [ and ] size the brush, T tries again")
+        ("Q", "Repair. [ ] brush size, T tries again")
         ("\\", "Show the original")
         ("⌘Z / ⇧⌘Z", "Undo, redo")
         ("⌘C / ⌘V", "Copy and paste edits")
@@ -305,11 +305,12 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("Tab", "Move between controls")
         ("Space", "Press the control you’re on")
         ("⇧ and arrow keys", "Edit: resize crop, move zoomed")
+        ("⌘+ / ⌘−", "Edit: zoom in, zoom out")
         ("Space / Return", "Curve: next point, new point")
         ("Esc", "Select only the active photo")
         ("⌘Q", "Quit")
     ]
-    v.col("rows", ui.Box { h: .Hug, gap: 9.0 }) { mut v =>
+    v.col("rows", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
         for i in 0..rows.len() {
             v.row_ix(i, ui.Box { h: pt(17.0) }) { mut v =>
                 v.col("k", ui.Box { w: pt(141.0) }) { mut v => words(mut v, rows[i].0, 13.0, ui.FACE_SEMIBOLD, TEXT) }

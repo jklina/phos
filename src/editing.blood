@@ -7,8 +7,12 @@ pub const TOOLS_H: f32 = 48.0
 pub const FILM_H: f32 = 80.0
 pub const FILM_THUMB: f32 = 64.0
 pub const STAGE_PAD: f32 = 20.0
-/// The largest size a photo is opened at: enough for Zoom 2× on a Retina screen.
+/// The largest size a photo is opened at: enough for 2× on a Retina screen. Closer than that is softer.
 pub const OPEN_EDGE: u32 = 4096
+/// How far the photo can be zoomed in, times the size that fits.
+pub const ZOOM_MAX: f32 = 4.0
+/// What Zoom In and Zoom Out change it by.
+pub const ZOOM_STEP: f32 = 1.25
 pub const CURVE_POINTS: u64 = 8
 priv const CURVE_GAP: f64 = 0.02
 
@@ -53,7 +57,8 @@ pub struct Desk {
 
     pub original: bool = false
     pub compare: bool = false
-    pub zoom: bool = false
+    /// Times the size that fits, 1 to `ZOOM_MAX`.
+    pub zoom: f32 = 1.0
     pub wipe: f64 = 0.5
     /// The middle of the zoomed view, 0-1 across the picture.
     pub pan_x: f64 = 0.5
@@ -134,7 +139,7 @@ pub enum EditMsg {
     Stretch { dx: f64, dy: f64 }
     Original
     Compare
-    Zoom
+    Zoom { to: f32 }
     Wipe { to: f64 }
     Pan { dx: f32, dy: f32 }
     /// A drag on the photo, in points from the top left of a `w` by `h` picture.
@@ -407,7 +412,7 @@ pub fn State.panel_w(s: State) -> f32 {
     if s.screen is .Presets { if s.narrow() { 264.0 } else { 348.0 } } else if s.narrow() { 280.0 } else { PANEL_W }
 }
 
-pub fn State.zoomed(s: State) -> bool { s.desk.zoom && s.screen is .Edit && !s.cropping() }
+pub fn State.zoomed(s: State) -> bool { s.desk.zoom > 1.0 && s.screen is .Edit && !s.cropping() }
 
 /// The open photo's place: the whole picture is `w` by `h` points, and the part in view is `see`.
 @derive(Copy)
@@ -422,7 +427,7 @@ pub fn State.stage(s: State) -> Stage {
     let .Some(a) = s.asset(s.desk.key) else { return Stage { w: 1.0, h: 1.0, see: ui.Rect.new(0.0, 0.0, 1.0, 1.0) } }
     let g = s.desk.edit.geometry(a.w, a.h, s.cropping())
     let ratio = std.f64.clamp(g.w / std.f64.max(g.h, 0.001), 0.02, 50.0).to_f32()
-    let big: f32 = if s.zoomed() { 2.0 } else { 1.0 }
+    let big: f32 = if s.zoomed() { s.desk.zoom } else { 1.0 }
     let w = std.num.min(room.w - 2.0 * STAGE_PAD, (room.h - 2.0 * STAGE_PAD) * ratio) * big
     let h = w / ratio
     let see_w = std.num.min(w, room.w)
@@ -1069,8 +1074,8 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.desk.compare = !s.desk.compare
             s.desk.original = false
         }
-        .Zoom => {
-            s.desk.zoom = !s.desk.zoom
+        .Zoom { to } => {
+            s.desk.zoom = std.num.clamp(to, 1.0, ZOOM_MAX)
             s.pan_to(s.desk.pan_x, s.desk.pan_y)
         }
         .Wipe { to } => s.desk.wipe = std.f64.clamp(to, 0.0, 1.0)
