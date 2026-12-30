@@ -16,7 +16,7 @@ pub const ACCENT_HOVER: u32 = 0xff8569
 pub const ERROR: u32 = 0xff9c86
 pub const ON_ACCENT: u32 = 0x1c0a05
 
-/// How far controls that arrive in later milestones are dimmed.
+/// How far controls that aren’t ready yet are dimmed.
 pub const OFF: f32 = 0.45
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
