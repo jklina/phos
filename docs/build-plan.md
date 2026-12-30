@@ -11,7 +11,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 4 | Image engine | Done |
 | 5 | Edit screen | Built; needs the user's checks below |
 | 6 | Presets and imports | Built; needs the user's checks below |
-| 7 | Export | Not started |
+| 7 | Export | Built; needs the user's checks below |
 | 8 | Finish | Not started |
 
 ## 0. Setup
@@ -205,6 +205,28 @@ JPEG and PNG, sized and rendered from the full-resolution original.
 - Exported files match the on-screen edit, are the right size, and carry an sRGB profile.
 - A photo that exists only in iCloud downloads first, with progress.
 - Cancelling works, and existing files are never overwritten.
+
+### Results, 29 December 2026
+
+State and file names are in `src/exporting.blood`, reading originals and writing files in `native/export.m`, drawing in strips in `native/render.m`.
+
+- 108 tests pass. One writes real files and shows that an existing file is kept and the new one gets a number.
+- In a test copy of the app, which starts exports by itself, with the 26 stock photos: full-size PNG and JPEG and 1080-pixel JPEG, about 1 to 2.5 s for all 26. Also with the app hidden.
+- An unedited PNG export of one photo was compared with macOS's upright full-size decode, which the app draws from: no difference. macOS has a second JPEG decoder that gives slightly different pixels for some photos.
+- A made-up 48-megapixel P3 HEIC with a rotation tag came out upright at 6048 by 8064, with an sRGB profile and its capture date and time zone, without location or camera data. An edited 1080-pixel export from it differs by 1.1% on average from one made from a 4,096-pixel copy, the size Edit shows; the test picture is a fine pattern.
+- That photo, a 20,000-pixel panorama and a transparent PNG in one run used up to 1.7 GB of memory.
+- Cancelling and quitting partway left only complete files. A full disk, a folder without write access and a HEIC that can't be decoded each give their own message.
+- The save panel and the folder dialog opened with the right title, name and folder, and exporting to the chosen place worked. A test program pressed Export.
+- Snapshots compared by eye with screen 12.
+
+Choices the spec leaves open: one photo uses a save panel, several a folder dialog; choosing Replace in the save panel still keeps the old file and numbers the new one; only the capture date is kept; the longest edge is at most 16,384 pixels; Edit exports only the open photo; a preset that is only previewed isn't exported.
+
+Known: a JPEG that is cut off partway is exported with the missing part gray, without a message. One test launch, right after a build, printed nothing and saved nothing; eight more like it were fine, and the cause is unknown.
+
+Open checks, for the user:
+- Export a few real photos and compare them with the screen. No export from the real library has been run.
+- Export a photo that is only in iCloud: it should download first, with progress. Not tried.
+- Show in Finder. Not tried.
 
 ## 8. Finish
 

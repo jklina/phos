@@ -309,3 +309,26 @@ test "the Presets screen works with the mouse" {
     r.key(.Char { ch: 'r' }, ui.Mods {})
     assert r.s.screen is .Edit && r.s.cropping()
 }
+
+test "the export dialog works with the mouse and keyboard" {
+    let s = photos_of(40)
+    s.pick(s.shown[1], .Toggle)
+    let r = Rig.new(s)
+    r.click(WINDOW_W - 50.0, 26.0)
+    assert r.s.dialog is .Export && r.s.out.keys.len() == 2
+    // The dialog is in the middle, 400 wide. Its rows count from the first menu.
+    let top = (WINDOW_H - 302.0) / 2.0 + 24.0 + 18.0 + 16.0
+    let x = WINDOW_W / 2.0 - 100.0
+    r.click(x, top + 61.0 + 34.0)
+    assert r.s.menu is .Edge
+    // The second size lies over the quality slider.
+    r.click(x, top + 61.0 + 49.0 + 4.0 + 28.0 + 14.0)
+    assert r.s.out.edge == 1 && r.s.menu is .None && r.s.out.quality == 90.0
+    r.click(x, top + 34.0)
+    r.click(x, top + 49.0 + 4.0 + 28.0 + 14.0)
+    assert r.s.out.png() && r.s.out.edge == 1
+    r.key(.Enter, ui.Mods {})
+    assert r.s.todo.contains(Todo.ChooseFolder)
+    r.key(.Escape, ui.Mods {})
+    assert r.s.dialog is .None
+}

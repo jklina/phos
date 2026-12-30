@@ -1,0 +1,193 @@
+/// Exporting: what the dialog holds, and going through the photos one by one. Pure, like
+/// `app.blood`; `native/export.m` loads the originals and writes the files.
+namespace safelight
+
+pub const FORMATS: [str; 2] = ["JPEG", "PNG"]
+/// Long edges to choose from; 0 keeps the photo's own size.
+pub const EDGES: [u32; 3] = [0, 1080, 640]
+
+@derive(Copy)
+pub enum ExportMsg {
+    /// Opens the dialog for the chosen photos.
+    Ask
+    Format { ix: u64 }
+    Edge { ix: u64 }
+    Quality { to: f64 }
+    /// Asks where to, and starts.
+    Start
+    Stop
+    /// Says how it went, after the last photo.
+    End
+    /// Shows the newest file in Finder.
+    Show
+}
+
+/// A photo that wasn't exported, or not quite as asked.
+pub struct Snag { pub name: str, pub error: str = "", pub note: str = "" }
+
+pub struct Outbox {
+    pub format: u64 = 0
+    pub edge: u64 = 0
+    /// Percent; only for JPEG.
+    pub quality: f64 = 90.0
+
+    pub keys: Vec<u32> = []
+    /// Where the files go. Remembered between runs.
+    pub dir: str = ""
+    /// The name typed for a single photo.
+    pub stem: str = ""
+
+    pub running: bool = false
+    /// The photo in `keys` being exported, its name, and how much of it iCloud has sent.
+    pub at: u64 = 0
+    pub name: str = ""
+    pub percent: Option<u64> = .None
+    /// The number `Native.export_open` gave for it, 0 for none.
+    pub run: u32 = 0
+    pub note: str = ""
+    pub done: u64 = 0
+    pub snags: Vec<Snag> = []
+    /// Every photo has had its turn; `.End` comes next.
+    pub over: bool = false
+}
+
+fn Outbox.new() -> Outbox { Outbox {} }
+
+pub fn Outbox.png(o: Outbox) -> bool { o.format == 1 }
+pub fn Outbox.ext(o: Outbox) -> str { if o.png() { "png" } else { "jpg" } }
+
+/// The photos to export, in the order they are shown.
+pub fn State.exportable(s: State) -> Vec<u32> {
+    let some = s.chosen()
+    if some.len() < 2 { return some }
+    let out = [k for k in s.shown if s.picked.contains(k)]
+    for k in some { if s.index(k) is .None { out.push(k) } }
+    out
+}
+
+/// The picture's size in pixels: `edge` on its longer side, but never more than it has.
+pub fn Geometry.export_size(g: Geometry, edge: u32) -> (u32, u32) {
+    let own = std.num.max(std.f64.round(std.f64.max(g.w, g.h)).to_u32(), 1)
+    g.fit(if edge == 0 { own } else { std.num.min(edge, own) })
+}
+
+priv const PHOTO_EXTS: [str; 24] = ["jpg", "jpeg", "heic", "heif", "hif", "png", "tif", "tiff", "gif", "webp", "avif", "bmp", "jp2", "psd", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw"]
+
+priv fn is_photo_ext(ext: str) -> bool {
+    for e in PHOTO_EXTS { if e == ext { return true } }
+    false
+}
+
+/// `name` without the ending of a picture file. Other dots belong to the name.
+pub fn stem_of(name: str) -> str {
+    let parts = std.text.split(name, ".")
+    if parts.len() < 2 { return name.clone() }
+    let ext = std.text.lower(parts[parts.len() - 1])
+    let stem = std.text.trim(std.text.join(parts[0..parts.len() - 1].to_vec(), "."))
+    if stem.is_empty() || !is_photo_ext(ext) { name.clone() } else { stem }
+}
+
+/// A chosen path as its folder and the name without its ending.
+pub fn split_path(path: str) -> (str, str) {
+    let parts = std.text.split(path, "/")
+    let dir = std.text.join(parts[0..parts.len() - 1].to_vec(), "/")
+    (if dir.is_empty() { "/" } else { dir }, stem_of(parts[parts.len() - 1]))
+}
+
+/// Why `Native` couldn't export a photo, `SL_NO_*` in C.
+pub fn export_error(why: u64) -> str {
+    match why {
+        1 => "It isn’t in Photos any more."
+        2 => "Photos couldn’t get the original. If it’s in iCloud, check your internet connection."
+        3 => "The photo couldn’t be read."
+        4 => "There isn’t enough space on the disk."
+        5 => "Safelight isn’t allowed to save in that folder."
+        6 => "The folder isn’t there any more."
+        _ => "The file couldn’t be saved."
+    }
+}
+
+/// Starts, once the user has said where. `stem` names the file when there is one photo.
+pub fn State.begin_export(mut s: State, move dir: str, move stem: str) {
+    if s.out.running || !(s.dialog is .Export) || s.out.keys.is_empty() { return }
+    let o = Outbox { format: s.out.format, edge: s.out.edge, quality: s.out.quality, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
+    s.out = move o
+    s.menu = .None
+    s.todo.push(.SavePrefs)
+    s.todo.push(.ExportOpen { key: s.out.keys[0] })
+}
+
+/// A result from `Native` about the photo being exported.
+fn State.export_event(mut s: State, ev: NativeEvent) {
+    if !s.out.running || s.out.run == 0 || ev.status != s.out.run {
+        // From an export given up since.
+        if ev.kind == EV_EXPORT_READY { s.todo.push(.DropImage { image: ev.count.to_u32() }) }
+        return
+    }
+    if ev.kind == EV_EXPORT_PROGRESS {
+        s.out.percent = .Some(std.num.min(ev.count, 100))
+    } else if ev.kind == EV_EXPORT_READY {
+        s.out.percent = .None
+        if ev.total >> 32 != 0 && EDGES[s.out.edge] == 0 { s.out.note = "Made smaller: 16,384 pixels is the longest edge Safelight can save." }
+        s.todo.push(.ExportSave { image: ev.count.to_u32(), w: (ev.total & 0xffff).to_u32(), h: ((ev.total >> 16) & 0xffff).to_u32() })
+    } else {
+        let name = s.out.name.clone()
+        let note = std.mem.take(mut s.out.note)
+        if ev.kind == EV_EXPORT_SAVED {
+            s.out.done += 1
+            if !note.is_empty() { s.out.snags.push(Snag { name, note }) }
+        } else { s.out.snags.push(Snag { name, error: export_error(ev.total) }) }
+        s.out.at += 1
+        s.out.percent = .None
+        s.out.run = 0
+        if s.out.at < s.out.keys.len() { s.todo.push(.ExportOpen { key: s.out.keys[s.out.at] }) } else { s.out.over = true }
+    }
+}
+
+pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Ask => {
+            if !(s.dialog is .None) || s.chosen().is_empty() { return }
+            s.wrap_up()
+            s.out.keys = s.exportable()
+            s.open_dialog(.Export, mut cmds)
+        }
+        .Format { ix } => {
+            s.menu = .None
+            s.out.format = std.num.min(ix, 1)
+        }
+        .Edge { ix } => {
+            s.menu = .None
+            s.out.edge = std.num.min(ix, EDGES.len() - 1)
+        }
+        .Quality { to } => s.out.quality = std.f64.clamp(std.f64.round(to), 50.0, 100.0)
+        .Start => if s.dialog is .Export && !s.out.running { s.todo.push(.ChooseFolder) }
+        .Stop => {
+            if !(s.dialog is .Export) { return }
+            if !(s.menu is .None) {
+                s.menu = .None
+                return
+            }
+            s.dialog = .None
+            if !s.out.running { return }
+            s.out.running = false
+            s.out.over = false
+            s.out.run = 0
+            s.todo.push(.ExportStop)
+            s.say(if s.out.done == 0 { "Export cancelled" } else { "Export cancelled after ${s.out.done} of ${photos_text(s.out.keys.len())}" }, mut cmds)
+            if s.out.done > 0 { s.toast_show = .Files }
+        }
+        .End => {
+            if !s.out.running || !s.out.over { return }
+            s.out.running = false
+            s.out.over = false
+            s.todo.push(.ExportStop)
+            if s.out.snags.is_empty() {
+                s.dialog = .None
+                s.say("Exported ${if s.out.keys.len() == 1 { s.out.name } else { photos_text(s.out.done) }}", mut cmds)
+                s.toast_show = .Files
+            } else { s.open_dialog(.Exported, mut cmds) }
+        }
+        .Show => s.todo.push(.ShowFile)
+    }
+}

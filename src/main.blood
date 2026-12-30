@@ -128,6 +128,7 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
+    s.out.dir = st.pref("export_dir")?
     let w = std.num.parse_u32(st.pref("window_w")?) ?? 1360
     let h = std.num.parse_u32(st.pref("window_h")?) ?? 840
     s.win = ui.Size { w: std.num.max(w.to_f32(), WINDOW_MIN_W), h: std.num.max(h.to_f32(), WINDOW_MIN_H) }
@@ -158,6 +159,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
         .SavePrefs => {
             st.set_pref("thumb", "${s.target.to_u32()}")?
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
+            st.set_pref("export_dir", s.out.dir)?
             st.set_pref("window_w", "${s.win.w.to_u32()}")?
             st.set_pref("window_h", "${s.win.h.to_u32()}")?
         }
@@ -277,7 +279,62 @@ priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
     } }
 }
 
-priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs, ui.desktop.Host } {
+priv fn photo_name(key: u32) -> str needs { Native } {
+    let buf = Vec.filled<u8>(2048, 0)
+    let n = Native.photo_name(key, mut buf)
+    if n == 0 { "Photo" } else { text_of(buf, n) }
+}
+
+/// Asks where to export to: a save panel for one photo, a folder for several.
+priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs } {
+    if s.out.keys.is_empty() { return }
+    let known = try { std.sys.Fs.stat(s.out.dir)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+    let directory: Option<str> = if known { .Some(s.out.dir.clone()) } else { .None }
+    try {
+        if s.out.keys.len() == 1 {
+            let stem = stem_of(photo_name(s.out.keys[0]))
+            let got = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+                title: .Some("Export photo"), prompt: .Some("Export"), directory
+                default_name: .Some("$stem.${s.out.ext()}"), allowed_extensions: [s.out.ext()]
+            })?
+            if got is .Some(path) {
+                let (dir, name) = split_path(path)
+                s.begin_export(dir, name)
+            }
+        } else {
+            let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Choose a folder for ${photos_text(s.out.keys.len())}"), prompt: .Some("Export"), directory
+                can_choose_files: false, can_choose_directories: true
+            })?
+            if got is .Some(paths) && !paths.is_empty() { s.begin_export(paths[0].clone(), "") }
+        }
+    } catch { e => {
+        log("save dialog: $e")
+        s.dialog = .None
+        s.trouble = "The dialog for choosing a folder couldn’t be opened. Nothing was exported."
+    } }
+}
+
+/// Hands the loaded photo over to be drawn and saved, with its edit as it is now.
+priv fn export_save(mut s: State, mut d: Disk, mut l: Looks, image: u32, w: u32, h: u32) needs { Native, std.sys.Fs } {
+    let edit = if s.saved(s.out.keys[s.out.at]) is .Some(e) { e.edit.clone() } else { Edit.new() }
+    let g = edit.geometry(w, h, false)
+    let (pw, ph) = g.export_size(EDGES[s.out.edge])
+    let look = l.find(mut d, edit)
+    if look == 0 && edit.look is .Some(_) { s.out.note = "Its look is missing, so it was left out." }
+    let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
+    Native.export_save(s.out.run, image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), pw, ph,
+        std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), if s.out.png() { 1 } else { 0 }, (s.out.quality / 100.0).to_f32())
+}
+
+/// The file exported last.
+priv fn export_path() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Native.export_path(mut buf)
+    text_of(buf, n)
+}
+
+priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.sys.Fs, ui.desktop.Host } {
     let todo = std.mem.take(mut s.todo)
     for t in todo {
         match t {
@@ -329,6 +386,17 @@ priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs, ui.desk
                 s.rename_preset(id, name, folded)
             }
             .ChooseFiles => choose_files(mut s)
+            .ChooseFolder => choose_folder(mut s)
+            .ExportOpen { key } => {
+                s.out.name = photo_name(key)
+                s.out.run = Native.export_open(key)
+            }
+            .ExportSave { image, w, h } => export_save(mut s, mut d, mut l, image, w, h)
+            .ExportStop => Native.export_stop(0)
+            .ShowFile => {
+                let path = export_path()
+                try { ui.desktop.reveal_file(path)? } catch { e => log("reveal: $e") }
+            }
             .OpenPhoto { key } => {
                 Native.photo_open(key, OPEN_EDGE)
                 s.set_steps([])
@@ -652,12 +720,21 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     ) {
         if drain(mut s, mut d, mut waiting) { r.invalidate(ui.app.MAIN) }
         while !s.todo.is_empty() {
-            carry_out(mut s, mut d)
+            carry_out(mut s, mut d, mut looks)
             s.follow()  // the library may have lost the open photo
             r.invalidate(ui.app.MAIN)
         }
         // As a message, so that what it says goes away again after a while.
         if s.named is .Some(_) { let _ = r.send(mut s, ui.app.MAIN, .PresetNamed, on) }
+        if s.out.over {
+            // A single photo is named after its file, which may have got a number.
+            if s.out.done == 1 && s.out.keys.len() == 1 {
+                let parts = std.text.split(export_path(), "/")
+                s.out.name = parts[parts.len() - 1].clone()
+            }
+            let _ = r.send(mut s, ui.app.MAIN, .Export { do: .End }, on)
+            r.wake_now()
+        }
         if !s.intake.waiting.is_empty() {
             // One file a turn, so the window stays alive.
             import_next(mut s)
@@ -716,8 +793,9 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             }
         }
     }
+    Native.export_stop(1)
     s.wrap_up()
-    carry_out(mut s, mut d)
+    carry_out(mut s, mut d, mut looks)
     if s.open { d.save(mut s, .SavePrefs) }
     0
 }
@@ -746,6 +824,7 @@ priv fn stage_later(mut s: State, scene: str) {
     }
     if scene.starts_with("edit") { stage_edit(mut s, scene) }
     if scene.starts_with("preset") { stage_presets(mut s, scene) }
+    if scene.starts_with("export") { stage_export(mut s, scene) }
     if scene == "albums" {
         s.pick(s.shown[8], .Range)
         on(mut s, .Ask { dialog: .Albums }, mut cmds)
@@ -844,6 +923,28 @@ priv fn stage_presets(mut s: State, scene: str) {
     }
     else if scene == "presetsdrop" { s.intake.over = true }
     else if scene == "presetsapplied" { on(mut s, .Preset { do: .Apply }, mut cmds) }
+}
+
+/// The export dialog as in `docs/screens` 12, and at work.
+priv fn stage_export(mut s: State, scene: str) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    s.only(s.shown[16])
+    if scene == "exportmany" { s.pick(s.shown[14], .Range) }
+    on(mut s, .Go { to: .Presets }, mut cmds)
+    on(mut s, .Export { do: .Ask }, mut cmds)
+    if scene == "exportmenu" { s.menu = .Edge }
+    if scene == "exportpng" { s.out.format = 1 }
+    if scene == "exportmany" || scene == "exportlist" || scene == "exportnone" {
+        s.out.running = true
+        s.out.name = "Lake at sunrise"
+        s.out.at = 1
+        if scene == "exportmany" { s.out.percent = .Some(40) } else {
+            s.out.keys = [1, 2, 3, 4]
+            s.out.done = if scene == "exportlist" { 3 } else { 0 }
+            s.out.snags = [Snag { name: "IMG_2041.HEIC", error: export_error(2) }, Snag { name: "Panorama.jpg", note: "Made smaller: 16,384 pixels is the longest edge Safelight can save." }]
+            s.out.over = true
+        }
+    }
 }
 
 /// Developer scenes for `-snapshot`, matching `docs/screens`.

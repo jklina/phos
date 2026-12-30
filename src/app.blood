@@ -54,6 +54,8 @@ pub enum Menu {
     Shape
     Look
     Folder
+    Format
+    Edge
     /// Rename and Delete on one preset's tile.
     Tile { id: u32 }
 }
@@ -62,7 +64,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Keys }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -73,6 +75,10 @@ pub enum How { Only, Toggle, Range }
 /// A photo's place in its history to save; see `SavedEdit`.
 @derive(Eq, Show)
 pub struct EditRow { pub key: u32, pub at: u64, pub label: str, pub text: str }
+
+/// What the message at the bottom offers to show.
+@derive(Copy, Eq, Show)
+pub enum Shows { None, Presets, Files }
 
 /// How to take back one photo's part of a batch, if it is still at step `at`.
 pub struct Undo { pub key: u32, pub at: u64, pub edit: Edit }
@@ -108,6 +114,14 @@ pub enum Todo {
     DropPreset { id: u32 }
     /// Asks which files to import, then calls `State.take_files`.
     ChooseFiles
+    /// Asks where to export to, then calls `State.begin_export`.
+    ChooseFolder
+    ExportOpen { key: u32 }
+    /// Draws and saves the loaded photo, `w` by `h` pixels.
+    ExportSave { image: u32, w: u32, h: u32 }
+    ExportStop
+    /// Shows the last exported file in Finder.
+    ShowFile
 }
 
 pub enum Msg {
@@ -153,6 +167,7 @@ pub enum Msg {
     PresetRename { id: u32 }
     Import
     ImportEnd
+    Export { do: ExportMsg }
     Size { pt: f32 }
     Scroll { dy: f32 }
     ScrollTo { y: f64 }
@@ -214,8 +229,7 @@ pub struct State {
 
     pub toast: str = ""
     pub toast_n: u32 = 0
-    /// The message offers to show the Presets screen.
-    pub toast_show: bool = false
+    pub toast_show: Shows = .None
     /// Shown until it stops being true, such as when changes can't be saved.
     pub trouble: str = ""
     pub prefs_n: u32 = 0
@@ -231,6 +245,7 @@ pub struct State {
     pub presets: Vec<Preset> = built_in()
     pub shelf: Shelf = Shelf.new()
     pub intake: Intake = Intake.new()
+    pub out: Outbox = Outbox.new()
     /// The highest number any look has had.
     pub last_look: u32 = 0
 
@@ -604,7 +619,7 @@ priv fn State.change(mut s: State, keys: [u32], to: Mark, part: Part) {
 pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
-    s.toast_show = false
+    s.toast_show = .None
     s.undo = []
     cmds.after(std.time.seconds(4), .ToastEnd { n: s.toast_n })
 }
@@ -625,7 +640,7 @@ fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
 pub fn State.say_undo(mut s: State, move text: str, move undo: Vec<Undo>, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
-    s.toast_show = false
+    s.toast_show = .None
     s.undo = move undo
     cmds.after(std.time.seconds(7), .ToastEnd { n: s.toast_n })
 }
@@ -725,6 +740,8 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         }
     } else if ev.kind == EV_DROP {
         s.intake.over = ev.status == 1 && s.can_import()
+    } else if ev.kind >= EV_EXPORT_READY && ev.kind <= EV_EXPORT_FAILED {
+        s.export_event(ev)
     } else if ev.kind == EV_INFO {
         s.info_key = ev.status
     } else if ev.kind == EV_NAMES {
@@ -830,7 +847,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AlbumsSave => s.save_albums(mut cmds)
         .ToastEnd { n } => if n == s.toast_n {
             s.toast = ""
-            s.toast_show = false
+            s.toast_show = .None
             s.undo = []
         }
         .PrefsDue { n } => if n == s.prefs_n { s.todo.push(.SavePrefs) }
@@ -847,6 +864,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PresetNamed => if s.named.take() is .Some(n) { s.create_preset(n.0.clone(), n.1.clone(), mut cmds) }
         .PresetRename { id } => s.todo.push(.NameAgain { id })
         .ImportEnd => s.end_import(mut cmds)
+        .Export { do } => s.on_export(do, mut cmds)
         .Import => if s.can_import() && !s.cropping() { s.todo.push(.ChooseFiles) }
         .Size { pt } => {
             s.target = pt

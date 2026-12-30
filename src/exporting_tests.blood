@@ -1,0 +1,141 @@
+namespace safelight
+
+priv fn out(mut s: State, move m: ExportMsg) { tell(mut s, .Export { do: move m }) }
+
+/// `n` photos selected and an export to "/tmp" begun, with nothing left to do.
+priv fn export_of(n: u32) -> State {
+    let s = photos_for_edit(n)
+    s.only(n)
+    tell(mut s, .All)
+    out(mut s, .Ask)
+    s.begin_export("/tmp", "")
+    s.todo = []
+    s.out.run = 7
+    s
+}
+
+priv fn hear(mut s: State, kind: u32, run: u32, count: u64, total: u64) { s.apply(NativeEvent { kind, status: run, count, total }) }
+
+test "a picture ending is dropped from a name, other dots stay" {
+    for (name, stem) in [("IMG_2041.HEIC", "IMG_2041"), ("a.b.jpeg", "a.b"), ("St. Ives view", "St. Ives view"), ("Untitled", "Untitled"), (".jpg", ".jpg"), ("v1.25", "v1.25")] {
+        assert stem_of(name) == stem
+    }
+    assert split_path("/Users/x/My pics/lake 2.png") == ("/Users/x/My pics", "lake 2")
+    assert split_path("/lake.jpg") == ("/", "lake")
+}
+
+test "the long edge is what was asked, never more than the photo has, also after a crop" {
+    let e = Edit.new()
+    assert e.geometry(6048, 4032, false).export_size(0) == (6048u32, 4032u32)
+    assert e.geometry(4032, 6048, false).export_size(1080) == (720u32, 1080u32)
+    assert e.geometry(500, 400, false).export_size(1080) == (500u32, 400u32)
+    e.crop = Crop { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }
+    assert e.geometry(1600, 1200, false).export_size(1080) == (800u32, 600u32)
+    e.turn()
+    assert e.geometry(1600, 1200, false).export_size(0) == (600u32, 800u32)
+}
+
+test "photos go one after another, and the end says how many" {
+    let s = export_of(3)
+    assert s.out.running && s.out.keys == [3u32, 2u32, 1u32]
+    for i in 0u32..3u32 {
+        s.out.run = 10 + i
+        hear(mut s, EV_EXPORT_PROGRESS, 10 + i, 40, 0)
+        assert s.out.percent == .Some(40u64)
+        hear(mut s, EV_EXPORT_READY, 10 + i, 5, 1200 + (800u64 << 16))
+        assert s.todo[0] == .ExportSave { image: 5, w: 1200, h: 800 } && s.out.percent is .None
+        s.todo = []
+        hear(mut s, EV_EXPORT_SAVED, 10 + i, 0, 0)
+        if i < 2 { assert s.todo[0] == .ExportOpen { key: 2 - i } } else { assert s.out.over && s.todo.is_empty() }
+        s.todo = []
+    }
+    out(mut s, .End)
+    assert s.dialog is .None && s.toast == "Exported 3 photos" && s.toast_show is .Files && !s.out.running
+    assert s.todo[0] == .ExportStop
+}
+
+test "one that fails doesn't stop the rest, and is listed" {
+    let s = export_of(2)
+    s.out.name = "IMG_1.HEIC"
+    hear(mut s, EV_EXPORT_FAILED, 7, 0, 2)
+    assert s.todo[0] == .ExportOpen { key: 1 } && s.out.snags[0].name == "IMG_1.HEIC"
+    s.out.run = 8
+    hear(mut s, EV_EXPORT_READY, 8, 5, 16384 + (4000u64 << 16) + (1u64 << 32))
+    hear(mut s, EV_EXPORT_SAVED, 8, 0, 0)
+    out(mut s, .End)
+    assert s.dialog is .Exported && s.out.done == 1 && s.out.snags.len() == 2
+    assert s.out.snags[0].error == export_error(2) && !s.out.snags[1].note.is_empty()
+}
+
+test "cancelling stops, and late results are let go" {
+    let s = export_of(3)
+    hear(mut s, EV_EXPORT_SAVED, 7, 0, 0)
+    s.out.run = 8
+    s.todo = []
+    out(mut s, .Stop)
+    assert s.dialog is .None && s.toast == "Export cancelled after 1 of 3 photos" && s.todo == [Todo.ExportStop]
+    s.todo = []
+    hear(mut s, EV_EXPORT_READY, 8, 5, 0)
+    hear(mut s, EV_EXPORT_SAVED, 8, 0, 0)
+    assert s.todo == [Todo.DropImage { image: 5 }] && s.out.done == 1
+    out(mut s, .End)
+    assert s.dialog is .None && !s.out.running
+}
+
+test "in Edit only the open photo is exported, with a crop still under way" {
+    let s = desk_of(5)
+    edit(mut s, .Crop)
+    edit(mut s, .Turn)
+    out(mut s, .Ask)
+    assert s.out.keys == [s.desk.key] && !s.cropping() && s.dialog is .Export
+    assert s.saved(s.desk.key) is .Some(e) && !e.edit.is_plain()
+    // Escape closes an open menu first.
+    tell(mut s, .Open { menu: .Format })
+    out(mut s, .Stop)
+    assert s.dialog is .Export
+    out(mut s, .Format { ix: 1 })
+    assert s.out.png() && s.out.ext() == "png"
+    out(mut s, .Stop)
+    assert s.dialog is .None && s.toast.is_empty()
+}
+
+// ---- the files ----
+
+/// Waits for the next export result of `run`.
+priv fn wait_for(run: u32) -> NativeEvent needs { Native, std.sys.Clock } {
+    let ev = NativeEvent {}
+    for _ in 0u32..2000u32 {
+        while Native.next_event(mut ev) == 1 { if ev.status == run && ev.kind >= EV_EXPORT_READY { return ev } }
+        std.time.sleep(std.time.millis(5))
+    }
+    NativeEvent {}
+}
+
+priv fn save_flat(run: u32, dir: str, stem: str, png: bool) -> NativeEvent needs { Native, std.sys.Clock } {
+    let image = Native.image_put(flat(200, 100, 50, 64, 48), 64, 48)
+    let e = Edit.new()
+    Native.export_save(run, image, e.recipe(e.geometry(64, 48, false), 0), curve_table(e.curve, CURVE_STEPS), 64, 48,
+        std.bytes.of_str(dir), std.bytes.of_str(stem), if png { 1 } else { 0 }, 0.9)
+    wait_for(run)
+}
+
+test "a file that exists is never replaced, and a folder that's gone is an error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.write("$dir/lake.jpg", std.bytes.of_str("mine"))?
+        // No such photo, but it gives a number to save under.
+        let run = Native.export_open(999)
+        assert wait_for(run).total == 1
+        assert save_flat(run, dir, "lake", false).kind == EV_EXPORT_SAVED
+        assert save_flat(run, dir, "lake", false).kind == EV_EXPORT_SAVED
+        assert save_flat(run, dir, "lake", true).kind == EV_EXPORT_SAVED
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("$dir/lake.jpg")?) == "mine"
+        for name in ["lake 2.jpg", "lake 3.jpg", "lake.png"] { assert std.sys.Fs.read("$dir/$name")?.len() > 100 }
+        let bad = save_flat(run, "$dir/gone", "lake", false)
+        assert bad.kind == EV_EXPORT_FAILED && bad.total == 6
+        Native.export_stop(1)
+    }
+}

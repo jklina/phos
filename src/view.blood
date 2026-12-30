@@ -169,7 +169,7 @@ priv fn top_bar(s: State, mut v: ui.View<Msg>) {
             v.space()
             if browsing { search_box(s, mut v) }
             icon_button(mut v, "keys", "keyboard", "Keyboard shortcuts", false, .Ask { dialog: .Keys })
-            button(mut v, "export", "Export", ButtonLook { off: true, symbol: "square.and.arrow.up" }, .Noop)
+            button(mut v, "export", "Export", ButtonLook { off: s.screen is .Library && s.picked.is_empty(), symbol: "square.and.arrow.up" }, .Export { do: .Ask })
         }
         v.row("mid", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => tabs(s, mut v) }
         v.col("edge", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v => rule(mut v) }

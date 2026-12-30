@@ -42,6 +42,8 @@ pub struct ButtonLook {
     /// Pressed in, as a flag every selected photo has.
     pub lit: bool = false
     pub off: bool = false
+    /// Can't be pressed, but says what is going on, so it isn't dimmed.
+    pub busy: bool = false
     /// Only the symbol, for narrow windows.
     pub bare: bool = false
     /// No background until the pointer is over it.
@@ -57,31 +59,38 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg)
     let ink = if look.lit { BG } else if look.primary { ON_ACCENT } else { TEXT }
     let face = if look.primary { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
     let bg = if look.plain { ui.Color.clear() } else { rgb(if look.lit { TEXT } else if look.primary { ACCENT } else { RAISE }) }
-    let st = if look.off {
+    let st = if look.busy { v.style(ui.Style { bg: .Some(bg), radius: 6.0 }) } else if look.off {
         v.style(ui.Style { bg: .Some(bg), radius: 6.0, opacity: OFF })
     } else {
         v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 6.0 })
     }
     let w: ui.Sizing = if look.fill { .Fill } else { .Hug }
     v.row(key, ui.Box { w, h: pt(look.h), align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(look.side, 0.0), style: st }) { mut v =>
-        if !look.off { v.on_click(msg.clone()) }
+        if !look.off && !look.busy { v.on_click(msg.clone()) }
         if !look.symbol.is_empty() { glyph(mut v, "icon", look.symbol, 16.0, 12.0, ink) }
         if !look.bare { words(mut v, label, look.size, face, ink) }
     }
     v.describe_label(label)
-    if look.off { v.describe(ui.DISABLED, "") } else if look.lit { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+    if look.off || look.busy { v.describe(ui.DISABLED, "") } else if look.lit { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
 }
 
 @derive(Copy, Eq)
-pub enum MenuState { Closed, Open, Off }
+pub enum MenuState {
+    Closed
+    Open
+    Off
+    /// Open, with the list drawn by the caller: inside a dialog it would end up behind what follows.
+    Apart
+}
 
 /// A pop-up menu: a bordered button showing the choice, and the list below it while open.
 fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: u64, state: MenuState, toggle: Msg, up: bool, pick: u64 -> Msg) {
     let off = state is .Off
-    let open = state is .Open
+    let open = state is .Open | .Apart
+    let list = state is .Open
     let st = v.style(ui.Style { bg: .Some(rgb(BG)), hover_bg: .Some(rgb(if off { BG } else { RAISE })), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, opacity: if off { OFF } else { 1.0 } })
     v.col(key, ui.Box { gap: 4.0, justify: if up { .End } else { .Start }, ..fixed(w, 22.0) }) { mut v =>
-        if open && up { options_list(mut v, options, at, pick) }
+        if list && up { options_list(mut v, options, at, pick) }
         v.row("now", ui.Box { h: pt(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
             if !off { v.on_click(toggle.clone()) }
             words(mut v, options[at], 13.0, ui.FACE_REGULAR, TEXT)
@@ -90,11 +99,11 @@ fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: 
         }
         v.describe_label("$name: ${options[at]}")
         v.describe(if off { ui.DISABLED } else if open { ui.EXPANDED } else { 0u8 }, "")
-        if open && !up { options_list(mut v, options, at, pick) }
+        if list && !up { options_list(mut v, options, at, pick) }
     }
 }
 
-priv fn options_list(mut v: ui.View<Msg>, options: [str], at: u64, pick: u64 -> Msg) {
+fn options_list(mut v: ui.View<Msg>, options: [str], at: u64, pick: u64 -> Msg) {
     let list = v.style(ui.Style {
         pad: ui.Insets.all(4.0), radius: 8.0, border_w: 1.0, bg: .Some(rgb(RAISE)), border: .Some(rgb(FIELD))
         shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4, overlay: true

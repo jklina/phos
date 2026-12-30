@@ -7,18 +7,9 @@
 #include <os/lock.h>
 #include <stdatomic.h>
 #include "safelight.h"
+#import "library.h"
+#import "render.h"
 
-@interface SLItem : NSObject {
-@public
-    uint32_t key;
-    PHAsset *asset;
-    NSString *lid;          // localIdentifier
-    NSString *path, *name;  // only for the developer stock library
-    NSDate *date;
-    uint32_t w, h;
-    BOOL favorite;
-}
-@end
 @implementation SLItem
 @end
 
@@ -313,13 +304,13 @@ uint64_t sl_album_keys(uint32_t ix, uint32_t *out, uint64_t cap) {
 
 // ---- names and dates ----
 
-static SLItem *item_for(uint32_t key) {
+SLItem *sl_item(uint32_t key) {
     SLItem *it;
     LOCKED(it = g_by_key[@(key)]);
     return it;
 }
 
-static NSString *name_of(SLItem *it) {
+NSString *sl_item_name(SLItem *it) {
     NSString *n;
     LOCKED(n = g_names[@(it->key)]);
     if (n) return n;
@@ -345,9 +336,9 @@ void sl_info_request(uint32_t key) {
     dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.info", DISPATCH_QUEUE_SERIAL); });
     atomic_store(&newest, key);
     dispatch_async(q, ^{
-        SLItem *it = atomic_load(&newest) == key ? item_for(key) : nil;
+        SLItem *it = atomic_load(&newest) == key ? sl_item(key) : nil;
         if (!it) return;
-        NSString *n = name_of(it);
+        NSString *n = sl_item_name(it);
         NSString *d = it->date ? [NSDateFormatter localizedStringFromDate:it->date dateStyle:NSDateFormatterLongStyle
                                                                 timeStyle:NSDateFormatterNoStyle] : @"Unknown";
         LOCKED(g_info[0] = n; g_info[1] = d);
@@ -375,8 +366,15 @@ uint32_t sl_key_of(const uint8_t *id, uint64_t len) {
 }
 
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap) {
-    SLItem *it = item_for(key);
+    SLItem *it = sl_item(key);
     return it ? copy_text(it->lid, out, cap) : 0;
+}
+
+uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        SLItem *it = sl_item(key);
+        return it ? copy_text(sl_item_name(it), out, cap) : 0;
+    }
 }
 
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap) {
@@ -414,7 +412,7 @@ void sl_names_load(void) {
         CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(), told = t0;
         NSUInteger n = 0;
         for (SLItem *it in items) {
-            @autoreleasepool { (void)name_of(it); }
+            @autoreleasepool { (void)sl_item_name(it); }
             n++;
             if (CFAbsoluteTimeGetCurrent() - told > 0.25) {
                 told = CFAbsoluteTimeGetCurrent();
@@ -529,7 +527,7 @@ static void ask_photos(SLItem *it, uint32_t w, uint32_t h, int smaller) {
 
 static void request(uint32_t key, uint32_t w, uint32_t h) {
     setup();
-    SLItem *it = item_for(key);
+    SLItem *it = sl_item(key);
     if (!it) return;
     LOCKED(g_requests[@(key)] = @(PHInvalidImageRequestID));
     if (!it->path) { ask_photos(it, w, h, 0); return; }
@@ -581,23 +579,18 @@ uint64_t sl_thumb_take(uint8_t *out, uint64_t cap) {
 static _Atomic uint64_t g_turn;  // counts sl_photo_open and _close; older results are dropped
 static _Atomic int32_t g_full = PHInvalidImageRequestID;
 
-static void hand_over(uint32_t key, uint64_t turn, CGImageRef img, BOOL rough) {
-    if (atomic_load(&g_turn) != turn) return;
-    uint32_t image = sl_image_adopt(img);
-    if (image) sl_push_event((sl_event){.kind = SL_EV_PHOTO, .status = key, .count = image, .total = rough});
-    else if (!rough) sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key});
+static void hand_over(uint32_t key, uint64_t turn, uint32_t image, BOOL rough) {
+    if (image && atomic_load(&g_turn) == turn)
+        sl_push_event((sl_event){.kind = SL_EV_PHOTO, .status = key, .count = image, .total = rough});
+    else if (image) sl_image_drop(image);
+    else if (!rough && atomic_load(&g_turn) == turn) sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key});
 }
 
 static void decode(uint32_t key, uint64_t turn, uint32_t edge, CGImageSourceRef src) {
-    CGImageRef img = src && atomic_load(&g_turn) == turn
-        ? CGImageSourceCreateThumbnailAtIndex(src, CGImageSourceGetPrimaryImageIndex(src), (__bridge CFDictionaryRef)@{
-            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (id)kCGImageSourceThumbnailMaxPixelSize: @(edge),
-        }) : NULL;
-    hand_over(key, turn, img, NO);
-    if (img) CGImageRelease(img);
-    if (src) CFRelease(src);
+    @autoreleasepool {
+        if (atomic_load(&g_turn) == turn) hand_over(key, turn, src ? sl_image_load(src, edge, NULL) : 0, NO);
+        if (src) CFRelease(src);
+    }
 }
 
 // The best picture on this Mac while the original downloads.
@@ -612,7 +605,7 @@ static void ask_rough(SLItem *it, uint64_t turn, int k) {
         contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
         if (atomic_load(&g_turn) != turn) return;
         if (!img) { ask_rough(it, turn, k + 1); return; }
-        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, [img CGImageForProposedRect:NULL context:nil hints:nil], YES); });
+        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), YES); });
     }];
 }
 
@@ -651,7 +644,7 @@ void sl_photo_open(uint32_t key, uint32_t long_edge) {
     setup();
     sl_photo_close();
     uint64_t turn = atomic_load(&g_turn);
-    SLItem *it = item_for(key);
+    SLItem *it = sl_item(key);
     if (!it) { sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key}); return; }
     @autoreleasepool {
         if (!it->path) { ask_full(it, turn, long_edge, NO); return; }

@@ -111,7 +111,7 @@ test "one LUT brought into Edit goes on the photo, and can be undone and removed
     s.intake.waiting = []
     teal(mut s, "Teal")
     tell(mut s, .ImportEnd)
-    assert s.desk.edit.look is .Some(l) && l.name == "Teal" && s.toast_show && s.toast == "Imported Teal"
+    assert s.desk.edit.look is .Some(l) && l.name == "Teal" && s.toast_show is .Presets && s.toast == "Imported Teal"
     edit(mut s, .LookAmount { to: 30.0, last: false })
     edit(mut s, .LookAmount { to: 60.0, last: true })
     assert s.desk.steps.len() == 3 && s.desk.steps[2].label == "Teal 60%"

@@ -14,13 +14,15 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
             let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x2b2b2b)), border_w: 1.0, border: .Some(rgb(0x4a4a4a)), radius: 12.0 })
             v.col("panel", ui.Box { w: pt(400.0), h: .Hug, gap: 16.0, pad: ui.Insets.all(24.0), style: st }) { mut v =>
                 v.describe_dialog()
-                v.key(.Escape, ui.Mods {}, .Ask { dialog: .None })
+                v.key(.Escape, ui.Mods {}, if s.dialog is .Export { .Export { do: .Stop } } else { .Ask { dialog: .None } })
                 match s.dialog {
                     .NewAlbum => new_album(s, mut v)
                     .NewPreset => new_preset(s, mut v)
                     .RenamePreset { id } => rename_preset(s, mut v, id)
                     .DeletePreset { id } => delete_preset(s, mut v, id)
                     .Imported => imported(s, mut v)
+                    .Export => if s.out.running { exporting(s, mut v) } else { export_as(s, mut v) }
+                    .Exported => exported(s, mut v)
                     .Albums => add_to_album(s, mut v)
                     .Keys => shortcuts(mut v)
                     .None => {}
@@ -96,6 +98,98 @@ priv fn outcomes(s: State, mut v: ui.View<Msg>) {
                 if !r.left_out.is_empty() { note(mut v, "left", "Left out: ${listed(r.left_out)}.", MUTED) }
             }
         }
+    }
+}
+
+priv fn send_out(move m: ExportMsg) -> Msg { .Export { do: move m } }
+
+/// The room inside a dialog.
+priv const DIALOG_W: f32 = 352.0
+
+/// From one labelled menu to the next, and to the list under it.
+priv const FORM_ROW: f32 = 61.0
+priv const FORM_LIST: f32 = 49.0
+
+priv fn form_menu(mut v: ui.View<Msg>, name: str, options: [str], at: u64, open: bool, menu: Menu) {
+    v.col(name, ui.Box { h: pt(FORM_ROW - 16.0), gap: 5.0 }) { mut v =>
+        v.row("label", ui.Box { h: pt(18.0), align: .Center }) { mut v => words(mut v, name, 13.0, ui.FACE_REGULAR, TEXT) }
+        choice(mut v, "menu", name, DIALOG_W, options, at, if open { .Apart } else { .Closed }, .Open { menu }, false) { _i => Msg.Noop }
+    }
+}
+
+priv fn export_as(s: State, mut v: ui.View<Msg>) {
+    title(mut v, "Export ${photos_text(s.out.keys.len())}")
+    let sizes: Vec<str> = [if e == 0 { "Original size" } else { "$e px" } for e in EDGES]
+    let format = s.menu is .Format
+    let edge = s.menu is .Edge
+    v.stack("form", ui.Box { h: .Hug }) { mut v =>
+        v.col("rows", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
+            form_menu(mut v, "Format", FORMATS, s.out.format, format, .Format)
+            form_menu(mut v, "Long edge", sizes, s.out.edge, edge, .Edge)
+            if !s.out.png() {
+                v.col("quality", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
+                    v.row("label", ui.Box { h: pt(18.0), align: .Center }) { mut v => words(mut v, "Quality ${number(s.out.quality)}%", 13.0, ui.FACE_REGULAR, TEXT) }
+                    slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: DIALOG_W, zero: 50.0 }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
+                }
+            }
+            v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
+                button(mut v, "ok", "Export", ButtonLook { primary: true }, send_out(.Start))
+            }
+        }
+        if format || edge {
+            v.col("over", ui.Box { h: .Hug, pad: ui.Insets { top: FORM_LIST + if edge { FORM_ROW } else { 0.0 }, specified: true } }) { mut v =>
+                if format { options_list(mut v, FORMATS, s.out.format) { i => send_out(.Format { ix: i }) } }
+                else { options_list(mut v, sizes, s.out.edge) { i => send_out(.Edge { ix: i }) } }
+            }
+        }
+    }
+    v.key(.Enter, ui.Mods {}, send_out(.Start))
+}
+
+priv fn exporting(s: State, mut v: ui.View<Msg>) {
+    let n = s.out.keys.len()
+    title(mut v, "Export ${photos_text(n)}")
+    let part = (s.out.at.to_f32() + (s.out.percent ?? 0).to_f32() / 200.0) / std.num.max(n, 1).to_f32()
+    v.stack("bar", fixed(DIALOG_W, 6.0)) { mut v =>
+        v.rect("track", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(RAISE2)), corners: .Capsule }), ..ui.Box.fill() })
+        v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule }), ..fixed(DIALOG_W * ui.clamp01(part), 6.0) })
+    }
+    v.describe_label("Exporting")
+    v.describe_range(part, 0.0, 1.0)
+    words(mut v, if s.out.percent is .Some(p) { "Downloading from iCloud, $p%" } else { s.out.name }, 13.0, ui.FACE_REGULAR, MUTED)
+    v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
+        button(mut v, "ok", "Exporting ${grouped(std.num.min(s.out.at + 1, n))} of ${grouped(n)}", ButtonLook { primary: true, busy: true }, .Noop)
+    }
+}
+
+/// Rows a list of problems shows; more would only be slow.
+const SNAGS_MAX: u64 = 200
+
+/// The photos that weren't exported, or not quite as asked.
+priv fn exported(s: State, mut v: ui.View<Msg>) {
+    let all = s.out.keys.len()
+    let n = s.out.snags.len()
+    title(mut v, if s.out.done == 0 { "Nothing was exported" } else if s.out.done == all { "Exported ${photos_text(all)}" } else { "Exported ${grouped(s.out.done)} of ${photos_text(all)}" })
+    if n <= 5 { snags(s, mut v) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => snags(s, mut v) } }
+    v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
+    v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        if s.out.done > 0 { button(mut v, "show", "Show in Finder", ButtonLook {}, send_out(.Show)) }
+        button(mut v, "ok", "Done", ButtonLook { primary: true }, .Ask { dialog: .None })
+    }
+}
+
+priv fn snags(s: State, mut v: ui.View<Msg>) {
+    let n = s.out.snags.len()
+    v.col("files", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        for i in 0..std.num.min(n, SNAGS_MAX) {
+            v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                words(mut v, s.out.snags[i].name, 13.0, ui.FACE_SEMIBOLD, TEXT)
+                if s.out.snags[i].error.is_empty() { note(mut v, "note", s.out.snags[i].note, MUTED) } else { note(mut v, "bad", s.out.snags[i].error, ERROR) }
+            }
+        }
+        if n > SNAGS_MAX { words(mut v, "And ${grouped(n - SNAGS_MAX)} more.", 13.0, ui.FACE_REGULAR, MUTED) }
     }
 }
 
@@ -184,9 +278,9 @@ fn toast(s: State, mut v: ui.View<Msg>) {
                 }
                 v.describe_label("Undo")
             }
-            if s.trouble.is_empty() && s.toast_show {
+            if s.trouble.is_empty() && !(s.toast_show is .None) {
                 v.row("show", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
-                    v.on_click(.Go { to: .Presets })
+                    v.on_click(if s.toast_show is .Files { .Export { do: .Show } } else { .Go { to: .Presets } })
                     words(mut v, "Show", 13.0, ui.FACE_BOLD, BG)
                 }
                 v.describe_label("Show")

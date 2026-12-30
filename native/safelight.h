@@ -16,9 +16,16 @@ enum {
     SL_EV_FAILED = 9,    // status: key; the photo couldn't be opened
     SL_EV_DROP = 10,     // status 1: files are being dragged over the window; 0: they left
     SL_EV_FILES = 11,    // files were dropped: sl_file_next has their paths
+    // For all of these, status is the number sl_export_open gave.
+    SL_EV_EXPORT_READY = 12,     // count: the image, yours to pass on or drop; total: its size, sl_export_open
+    SL_EV_EXPORT_PROGRESS = 13,  // count: percent of the original downloaded from iCloud
+    SL_EV_EXPORT_SAVED = 14,     // sl_export_path has the new file
+    SL_EV_EXPORT_FAILED = 15,    // total: why, one of SL_NO_*
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
+
+enum { SL_NO_PHOTO = 1, SL_NO_ORIGINAL = 2, SL_NO_PICTURE = 3, SL_NO_SPACE = 4, SL_NO_PERMISSION = 5, SL_NO_FOLDER = 6, SL_NO_WRITE = 7 };
 
 typedef struct { uint32_t kind, status; uint64_t count, total; } sl_event;
 
@@ -46,6 +53,7 @@ void     sl_info_request(uint32_t key);
 uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken
 uint32_t sl_key_of(const uint8_t *id, uint64_t len);        // 0 when Photos hasn't shown this photo
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap);   // its localIdentifier
+uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap);   // its original filename
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap);  // no case, no accents
 void     sl_name_put(uint32_t key, const uint8_t *name, uint64_t len);  // a name read in an earlier run
 void     sl_names_load(void);                               // reads the names not known yet
@@ -86,8 +94,22 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
 // later in the same slot, or 0 when it failed or the window still uses all of them. slot: 0 or 1.
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                            uint32_t w, uint32_t h, const sl_part *part);
-uint32_t sl_image_adopt(void *cgimage);   // native code only
 double   sl_render_ms(void);   // time the last render took on the graphics chip
+
+// ---- export ----
+// One photo at a time: open it, then save it when it is ready. Files are only ever added.
+
+// Loads the original at full size, from iCloud if need be, and returns a number for this export.
+// The size comes as width, plus height * 2^16, plus 2^32 when it was too large and got smaller.
+uint32_t sl_export_open(uint32_t key);
+// Draws the image as w by h pixels and saves it as "stem.jpg" or "stem.png" in dir, or "stem 2.jpg"
+// and so on when that exists. quality: 0-1. Takes the image.
+void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                        uint32_t w, uint32_t h, const uint8_t *dir, uint64_t dir_len, const uint8_t *stem, uint64_t stem_len,
+                        uint32_t png, float quality);
+uint64_t sl_export_path(uint8_t *out, uint64_t cap);        // the file saved last
+// Call when all are done, or to give up. wait 1: returns once no file is half written.
+void     sl_export_stop(uint32_t wait);
 
 // ---- dropped files ----
 void     sl_drops_allow(uint64_t host, uint32_t on);         // Blood's window, or 0 when there is none yet

@@ -7,9 +7,9 @@
 #import <Metal/Metal.h>
 #include <os/lock.h>
 #include "safelight.h"
+#import "render.h"
 
 #define CURVE_STEPS 1024
-#define MAX_SIDE 16384
 
 // What the shader gets: the recipe, then what only this file knows. Mirrored in SHADER.
 typedef struct {
@@ -307,8 +307,7 @@ uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h)
 }
 
 // Converts to sRGB in 16-bit float, so photos with more than 8 bits keep them.
-uint32_t sl_image_adopt(void *cgimage) {
-    CGImageRef img = cgimage;
+uint32_t sl_image_adopt(CGImageRef img) {
     size_t w = img ? CGImageGetWidth(img) : 0, h = img ? CGImageGetHeight(img) : 0;
     if (!w || !h || w > MAX_SIDE || h > MAX_SIDE || !ready()) return 0;
     @autoreleasepool {
@@ -317,11 +316,16 @@ uint32_t sl_image_adopt(void *cgimage) {
             (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder16Little);
         CGColorSpaceRelease(srgb);
         if (!cx) return 0;
-        CGContextSetRGBFillColor(cx, 1, 1, 1, 1);  // transparent PNGs sit on white, as in Photos
-        CGContextFillRect(cx, CGRectMake(0, 0, w, h));
         CGContextDrawImage(cx, CGRectMake(0, 0, w, h), img);
         __fp16 *px = CGBitmapContextGetData(cx);
         size_t row = CGBitmapContextGetBytesPerRow(cx);
+        CGImageAlphaInfo a = CGImageGetAlphaInfo(img);
+        BOOL solid = a == kCGImageAlphaNone || a == kCGImageAlphaNoneSkipFirst || a == kCGImageAlphaNoneSkipLast;
+        // A damaged file can give an image that draws nothing at all.
+        if (solid && !(px[h / 2 * (row / 2) + w / 2 * 4 + 3] > 0)) { CGContextRelease(cx); return 0; }
+        CGContextSetBlendMode(cx, kCGBlendModeDestinationOver);
+        CGContextSetRGBFillColor(cx, 1, 1, 1, 1);  // transparent PNGs sit on white, as in Photos
+        CGContextFillRect(cx, CGRectMake(0, 0, w, h));
         for (size_t y = 0; y < h; y++) {  // colors sRGB can't show would otherwise be outside 0-1
             __fp16 *p = (__fp16 *)((uint8_t *)px + y * row);
             for (size_t i = 0; i < w * 4; i++) p[i] = p[i] > 0 ? (p[i] < 1 ? p[i] : 1) : 0;
@@ -331,6 +335,25 @@ uint32_t sl_image_adopt(void *cgimage) {
         CGContextRelease(cx);
         return t ? finish(t) : 0;
     }
+}
+
+uint32_t sl_image_load(CGImageSourceRef src, uint32_t edge, sl_loaded *out) {
+    size_t ix = CGImageSourceGetPrimaryImageIndex(src);
+    // Also at full size: this turns the photo upright.
+    CGImageRef img = CGImageSourceCreateThumbnailAtIndex(src, ix, (__bridge CFDictionaryRef)@{
+        (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (id)kCGImageSourceThumbnailMaxPixelSize: @(edge),
+    });
+    if (!img) return 0;
+    if (out) {
+        NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, ix, NULL));
+        BOOL smaller = MAX([props[(id)kCGImagePropertyPixelWidth] doubleValue], [props[(id)kCGImagePropertyPixelHeight] doubleValue]) > edge;
+        *out = (sl_loaded){(uint32_t)CGImageGetWidth(img), (uint32_t)CGImageGetHeight(img), smaller};
+    }
+    uint32_t image = sl_image_adopt(img);
+    CGImageRelease(img);
+    return image;
 }
 
 void sl_image_drop(uint32_t image) { if (g_held) drop(image); }
@@ -366,11 +389,12 @@ void sl_look_drop(uint32_t look) { if (g_held) drop(look); }
 
 // ---- rendering ----
 
+static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
+
 // Adds the drawing of one part of a w by h picture to cb. `to` is the size of the part.
-static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, const sl_recipe *r, const float *curve,
+static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, SLLook *l, const sl_recipe *r, const float *curve,
                    uint32_t w, uint32_t h, uint32_t x, uint32_t y, id<MTLTexture> to) {
     job j = { .r = *r, .w = w, .h = h, .x = x, .y = y };
-    SLLook *l = r->look ? held(r->look, SLLook.class) : nil;
     if (l) {
         memcpy(j.look_min, l->range, sizeof j.look_min);
         memcpy(j.look_max, l->range + 3, sizeof j.look_max);
@@ -405,7 +429,7 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:d] : nil;
         if (!to) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img, r, curve, w, h, part->x, part->y, to);
+        encode(cb, img, look_of(r), r, curve, w, h, part->x, part->y, to);
         [cb commit];
         [cb waitUntilCompleted];
         if (cb.status != MTLCommandBufferStatusCompleted) return 0;
@@ -451,7 +475,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
         for (int k = 1; k <= 3 && ix < 0; k++) if (!IOSurfaceIsInUse(s->surf[(s->last + k) % 3])) ix = (s->last + k) % 3;
         if (ix < 0) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img, r, curve, w, h, part->x, part->y, s->tex[ix]);
+        encode(cb, img, look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
         [cb commit];
         [cb waitUntilCompleted];  // the window reads this from another queue
         if (cb.status != MTLCommandBufferStatusCompleted) return 0;
@@ -459,6 +483,60 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
         s->last = ix;
         return (uint64_t)(uintptr_t)s->surf[ix];
     }
+}
+
+#define STRIP 1024
+
+static void free_pixels(void *info, const void *data, size_t size) { free((void *)data); }
+
+static CGImageRef draw_strips(id<MTLTexture> img, SLLook *l, const sl_recipe *r, const float *curve,
+                              uint32_t w, uint32_t h, BOOL (^stopped)(void)) {
+    size_t row = (size_t)w * 4;
+    uint8_t *px = malloc(row * h);
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                 width:w height:MIN(h, STRIP) mipmapped:NO];
+    d.usage = MTLTextureUsageShaderWrite;
+    id<MTLTexture> to = px ? [g_dev newTextureWithDescriptor:d] : nil;
+    BOOL ok = to != nil;
+    for (uint32_t y = 0; ok && y < h; y += STRIP) {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        encode(cb, img, l, r, curve, w, h, 0, y, to);
+        [cb commit];
+        [cb waitUntilCompleted];
+        ok = cb.status == MTLCommandBufferStatusCompleted && !stopped();
+        if (ok) [to getBytes:px + row * y bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, MIN(h - y, STRIP)) mipmapLevel:0];
+    }
+    if (!ok) { free(px); return NULL; }
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, px, row * h, free_pixels);
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef out = CGImageCreate(w, h, 8, 32, row, srgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big,
+                                   data, NULL, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(srgb);
+    CGDataProviderRelease(data);
+    return out;
+}
+
+void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
+                   BOOL (^stopped)(void), void (^done)(CGImageRef)) {
+    static dispatch_once_t once;
+    static dispatch_queue_t q;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.export", dispatch_queue_attr_make_with_qos_class(
+        DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
+    // Taken now, as the window may let go of either while this one waits.
+    __block id<MTLTexture> img = ready() ? held(image, Nil) : nil;
+    SLLook *l = img ? look_of(r) : nil;
+    drop(image);
+    BOOL fits = curve_len == CURVE_STEPS && w && h && w <= MAX_SIDE && h <= MAX_SIDE;
+    sl_recipe recipe = *r;
+    NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
+    dispatch_async(q, ^{
+        @autoreleasepool {
+            CGImageRef out = img && fits ? draw_strips(img, l, &recipe, steps.bytes, w, h, stopped) : NULL;
+            img = nil;  // hundreds of megabytes, not needed while the file is made
+            done(out);
+            if (out) CGImageRelease(out);
+        }
+    });
 }
 
 double sl_render_ms(void) { return g_ms; }

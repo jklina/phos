@@ -416,7 +416,7 @@ pub fn State.end_import(mut s: State, mut cmds: ui.Cmds<Msg>) {
         }
         if !notes {
             s.say(if added.len() == 1 { "Imported ${s.intake.results[0].name}" } else { "Imported ${added.len()} files" }, mut cmds)
-            s.toast_show = !(s.screen is .Presets)
+            if !(s.screen is .Presets) { s.toast_show = .Presets }
         }
     }
     if notes {
