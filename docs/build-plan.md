@@ -15,6 +15,8 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 8 | Finish | Built; needs the user's checks below |
 | 9 | Depth light | Built; the user liked it |
 | 10 | Portrait depth, fog, lamp | Built; needs the user's checks below |
+| 11 | AI access, titles, tags, the archive | Built; needs the user's checks below |
+| 12 | Search by content | Built; needs a try on the user's library |
 
 ## 0. Setup
 
@@ -302,7 +304,7 @@ Open checks, for the user: connect Claude Code; ask it to tag and edit a few pho
 
 Added after: deleting archived photos, through Recently Deleted. The rules around it have a unit test. **Not tried:** the deletion itself, which needs a real library; open check for the user: delete one unwanted photo, then recover it.
 
-### 12. Search by content
+## 12. Search by content
 
 Photos are found by what is in them, with MobileCLIP-S2 on this Mac. `native/search.m` runs the model, `src/sight.blood` does the rest: words to numbers, matching and ranking. Results are in the `seen` table under the model's name, so that another model, such as one that grades photos, can keep its own next to them.
 
