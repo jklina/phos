@@ -1,8 +1,8 @@
 /// Dialogs and the message at the bottom of the window.
 namespace safelight
 
-/// The new album's name field, so that it can have the keyboard as soon as it shows.
-pub fn album_field() -> ui.Id {
+/// The name field of a new album or preset, so that it can have the keyboard as soon as it shows.
+pub fn name_field() -> ui.Id {
     ui.Id.root().child("root").child("all").child("dialog").child("center").child("panel").child("name")
 }
 
@@ -17,6 +17,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                 v.key(.Escape, ui.Mods {}, .Ask { dialog: .None })
                 match s.dialog {
                     .NewAlbum => new_album(s, mut v)
+                    .NewPreset => new_preset(s, mut v)
                     .Albums => add_to_album(s, mut v)
                     .Keys => shortcuts(mut v)
                     .None => {}
@@ -41,12 +42,23 @@ priv fn ends(mut v: ui.View<Msg>, cancel: Dialog, label: str, msg: Msg) {
 
 priv fn new_album(s: State, mut v: ui.View<Msg>) {
     title(mut v, "New album")
-    words(mut v, "Album name", 13.0, ui.FACE_REGULAR, MUTED)
-    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    v.field("name", "Album name", s.album_name, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.AlbumName { text } }
-    if !s.album_error.is_empty() { words(mut v, s.album_error, 13.0, ui.FACE_REGULAR, ERROR) }
+    name_box(s, mut v, "Album name")
     v.key(.Enter, ui.Mods {}, .AlbumCreate)
     ends(mut v, if s.album_back { .Albums } else { .None }, "Save", .AlbumCreate)
+}
+
+priv fn new_preset(s: State, mut v: ui.View<Msg>) {
+    title(mut v, "Save as preset")
+    name_box(s, mut v, "Preset name")
+    v.key(.Enter, ui.Mods {}, .PresetCreate)
+    ends(mut v, .None, "Save", .PresetCreate)
+}
+
+priv fn name_box(s: State, mut v: ui.View<Msg>, label: str) {
+    words(mut v, label, 13.0, ui.FACE_REGULAR, MUTED)
+    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.field("name", label, s.album_name, ui.FieldSpec { h: pt(32.0), style: st }) { move text => Msg.AlbumName { text } }
+    if !s.album_error.is_empty() { words(mut v, s.album_error, 13.0, ui.FACE_REGULAR, ERROR) }
 }
 
 priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
@@ -78,14 +90,20 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
-/// Only shortcuts that work are listed; more join with the Edit screen.
+/// Only shortcuts that work are listed; the Presets screen adds more.
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 7] = [
+    let rows: [(str, str); 13] = [
+        ("G / E", "Library, Edit")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Select more photos")
         ("0 to 5", "Set star rating")
         ("P / X / U", "Pick, reject, unflag")
+        ("R", "Crop. Return keeps it, Esc cancels")
+        ("\\", "Show the original")
+        ("⌘Z / ⇧⌘Z", "Undo, redo")
+        ("⌘C / ⌘V", "Copy and paste edits")
+        ("Double-click", "Open a photo in Edit")
         ("⌘A", "Select all shown")
         ("Esc", "Select only the active photo")
         ("⌘Q", "Quit")
@@ -107,6 +125,13 @@ fn toast(s: State, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { overlay: true, bg: .Some(rgb(0xf0f0f0)), radius: 8.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.4 })
         v.row("box", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v =>
             words(mut v, if s.trouble.is_empty() { s.toast } else { s.trouble }, 13.0, ui.FACE_MEDIUM, BG)
+            if s.trouble.is_empty() && !s.undo.is_empty() {
+                v.row("undo", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
+                    v.on_click(.UndoBatch)
+                    words(mut v, "Undo", 13.0, ui.FACE_BOLD, BG)
+                }
+                v.describe_label("Undo")
+            }
         }
     }
 }

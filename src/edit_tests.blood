@@ -1,0 +1,104 @@
+namespace safelight
+
+priv fn busy_edit() -> Edit {
+    let e = Edit.new()
+    e.set(EXPOSURE, 0.15)
+    e.set(MIXER + 16, -35.0)
+    e.curve = [CurvePoint { x: 0.0, y: 0.1 }, CurvePoint { x: 1.0 / 3.0, y: 0.4 }, CurvePoint { x: 1.0, y: 0.94 }]
+    e.crop = Crop { x: 0.1, y: 0.2, w: 0.5, h: 0.6 }
+    e.angle = -3.7
+    e.rot = 3
+    e.flip = true
+    e.preset = "My \"warm\" ☀"
+    e.strength = 80.0
+    e.look = .Some(Look { id: "a/b", name: "Tëal", amount: 45.0 })
+    e
+}
+
+test "an edit reads back exactly as it was written" {
+    let e = busy_edit()
+    assert Edit.from_text(e.to_text())? == e
+    assert Edit.from_text(Edit.new().to_text())? == Edit.new()
+}
+
+test "damaged or odd saved edits don't get through" {
+    let bad = try { let _ = Edit.from_text("{\"p\":")?
+        false } catch { std.json.Bad { .. } => true }
+    assert bad
+    let e = Edit.from_text("{\"v\":1,\"p\":{\"contrast\":900,\"new\":3},\"curve\":[[0,0]],\"crop\":{\"x\":0.9,\"y\":-1,\"w\":0.5,\"h\":0},\"angle\":99,\"rot\":7}")?
+    assert e.p[CONTRAST] == 100.0 && e.curve == straight_curve() && e.angle == 20.0 && e.rot == 3
+    assert e.crop.x + e.crop.w <= 1.0 && e.crop.y == 0.0 && e.crop.h == CROP_MIN
+}
+
+test "numbers are short" {
+    assert number(20.0) == "20" && number(-35.0) == "-35" && number(0.15) == "0.15"
+    assert number(-0.5) == "-0.5" && number(1.05) == "1.05" && number(-0.001) == "0"
+    assert setting_title(MIXER + 16) == "Blue saturation" && setting_label(MIXER + 16) == "Saturation"
+}
+
+test "pasting leaves the crop alone" {
+    let e = Edit.new()
+    e.crop = Crop { x: 0.1, y: 0.1, w: 0.3, h: 0.3 }
+    e.angle = 2.0
+    let to = e.with_looks(busy_edit())
+    assert to.crop == e.crop && to.angle == 2.0 && to.rot == 0 && !to.flip && to.p == busy_edit().p && to.preset == busy_edit().preset
+    assert to.shape_only().p == Edit.new().p && to.shape_only().crop == e.crop
+}
+
+priv fn near(a: Crop, b: Crop) -> bool {
+    std.f64.abs(a.x - b.x) + std.f64.abs(a.y - b.y) + std.f64.abs(a.w - b.w) + std.f64.abs(a.h - b.h) < 0.000001
+}
+
+test "corners pull against the opposite corner, inside the photo" {
+    let c = Crop { x: 0.2, y: 0.2, w: 0.6, h: 0.6 }
+    assert near(c.pulled(true, true, 0.1, 0.2, 0.0), Crop { x: 0.3, y: 0.4, w: 0.5, h: 0.4 })
+    assert near(c.pulled(false, false, 9.0, 9.0, 0.0), Crop { x: 0.2, y: 0.2, w: 0.8, h: 0.8 })
+    assert near(c.pulled(true, false, 9.0, -9.0, 0.0), Crop { x: 0.72, y: 0.2, w: 0.08, h: 0.08 })
+    for left in [false, true] {
+        for top in [false, true] {
+            for norm in [0.4f64, 1.0f64, 2.5f64] {
+                for step in 0..41 {
+                    let d = step.to_f64() / 20.0 - 1.0
+                    let got = c.pulled(left, top, d, -d, norm)
+                    assert std.f64.abs(got.w / got.h - norm) < 0.000001
+                    assert got.x > -0.000001 && got.y > -0.000001 && got.x + got.w < 1.000001 && got.y + got.h < 1.000001
+                }
+            }
+        }
+    }
+}
+
+test "shapes have the right proportions on the photo" {
+    // A 3:2 photo.
+    let c = Crop {}.shaped(Shape.Square.norm(1.5))
+    assert std.f64.abs(c.w * 1.5 / c.h - 1.0) < 0.000001 && c.h == 1.0
+    let wide = Crop {}.shaped(Shape.R169.norm(1.5))
+    assert std.f64.abs(wide.w * 1.5 / wide.h - 16.0 / 9.0) < 0.000001 && wide.w == 1.0
+    assert Crop {}.shaped(Shape.Original.norm(1.5)) == Crop {}
+}
+
+/// Where the photo position at `(vx, vy)` of the picture is.
+priv fn seen(e: Edit, vx: f64, vy: f64) -> (f64, f64) {
+    let m = e.geometry(300, 200, false).m
+    (m[0] * vx + m[2] * vy + m[4], m[1] * vx + m[3] * vy + m[5])
+}
+
+test "rotating and flipping keep the same part of the photo in the crop" {
+    for flip in [false, true] {
+        let e = Edit.new()
+        e.flip = flip
+        e.crop = Crop { x: 0.1, y: 0.2, w: 0.3, h: 0.5 }
+        let was = seen(e, 0.0, 0.0)
+        e.turn()
+        // Turning clockwise moves the top left corner to the top right.
+        let now = seen(e, 1.0, 0.0)
+        assert std.f64.abs(was.0 - now.0) + std.f64.abs(was.1 - now.1) < 0.000001
+        e.mirror()
+        let after = seen(e, 0.0, 0.0)
+        assert std.f64.abs(was.0 - after.0) + std.f64.abs(was.1 - after.1) < 0.000001
+        for _ in 0..4 { e.turn() }
+        e.mirror()
+        let back = seen(e, 1.0, 0.0)
+        assert std.f64.abs(was.0 - back.0) + std.f64.abs(was.1 - back.1) < 0.000001
+    }
+}

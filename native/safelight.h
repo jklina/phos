@@ -11,6 +11,9 @@ enum {
     SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date
     SL_EV_NAMES = 5,     // count: names read; status 1 when all are, and sl_names_order works
     SL_EV_THUMBS = 6,    // sl_thumb_next has something
+    SL_EV_PHOTO = 7,     // status: key; count: the image, yours to drop; total 1: a sharper one follows
+    SL_EV_PROGRESS = 8,  // status: key; count: percent of the original downloaded from iCloud
+    SL_EV_FAILED = 9,    // status: key; the photo couldn't be opened
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -51,6 +54,11 @@ void     sl_thumb_cancel(uint32_t key);
 uint32_t sl_thumb_next(sl_thumb *out);                      // 1 when there is one
 uint64_t sl_thumb_take(uint8_t *out, uint64_t cap);         // its RGBA pixels; removes it
 
+// Opens one photo for editing, long_edge pixels at most, and stops opening the one before. The
+// original is downloaded when it is only in iCloud. Results come as SL_EV_PHOTO.
+void     sl_photo_open(uint32_t key, uint32_t long_edge);
+void     sl_photo_close(void);
+
 // ---- the image engine (render.m) ----
 // Preview, thumbnails, preset tiles and export all go through the same shader.
 // Images and looks are numbers, 1 and up; 0 means it failed.
@@ -71,6 +79,11 @@ void     sl_look_drop(uint32_t look);
 // Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);
+// The same into a surface the window can show: an IOSurfaceRef that stays valid until two renders
+// later in the same slot, or 0 when it failed or the window still uses all of them. slot: 0 or 1.
+uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                           uint32_t w, uint32_t h, const sl_part *part);
+uint32_t sl_image_adopt(void *cgimage);   // native code only
 double   sl_render_ms(void);   // time the last render took on the graphics chip
 
 // ---- developer options ----

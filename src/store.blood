@@ -12,12 +12,23 @@ pub enum Flag { None, Pick, Reject }
 pub struct SavedMark { pub photo: str, pub mark: Mark }
 pub struct SavedAlbum { pub id: u32, pub title: str, pub photos: Vec<str> }
 pub struct SavedName { pub photo: str, pub name: str }
+/// Where a photo is in its history, and the edit there. `label` names the step when it is a new one;
+/// going back or forward leaves it empty.
+pub struct SavedEdit { pub photo: str, pub at: u64, pub label: str = "", pub edit: str }
+pub struct SavedStep { pub at: u64, pub label: str, pub edit: str }
+pub struct SavedPreset { pub id: u32, pub name: str, pub edit: str }
+
+/// History steps kept for each photo.
+pub const STEPS_KEPT: u64 = 200
 
 priv const SCHEMA: str = "
 CREATE TABLE IF NOT EXISTS photo(id TEXT PRIMARY KEY NOT NULL, rating INTEGER NOT NULL, flag INTEGER NOT NULL, favorite INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS album(id INTEGER PRIMARY KEY, title TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS album_photo(album INTEGER NOT NULL, photo TEXT NOT NULL, PRIMARY KEY(album, photo)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS name(photo TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS edit(photo TEXT PRIMARY KEY NOT NULL, at INTEGER NOT NULL, edit TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS step(photo TEXT NOT NULL, at INTEGER NOT NULL, label TEXT NOT NULL, edit TEXT NOT NULL, PRIMARY KEY(photo, at)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS preset(id INTEGER PRIMARY KEY, name TEXT NOT NULL, edit TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
 
@@ -108,4 +119,42 @@ pub fn Store.pref(mut s: Store, key: str) -> str needs { std.sys.Fs } fails { bs
 
 pub fn Store.set_pref(mut s: Store, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = s.db.exec_params("INSERT OR REPLACE INTO pref(key, value) VALUES(?, ?)", [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)])?
+}
+
+/// Every photo's current edit.
+pub fn Store.edits(mut s: Store) -> Vec<SavedEdit> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT photo, at, edit FROM edit")?
+    [SavedEdit { photo: text_at(r, 0), at: std.num.max(int_at(r, 1), 0).to_u64(), edit: text_at(r, 2) } for r in rows.rows]
+}
+
+/// One photo's history, oldest first. The unedited start isn't stored.
+pub fn Store.steps(mut s: Store, photo: str) -> Vec<SavedStep> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params("SELECT at, label, edit FROM step WHERE photo = ? ORDER BY at", [bsqlite.OwnedVal.text(photo)])?
+    [SavedStep { at: std.num.max(int_at(r, 0), 0).to_u64(), label: text_at(r, 1), edit: text_at(r, 2) } for r in rows.rows]
+}
+
+/// Saves all of `edits`, or none of them. A new step replaces the ones after it and pushes out the oldest.
+pub fn Store.set_edits(mut s: Store, edits: [SavedEdit]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        for e in edits {
+            let at = e.at.to_i64()
+            if !e.label.is_empty() {
+                let _ = tx.exec_params("DELETE FROM step WHERE photo = ? AND at >= ?", [bsqlite.OwnedVal.text(e.photo), .Int(at)])?
+                let _ = tx.exec_params("DELETE FROM step WHERE photo = ? AND at <= ?", [bsqlite.OwnedVal.text(e.photo), .Int(at - STEPS_KEPT.to_i64())])?
+                let _ = tx.exec_params("INSERT INTO step(photo, at, label, edit) VALUES(?, ?, ?, ?)",
+                    [bsqlite.OwnedVal.text(e.photo), .Int(at), bsqlite.OwnedVal.text(e.label), bsqlite.OwnedVal.text(e.edit)])?
+            }
+            let _ = tx.exec_params("INSERT OR REPLACE INTO edit(photo, at, edit) VALUES(?, ?, ?)",
+                [bsqlite.OwnedVal.text(e.photo), .Int(at), bsqlite.OwnedVal.text(e.edit)])?
+        }
+    })?
+}
+
+pub fn Store.presets(mut s: Store) -> Vec<SavedPreset> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT id, name, edit FROM preset ORDER BY id")?
+    [SavedPreset { id: int_at(r, 0).to_u32(), name: text_at(r, 1), edit: text_at(r, 2) } for r in rows.rows]
+}
+
+pub fn Store.add_preset(mut s: Store, id: u32, name: str, edit: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("INSERT INTO preset(id, name, edit) VALUES(?, ?, ?)", [.Int(id.to_i64()), bsqlite.OwnedVal.text(name), bsqlite.OwnedVal.text(edit)])?
 }

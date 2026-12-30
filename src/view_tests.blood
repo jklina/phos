@@ -206,3 +206,78 @@ test "New album takes typing at once, Return saves it, and the album opens" {
     r.s.create_album("p", "p")
     assert r.s.source == .Own { id: 1 } && r.s.dialog == .None
 }
+
+priv fn edit_rig() -> Rig {
+    let r = Rig.new(photos_of(40))
+    r.key(.Char { ch: 'e' }, ui.Mods {})
+    r.key(.Right, ui.Mods {})
+    r.key(.Left, ui.Mods {})
+    r.s.set_steps([])
+    r.show()
+    r
+}
+
+test "double-click opens a photo, G goes back" {
+    let r = Rig.new(photos_of(40))
+    let (x, y) = middle(r.s, 2)
+    r.click(x, y)
+    r.click(x, y)
+    assert r.s.screen is .Edit && r.s.desk.key == r.s.shown[2]
+    r.key(.Char { ch: 'g' }, ui.Mods {})
+    assert r.s.screen is .Library && r.s.desk.key == 0
+}
+
+test "dragging a slider in Edit changes the photo in one undoable step" {
+    let r = edit_rig()
+    // Contrast: the second slider of the panel.
+    let left = WINDOW_W - PANEL_W + 16.0
+    let y = TOP_H + HIST_H + 40.0 + 52.0 + 40.0
+    let mid = left + 140.0
+    r.send(.Down { x: mid, y })
+    r.send(.Move { x: mid + 30.0, y })
+    r.send(.Move { x: mid + 60.0, y })
+    r.send(.Up { x: mid + 60.0, y })
+    let v = r.s.desk.edit.p[CONTRAST]
+    assert v > 30.0 && v < 60.0 && r.s.desk.steps.len() == 2
+    r.key(.Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert r.s.desk.edit.is_plain()
+    r.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert r.s.desk.edit.p[CONTRAST] == v
+    // Double-click on the name puts it back.
+    r.click(left + 20.0, y - 24.0)
+    r.click(left + 20.0, y - 24.0)
+    assert r.s.desk.edit.is_plain() && r.s.desk.steps.len() == 3
+}
+
+test "typing in a number field, then clicking elsewhere, is one step" {
+    let r = edit_rig()
+    let y = TOP_H + HIST_H + 40.0 + 52.0 + 16.0
+    r.click(WINDOW_W - 36.0, y)
+    r.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    r.send(.Commit { text: "25" })
+    assert r.s.desk.edit.p[CONTRAST] == 25.0 && r.s.desk.steps.len() == 1
+    r.key(.Enter, ui.Mods {})
+    assert r.s.desk.steps.len() == 2 && r.s.desk.typing is .None
+}
+
+test "crop by keyboard and mouse, with every tool on screen drawing" {
+    let r = edit_rig()
+    r.key(.Char { ch: 'r' }, ui.Mods {})
+    assert r.s.cropping()
+    let room = r.s.stage_size()
+    let st = r.s.stage()
+    let x = (room.w - st.w) / 2.0
+    let y = TOP_H + (room.h - st.h) / 2.0
+    r.send(.Down { x: x + 3.0, y: y + 3.0 })
+    r.send(.Move { x: x + 3.0 + st.w / 4.0, y: y + 3.0 + st.h / 4.0 })
+    r.send(.Up { x: x + 3.0 + st.w / 4.0, y: y + 3.0 + st.h / 4.0 })
+    assert std.f64.abs(r.s.desk.edit.crop.x - 0.25) < 0.01 && std.f64.abs(r.s.desk.edit.crop.w - 0.75) < 0.01
+    r.key(.Left, ui.Mods {})
+    assert std.f64.abs(r.s.desk.edit.crop.x - 0.24) < 0.01
+    r.key(.Enter, ui.Mods {})
+    assert !r.s.cropping() && r.s.desk.steps.len() == 2
+    r.s.desk.folds = [true, true, true, true, true, true, true, true]
+    r.key(.Char { ch: 92 }, ui.Mods {})
+    assert r.s.desk.original
+    r.show()
+}

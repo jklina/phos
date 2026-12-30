@@ -18,8 +18,8 @@ pub struct Grid {
 }
 
 /// Width over height, kept sane for damaged files and extreme panoramas.
-pub fn ratio_of(w: u32, h: u32) -> f32 {
-    if w == 0 || h == 0 { 1.0 } else { std.num.clamp(w.to_f32() / h.to_f32(), 0.2, 12.0) }
+pub fn ratio_of(w: f64, h: f64) -> f32 {
+    if w <= 0.0 || h <= 0.0 { 1.0 } else { std.num.clamp((w / h).to_f32(), 0.2, 12.0) }
 }
 
 /// Lays `ratios` out in rows at least `target` high (less only for a photo wider than `width`).

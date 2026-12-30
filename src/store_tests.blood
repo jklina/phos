@@ -54,3 +54,21 @@ test "a closed file opens again with everything in it" {
         with_file(path, false)?
     }
 }
+
+test "history drops what was undone, keeps the latest 200, and the current edit" {
+    provide { std.sys.SystemFs } {
+        let s = Store.in_memory()?
+        defer s.close()
+        for at in 1u64..=4u64 { s.set_edits([SavedEdit { photo: "A", at, label: "step $at", edit: "{$at}" }])? }
+        s.set_edits([SavedEdit { photo: "A", at: 2, edit: "{2}" }, SavedEdit { photo: "B", at: 1, label: "one", edit: "{b}" }])?
+        assert s.steps("A")?.len() == 4 && s.edits()?.len() == 2 && s.edits()?[0].at == 2
+        s.set_edits([SavedEdit { photo: "A", at: 3, label: "new", edit: "{new}" }])?
+        let steps = s.steps("A")?
+        assert steps.len() == 3 && steps[2].label == "new" && steps[1].edit == "{2}"
+        for at in 4u64..=250u64 { s.set_edits([SavedEdit { photo: "A", at, label: "s", edit: "{}" }])? }
+        let kept = s.steps("A")?
+        assert kept.len() == 200 && kept[0].at == 51 && s.steps("B")?.len() == 1
+        s.add_preset(1, "Mine", "{}")?
+        assert s.presets()?[0].name == "Mine"
+    }
+}

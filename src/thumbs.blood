@@ -24,6 +24,8 @@ pub struct Pool {
     pub items: Map<u32, Thumb> = Map.new()
     pub bytes: u64 = 0
     pub turn: u64 = 0
+    /// Something needs a new `plan` though the wanted photos are the same.
+    pub changed: bool = false
 }
 
 /// Work for the main loop, in order: cancel, release, request.
@@ -40,6 +42,7 @@ pub fn Pool.image(p: Pool, key: u32) -> ui.ImageId {
 /// Decides what to load and drop so that `wanted`, most important first, is on its way.
 pub fn Pool.plan(mut p: Pool, wanted: [Want]) -> Plan {
     p.turn += 1
+    p.changed = false
     let out = Plan {}
     let n = std.num.min(wanted.len(), THUMB_MAX)
     for i in 0..n {
@@ -102,4 +105,12 @@ pub fn Pool.missing(p: Pool, wanted: [Want]) -> u32 {
     let n: u32 = 0
     for w in wanted { if p.image(w.key).is_none() { n += 1 } }
     n
+}
+
+/// Has a photo's thumbnail made again at the next `plan`, keeping the old one until then.
+pub fn Pool.renew(mut p: Pool, key: u32) {
+    if p.items.lookup(key) is .Some(t) {
+        p.items.insert(key, Thumb { asked: 0, ..t })
+        p.changed = true
+    }
 }

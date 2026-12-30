@@ -147,14 +147,45 @@ static void read_library(void) {
     sl_push_event((sl_event){.kind = SL_EV_LIBRARY, .count = items.count});
 }
 
+static BOOL same(id a, id b) { return a == b || [a isEqual:b]; }
+
+// Whether a change shows. Photos also reports ones that don't, such as whenever an original is opened.
+// Takes *r along to the state after the change.
+static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
+    PHFetchResultChangeDetails *d = [c changeDetailsForFetchResult:*r];
+    if (!d) return NO;
+    if (!d.hasIncrementalChanges || d.insertedIndexes.count || d.removedIndexes.count || d.hasMoves) return YES;
+    PHFetchResult *was = d.fetchResultBeforeChanges, *now = d.fetchResultAfterChanges;
+    __block BOOL hit = NO;
+    [d.changedIndexes enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
+        id x = was[i], y = now[i];
+        if ([x isKindOfClass:PHAsset.class]) {
+            PHAsset *a = x, *b = y;
+            hit = a.favorite != b.favorite || a.pixelWidth != b.pixelWidth || a.pixelHeight != b.pixelHeight
+                || !same(a.creationDate, b.creationDate) || !same(a.modificationDate, b.modificationDate);
+        } else {
+            hit = !same([x localizedTitle], [y localizedTitle]);
+        }
+        *stop = hit;
+    }];
+    *r = now;
+    return hit;
+}
+
 @interface SLWatch : NSObject <PHPhotoLibraryChangeObserver>
 @end
 @implementation SLWatch
 - (void)photoLibraryDidChange:(PHChange *)c {
     dispatch_async(g_lib_q, ^{
         static _Atomic bool waiting;
-        BOOL hit = [c changeDetailsForFetchResult:g_all] || [c changeDetailsForFetchResult:g_colls];
-        for (PHFetchResult *m in g_members) { if (hit) break; hit = [c changeDetailsForFetchResult:m] != nil; }
+        BOOL hit = shows(c, &g_all) || shows(c, &g_colls);
+        NSMutableArray *members = [g_members mutableCopy];
+        for (NSUInteger i = 0; !hit && i < members.count; i++) {
+            PHFetchResult *m = members[i];
+            hit = shows(c, &m);
+            members[i] = m;
+        }
+        g_members = members;
         if (!hit || atomic_exchange(&waiting, true)) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), g_lib_q, ^{
             atomic_store(&waiting, false);
@@ -189,6 +220,7 @@ static BOOL read_stock(void) {
         it->name = f[3];
         it->w = [p[(id)kCGImagePropertyPixelWidth] unsignedIntValue];
         it->h = [p[(id)kCGImagePropertyPixelHeight] unsignedIntValue];
+        if ([p[(id)kCGImagePropertyOrientation] intValue] > 4) { uint32_t t = it->w; it->w = it->h; it->h = t; }
         [base addObject:it];
     }
     if (!base.count) return NO;
@@ -542,6 +574,91 @@ uint64_t sl_thumb_take(uint8_t *out, uint64_t cap) {
     uint64_t n = MIN(t->px.length, cap);
     memcpy(out, t->px.bytes, n);
     return n;
+}
+
+// ---- one photo for editing ----
+
+static _Atomic uint64_t g_turn;  // counts sl_photo_open and _close; older results are dropped
+static _Atomic int32_t g_full = PHInvalidImageRequestID;
+
+static void hand_over(uint32_t key, uint64_t turn, CGImageRef img, BOOL rough) {
+    if (atomic_load(&g_turn) != turn) return;
+    uint32_t image = sl_image_adopt(img);
+    if (image) sl_push_event((sl_event){.kind = SL_EV_PHOTO, .status = key, .count = image, .total = rough});
+    else if (!rough) sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key});
+}
+
+static void decode(uint32_t key, uint64_t turn, uint32_t edge, CGImageSourceRef src) {
+    CGImageRef img = src && atomic_load(&g_turn) == turn
+        ? CGImageSourceCreateThumbnailAtIndex(src, CGImageSourceGetPrimaryImageIndex(src), (__bridge CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @(edge),
+        }) : NULL;
+    hand_over(key, turn, img, NO);
+    if (img) CGImageRelease(img);
+    if (src) CFRelease(src);
+}
+
+// The best picture on this Mac while the original downloads.
+static void ask_rough(SLItem *it, uint64_t turn, int k) {
+    if (k >= 2) return;
+    PHImageRequestOptions *ro = [PHImageRequestOptions new];
+    ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    ro.resizeMode = PHImageRequestOptionsResizeModeFast;
+    ro.networkAccessAllowed = NO;
+    double f = kSmaller[k] / MAX(1, MAX(it->w, it->h));
+    [PHImageManager.defaultManager requestImageForAsset:it->asset targetSize:CGSizeMake(ceil(it->w * f), ceil(it->h * f))
+        contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
+        if (atomic_load(&g_turn) != turn) return;
+        if (!img) { ask_rough(it, turn, k + 1); return; }
+        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, [img CGImageForProposedRect:NULL context:nil hints:nil], YES); });
+    }];
+}
+
+static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL network) {
+    PHImageRequestOptions *ro = [PHImageRequestOptions new];
+    ro.version = PHImageRequestOptionsVersionCurrent;
+    ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    ro.networkAccessAllowed = network;  // the user opened this photo, and it may be only in iCloud
+    if (network) ro.progressHandler = ^(double p, NSError *e, BOOL *stop, NSDictionary *info) {
+        if (atomic_load(&g_turn) != turn) { *stop = YES; return; }
+        sl_push_event((sl_event){.kind = SL_EV_PROGRESS, .status = it->key, .count = (uint64_t)(p * 100)});
+    };
+    PHImageRequestID rid = [PHImageManager.defaultManager requestImageDataAndOrientationForAsset:it->asset options:ro
+        resultHandler:^(NSData *data, NSString *uti, CGImagePropertyOrientation o, NSDictionary *info) {
+        if (atomic_load(&g_turn) != turn) return;
+        if (data) {
+            dispatch_async(g_pix_q, ^{ decode(it->key, turn, edge, CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL)); });
+        } else if (network) {
+            sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = it->key});
+        } else {
+            sl_push_event((sl_event){.kind = SL_EV_PROGRESS, .status = it->key});
+            ask_rough(it, turn, 0);
+            ask_full(it, turn, edge, YES);
+        }
+    }];
+    if (atomic_load(&g_turn) == turn) atomic_store(&g_full, rid);
+}
+
+void sl_photo_close(void) {
+    atomic_fetch_add(&g_turn, 1);
+    PHImageRequestID rid = atomic_exchange(&g_full, PHInvalidImageRequestID);
+    if (rid != PHInvalidImageRequestID) @autoreleasepool { [PHImageManager.defaultManager cancelImageRequest:rid]; }
+}
+
+void sl_photo_open(uint32_t key, uint32_t long_edge) {
+    setup();
+    sl_photo_close();
+    uint64_t turn = atomic_load(&g_turn);
+    SLItem *it = item_for(key);
+    if (!it) { sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key}); return; }
+    @autoreleasepool {
+        if (!it->path) { ask_full(it, turn, long_edge, NO); return; }
+        dispatch_async(g_pix_q, ^{
+            decode(key, turn, long_edge, CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL));
+        });
+    }
 }
 
 // ---- --bench-scroll: numbers only ----

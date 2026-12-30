@@ -69,6 +69,46 @@ priv fn recall(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails {
     s.refresh()
 }
 
+/// Edits saved earlier, for photos not known yet: the ones already here are at least as new.
+priv fn recall_edits(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    let bad: u64 = 0
+    for e in st.edits()? {
+        let k = Native.key_of(std.bytes.of_str(e.photo).view_of())
+        if k == 0 || s.edits.get_view(k) is .Some(_) { continue }
+        try {
+            let edit = Edit.from_text(e.edit)?
+            let plain = edit.is_plain()
+            s.edits.insert(k, Saved { edit, at: e.at, plain })
+        } catch { std.json.Bad { .. } => bad += 1 }
+    }
+    if bad > 0 {
+        log("unreadable edits: $bad")
+        s.trouble = "Safelight couldn’t read the edits of ${photos_text(bad)}."
+    }
+}
+
+priv fn recall_presets(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    for p in st.presets()? {
+        try {
+            let edit = Edit.from_text(p.edit)?
+            let folded = fold(p.name)
+            s.presets.push(Preset { id: p.id, name: p.name.clone(), fold: folded, edit })
+        } catch { _ => log("unreadable preset") }
+    }
+}
+
+/// The open photo's history.
+priv fn recall_steps(mut s: State, mut st: Store, key: u32) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    let steps: Vec<Step> = []
+    for r in st.steps(id_of(key))? {
+        try {
+            let edit = Edit.from_text(r.edit)?
+            steps.push(Step { at: r.at, label: r.label.clone(), edit })
+        } catch { _ => log("unreadable step") }
+    }
+    s.set_steps(move steps)
+}
+
 /// Names read in earlier runs, so only new photos need theirs read.
 priv fn recall_names(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
     for n in st.names()? {
@@ -96,6 +136,12 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             for k in keys { marks.push(SavedMark { photo: id_of(k), mark: s.mark(k) }) }
             st.set_marks(marks)?
         }
+        .SaveEdits { rows } => {
+            let edits: Vec<SavedEdit> = []
+            for r in rows { edits.push(SavedEdit { photo: id_of(r.key), at: r.at, label: r.label.clone(), edit: r.text.clone() }) }
+            st.set_edits(edits)?
+        }
+        .SavePreset { id, name, text } => st.add_preset(id, name, text)?
         .SaveAlbum { id, title } => st.add_album(id, title)?
         .SaveMembers { id, keys, inside } => {
             let ids: Vec<str> = []
@@ -192,11 +238,15 @@ priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
                 if d.store.take() is .Some(got) {
                     let st = got
                     try {
+                        recall_edits(mut s, mut st)?
                         recall(mut s, mut st)?
-                        if first { recall_names(mut s, mut st)? }
+                        if first {
+                            recall_names(mut s, mut st)?
+                            recall_presets(mut s, mut st)?
+                        }
                     } catch { e => {
                         log("database: $e")
-                        s.trouble = "Safelight couldn’t read your saved ratings and albums."
+                        s.trouble = "Safelight couldn’t read your saved ratings, albums and edits."
                     } }
                     d.keep(.Some(st))
                 }
@@ -214,9 +264,101 @@ priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
                 let folded = fold(title)
                 s.create_album(title, folded)
             }
+            .NamePreset => {
+                let name = std.text.trim(s.album_name)
+                let folded = fold(name)
+                let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+                s.create_preset(name, folded, mut cmds)
+            }
+            .OpenPhoto { key } => {
+                Native.photo_open(key, OPEN_EDGE)
+                s.set_steps([])
+                if d.store.take() is .Some(got) {
+                    let st = got
+                    try { recall_steps(mut s, mut st, key)? } catch { e => log("history: $e") }
+                    d.keep(.Some(st))
+                }
+            }
+            .ClosePhoto => Native.photo_close()
+            .DropImage { image } => Native.image_drop(image)
             _ => d.save(mut s, t)
         }
     }
+}
+
+/// The three pictures of the Edit screen, and what each last showed.
+priv struct Easel {
+    after: ui.ExternalSlot, before: ui.ExternalSlot, histogram: ui.ExternalSlot
+    after_of: Option<Shot> = .None, before_of: Option<Shot> = .None, counted: Option<(u32, Edit)> = .None
+}
+
+/// Draws one side of the stage when it changed. True when it has to be tried again.
+priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: u32, want: Option<Shot>, mut have: Option<Shot>, mut shown: ui.ImageId, a: Asset) -> bool needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+    let .Some(shot) = want else {
+        have = .None
+        shown = ui.ImageId.none()
+        return false
+    }
+    if have is .Some(h) && h == shot && !shown.is_none() { return false }
+    let g = shot.edit.geometry(a.w, a.h, shot.whole)
+    let table = curve_table(shot.edit.curve, CURVE_STEPS)
+    let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, 0), table, shot.w, shot.h, shot.part)
+    if surface == 0 { return true }
+    let bound = false
+    let _ = r.with_window(ui.app.MAIN) { mut w => bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false) }
+    if !bound { return true }
+    shown = ui.ImageId.external(slot)
+    have = .Some(shot.clone())
+    r.invalidate(ui.app.MAIN)
+    false
+}
+
+/// Brings the Edit screen's pictures up to date.
+priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: Easel, scale: f32) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+    let a = s.asset(s.desk.key) ?? Asset {}
+    let shot = s.shot(scale, false)
+    let left = s.shot(scale, true)
+    let again = paint(mut r, e.after, 0, shot, mut e.after_of, mut s.desk.after, a)
+    if paint(mut r, e.before, 1, left, mut e.before_of, mut s.desk.before, a) { again = true }
+    if again { r.wake_now() }
+    let .Some(now) = shot else {
+        if !(e.counted is .None) || !s.desk.histogram.is_none() {
+            e.counted = .None
+            s.desk.histogram = ui.ImageId.none()
+            r.invalidate(ui.app.MAIN)
+        }
+        return
+    }
+    if e.counted is .Some(c) && c.0 == now.image && c.1 == now.edit { return }
+    let g = now.edit.geometry(a.w, a.h, false)
+    let (w, h) = g.fit(220)
+    let table = curve_table(now.edit.curve, CURVE_STEPS)
+    let small = develop(now.image, now.edit.recipe(g, 0), table, w, h, Tile { x: 0, y: 0, w, h })
+    let hw = (s.panel_w() * 2.0).to_u64()
+    let hh = (HIST_H * 2.0).to_u64()
+    let picture = histogram(small, hw, hh)
+    let ok = false
+    let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.upload_external(e.histogram, picture, hw, hh, .Rgba8) }
+    if ok { s.desk.histogram = ui.ImageId.external(e.histogram) }
+    e.counted = .Some((now.image, now.edit.clone()))
+    r.invalidate(ui.app.MAIN)
+}
+
+/// A thumbnail with the photo's edit applied.
+priv fn edited_thumb(s: State, key: u32, px: [u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> needs { Native } {
+    let .Some(a) = s.asset(key) else { return .None }
+    let .Some(e) = s.saved(key) else { return .None }
+    let image = Native.image_put(px, w, h)
+    if image == 0 { return .None }
+    let g = e.edit.geometry(a.w, a.h, false)
+    // As sharp as the part of the thumbnail it is made from.
+    let k = std.num.max(w, h).to_f64() / std.num.max(std.num.max(a.w, a.h), 1).to_f64()
+    let long = std.f64.clamp(std.f64.ceil(std.f64.max(g.w, g.h) * k), 1.0, 2048.0).to_u32()
+    let (tw, th) = g.fit(long)
+    let table = curve_table(e.edit.curve, CURVE_STEPS)
+    let out = develop(image, e.edit.recipe(g, 0), table, tw, th, Tile { x: 0, y: 0, w: tw, h: th })
+    Native.image_drop(image)
+    if out.is_empty() { .None } else { .Some((out, tw, th)) }
 }
 
 priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>) -> bool needs { Native, std.sys.Fs } {
@@ -248,10 +390,15 @@ priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut px: Vec
         if px.len() < bytes { px = Vec.filled<u8>(bytes, 0) }
         let got = Native.thumb_take(mut px)
         if got < bytes || !s.pool.expects(head.key) { continue }
+        let made: Option<(Vec<u8>, u32, u32)> = if s.is_edited(head.key) { edited_thumb(s, head.key, px[0..bytes], head.w, head.h) } else { .None }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
-            let image = w.upload_image(px[0..bytes], head.w.to_u64(), head.h.to_u64())
+            let size = bytes
+            let image = if made is .Some(m) {
+                size = m.0.len()
+                w.upload_image(m.0, m.1.to_u64(), m.2.to_u64())
+            } else { w.upload_image(px[0..bytes], head.w.to_u64(), head.h.to_u64()) }
             if !image.is_none() {
-                let was = s.pool.store(head.key, image, bytes, head.rough == 1)
+                let was = s.pool.store(head.key, image, size, head.rough == 1)
                 w.release_image(was)
                 any = true
             }
@@ -289,7 +436,7 @@ priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
     "$dir/Safelight.sqlite"
 }
 
-priv fn run() -> u8 needs { Native, ui.WindowHost, std.sys.Fs, std.sys.Env } {
+priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, std.sys.Fs, std.sys.Env } {
     let wake = Native.init()
     if wake < 0 { return 3 }
     let s = State {}
@@ -314,6 +461,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, std.sys.Fs, std.sys.Env } {
     let speed: f32 = 25.0
     let settled: u32 = 0
 
+    let .Some(one) = ui.ExternalSlot.new(1) else { return 4 }
+    let .Some(two) = ui.ExternalSlot.new(2) else { return 4 }
+    let .Some(three) = ui.ExternalSlot.new(3) else { return 4 }
+    let easel = Easel { after: one, before: two, histogram: three }
+
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let px: Vec<u8> = []
@@ -333,6 +485,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, std.sys.Fs, std.sys.Env } {
         if drain(mut s, mut d, mut waiting) { r.invalidate(ui.app.MAIN) }
         while !s.todo.is_empty() {
             carry_out(mut s, mut d)
+            s.follow()  // the library may have lost the open photo
             r.invalidate(ui.app.MAIN)
         }
         if s.query != query {
@@ -355,10 +508,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, std.sys.Fs, std.sys.Env } {
             r.wake_now()
         }
         let wanted = s.wanted(win.scale)
-        if wanted != last {
+        if wanted != last || s.pool.changed {
             load(mut r, mut s, wanted)
             last = move wanted
         }
+        paint_edit(mut r, mut s, mut easel, win.scale)
         if upload(mut r, mut s, mut px) { r.wake_now() }
         if bench && s.open {
             let (a, b) = s.grid.visible(s.scroll, s.grid_h().to_f64(), 0.0)
@@ -379,6 +533,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, std.sys.Fs, std.sys.Env } {
             }
         }
     }
+    s.wrap_up()
+    carry_out(mut s, mut d)
     if s.open { d.save(mut s, .SavePrefs) }
     0
 }
@@ -405,6 +561,7 @@ priv fn stage_later(mut s: State, scene: str) {
         on(mut s, .AlbumsSave, mut cmds)
         s.only(s.shown[1])
     }
+    if scene.starts_with("edit") { stage_edit(mut s, scene) }
     if scene == "albums" {
         s.pick(s.shown[8], .Range)
         on(mut s, .Ask { dialog: .Albums }, mut cmds)
@@ -418,6 +575,67 @@ priv fn stage_later(mut s: State, scene: str) {
         s.query = "zzz"
     } else if scene == "search" {
         s.query = "BÝ"
+    }
+}
+
+priv fn step(mut s: State, move m: EditMsg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Edit { do: move m }, mut cmds)
+}
+
+/// The lake photo in Edit, as in `docs/screens` 07 to 10, and with everything in use.
+priv fn stage_edit(mut s: State, scene: str) {
+    s.only(s.shown[16])
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Go { to: .Edit }, mut cmds)
+    if scene == "edit" || scene == "editagain" {
+        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, true] }
+        return
+    }
+    if scene == "editcrop" {
+        s.desk.folds = [false, false, true, false, false, true, false, false]
+        step(mut s, .Crop)
+        step(mut s, .Shape { ix: 3 })
+        step(mut s, .Angle { to: 4.0 })
+        return
+    }
+    if scene == "editlook" {
+        s.desk.folds = [false, false, true, false, false, true, false, false]
+        return
+    }
+    if scene == "editcurve" {
+        s.desk.folds = [false, false, false, true, true, false, false, false]
+        step(mut s, .Compare)
+        return
+    }
+    // "editall", "editzoom", "editlibrary": cropped, turned and adjusted.
+    step(mut s, .Settle { ix: CONTRAST, to: 40.0 })
+    step(mut s, .Settle { ix: TEMP, to: 60.0 })
+    step(mut s, .Settle { ix: SATURATION, to: -30.0 })
+    step(mut s, .Curve { kind: .Start, x: 0.3, y: 0.2 })
+    step(mut s, .Curve { kind: .End, x: 0.3, y: 0.2 })
+    step(mut s, .Crop)
+    step(mut s, .Turn)
+    step(mut s, .Flip)
+    step(mut s, .Shape { ix: 5 })
+    step(mut s, .Angle { to: -6.0 })
+    step(mut s, .Drag { kind: .Start, x: 5.0, y: 30.0, from_x: 5.0, from_y: 30.0, w: 300.0, h: 500.0 })
+    step(mut s, .CropEnd { keep: true })
+    step(mut s, .Undo)
+    step(mut s, .Redo)
+    step(mut s, .Compare)
+    s.desk.folds = [false, false, false, true, false, false, false, true]
+    if scene == "editzoom" {
+        step(mut s, .Zoom)
+        step(mut s, .Pan { dx: 120.0, dy: -300.0 })
+    }
+    if scene == "editlibrary" {
+        step(mut s, .Copy)
+        on(mut s, .Go { to: .Library }, mut cmds)
+        s.pick(s.shown[13], .Range)
+        step(mut s, .Paste)
+        s.only(s.shown[16])
+        s.scroll_to(9000.0)
     }
 }
 
@@ -443,4 +661,4 @@ priv fn stage_scene(mut s: State, scene: str) {
     }
 }
 
-pub fn main() -> u8 { provide { ui.WindowHost, Native, std.sys.SystemFs, std.sys.SystemEnv } { run() } }
+pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, Native, std.sys.SystemFs, std.sys.SystemEnv } { run() } }

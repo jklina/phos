@@ -8,8 +8,8 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 1 | Two experiments, then a decision | Done, except the open checks below. Decision: continue with Blood |
 | 2 | Browse the real library | In use and approved by the user; two checks open below |
 | 3 | Organize, and remember it | Built; needs the user's checks below |
-| 4 | Image engine | Done, tests only; it reaches the app with the Edit screen |
-| 5 | Edit screen | Not started |
+| 4 | Image engine | Done |
+| 5 | Edit screen | Built; needs the user's checks below |
 | 6 | Presets and imports | Not started |
 | 7 | Export | Not started |
 | 8 | Finish | Not started |
@@ -141,7 +141,7 @@ The shader is in `native/render.m`; the edit record, geometry and curve are in `
 - 2,500 px with every adjustment active: 3.5 to 5 ms typical, 6.7 ms at most, on the graphics chip of an M5 Pro. Copying the pixels out isn't counted.
 - Drawing in tiles gives exactly the same pixels as in one go, for large exports.
 
-Not done yet: loading a full photo from Photos into the engine (milestone 5). Input is 8 bits per channel so far, held as 16-bit float. 1D LUTs come with imports.
+Since milestone 5, photos opened in Edit keep more than 8 bits per channel; thumbnails use 8. 1D LUTs come with imports.
 
 ## 5. Edit screen
 
@@ -152,6 +152,24 @@ Everything under "Edit" in the product spec, including crop, curve, history and 
 - Compare, Original, Zoom and the filmstrip work with a photo that has a crop and a rotation.
 - Edited thumbnails update in Library.
 - The screen matches `screens/07` to `10`.
+
+### Results, 29 December 2026
+
+State and history are in `src/editing.blood`, the screen in `src/edit_view.blood`, saving in `src/store.blood`. Photo loading is in `native/library.m`.
+
+- 81 tests pass. They cover all 44 settings (one step, one undo, saved exactly), crop, curve, history, copy and paste, reset, and simulated mouse and keyboard input.
+- In the built app with stock photos: five steps, including crop, turn and flip, were there again after a force-quit, with Undo working. Compare, Zoom, the filmstrip and Library thumbnails were checked on a photo with a crop and a rotation, and on one with a rotation tag.
+- Snapshots compared by eye with screens 07, 08 and 10; also at the smallest window size. Small spacing differences remain, up to 4 points.
+- A full original (up to 30 megapixels, opened at 4,096 pixels on the longer side) shows after 115 to 200 ms once it is on the Mac.
+- One slider step takes 6 ms typically and 9 ms at most in the main loop, on a 22-megapixel stock photo.
+- Opening a photo makes Photos report a change. Safelight reread the whole library each time; it now ignores changes that don't show.
+
+Differences from the mockup: the panel's bottom buttons are off while cropping; the Look section's menu and Import wait for milestone 6; saved presets are kept but can't be used until then.
+
+Open checks, for the user:
+- Edit a few real photos, quit, reopen: the edits are there and Photos shows no change.
+- Open a photo that is only in iCloud: a smaller version with progress, then the sharp one. The step from small to sharp ran in the test above, but nobody has looked at it.
+- With no internet, such a photo should say that the original couldn't be downloaded. Not tried.
 
 ## 6. Presets and imports
 

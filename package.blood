@@ -14,7 +14,7 @@ Package {
             c_sources: ["native/safelight.m", "native/library.m", "native/render.m"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "CoreGraphics", "Foundation", "ImageIO", "Metal", "Photos", "QuartzCore"]
+            frameworks: ["AppKit", "CoreGraphics", "CoreVideo", "Foundation", "ImageIO", "IOSurface", "Metal", "Photos", "QuartzCore"]
         }
     } }
 }

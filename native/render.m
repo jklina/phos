@@ -1,6 +1,9 @@
 // The image engine: one Metal shader that turns a photo and an edit into pixels. The steps and
 // numbers come from mockups/js/engine.js; docs/image-pipeline.md explains them.
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #include <os/lock.h>
 #include "safelight.h"
@@ -253,13 +256,31 @@ static void drop(uint32_t n) {
     (void)thing;  // freed here, outside the lock
 }
 
+static id<MTLTexture> photo_texture(size_t w, size_t h) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                 width:w height:h mipmapped:YES];
+    d.usage = MTLTextureUsageShaderRead;
+    return [g_dev newTextureWithDescriptor:d];
+}
+
+// Fills in the smaller sizes and keeps the photo.
+static uint32_t finish(id<MTLTexture> t) {
+    if (t.mipmapLevelCount > 1) {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+        [b generateMipmapsForTexture:t];
+        [b endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+    }
+    return hold(t);
+}
+
 uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
     if (!w || !h || w > MAX_SIDE || h > MAX_SIDE || len != (uint64_t)w * h * 4 || !ready()) return 0;
     @autoreleasepool {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                                                                     width:w height:h mipmapped:YES];
-        d.usage = MTLTextureUsageShaderRead;
-        id<MTLTexture> t = [g_dev newTextureWithDescriptor:d];
+        id<MTLTexture> t = photo_texture(w, h);
         __fp16 half_of[256], *row = malloc((size_t)w * 8);
         if (!t || !row) { free(row); return 0; }
         for (int i = 0; i < 256; i++) half_of[i] = i / 255.f;
@@ -269,16 +290,34 @@ uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h)
             [t replaceRegion:MTLRegionMake2D(0, y, w, 1) mipmapLevel:0 withBytes:row bytesPerRow:(NSUInteger)w * 8];
         }
         free(row);
-        if (t.mipmapLevelCount > 1) {
-            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
-            [b generateMipmapsForTexture:t];
-            [b endEncoding];
-            [cb commit];
-            [cb waitUntilCompleted];
-            if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+        return finish(t);
+    }
+}
+
+// Converts to sRGB in 16-bit float, so photos with more than 8 bits keep them.
+uint32_t sl_image_adopt(void *cgimage) {
+    CGImageRef img = cgimage;
+    size_t w = img ? CGImageGetWidth(img) : 0, h = img ? CGImageGetHeight(img) : 0;
+    if (!w || !h || w > MAX_SIDE || h > MAX_SIDE || !ready()) return 0;
+    @autoreleasepool {
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef cx = CGBitmapContextCreate(NULL, w, h, 16, w * 8, srgb,
+            (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder16Little);
+        CGColorSpaceRelease(srgb);
+        if (!cx) return 0;
+        CGContextSetRGBFillColor(cx, 1, 1, 1, 1);  // transparent PNGs sit on white, as in Photos
+        CGContextFillRect(cx, CGRectMake(0, 0, w, h));
+        CGContextDrawImage(cx, CGRectMake(0, 0, w, h), img);
+        __fp16 *px = CGBitmapContextGetData(cx);
+        size_t row = CGBitmapContextGetBytesPerRow(cx);
+        for (size_t y = 0; y < h; y++) {  // colors sRGB can't show would otherwise be outside 0-1
+            __fp16 *p = (__fp16 *)((uint8_t *)px + y * row);
+            for (size_t i = 0; i < w * 4; i++) p[i] = p[i] > 0 ? (p[i] < 1 ? p[i] : 1) : 0;
         }
-        return hold(t);
+        id<MTLTexture> t = photo_texture(w, h);
+        [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:row];
+        CGContextRelease(cx);
+        return t ? finish(t) : 0;
     }
 }
 
@@ -355,6 +394,52 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
         [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
         return 1;
+    }
+}
+
+// Three surfaces take turns in each slot, so none is drawn into while the window shows it.
+typedef struct { IOSurfaceRef surf[3]; __strong id<MTLTexture> tex[3]; int last; } swap_set;
+static swap_set g_swaps[2];
+
+static BOOL size_set(swap_set *s, uint32_t w, uint32_t h) {
+    if (s->tex[0].width == w && s->tex[0].height == h) return YES;
+    for (int i = 0; i < 3; i++) {
+        s->tex[i] = nil;
+        if (s->surf[i]) CFRelease(s->surf[i]);  // the window keeps its own hold on the one it shows
+        s->surf[i] = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+            (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4,
+            (id)kIOSurfaceBytesPerRow: @(IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)w * 4)),
+            (id)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA),
+        });
+        if (!s->surf[i]) return NO;
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                     width:w height:h mipmapped:NO];
+        d.usage = MTLTextureUsageShaderWrite;
+        s->tex[i] = [g_dev newTextureWithDescriptor:d iosurface:s->surf[i] plane:0];
+        if (!s->tex[i]) return NO;
+    }
+    return YES;
+}
+
+uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                           uint32_t w, uint32_t h, const sl_part *part) {
+    if (slot > 1 || curve_len != CURVE_STEPS || !w || !h || !part->w || !part->h || part->w > MAX_SIDE
+        || part->h > MAX_SIDE || !ready()) return 0;
+    @autoreleasepool {
+        id<MTLTexture> img = held(image, Nil);
+        swap_set *s = &g_swaps[slot];
+        if (!img || !size_set(s, part->w, part->h)) return 0;
+        int ix = -1;
+        for (int k = 1; k <= 3 && ix < 0; k++) if (!IOSurfaceIsInUse(s->surf[(s->last + k) % 3])) ix = (s->last + k) % 3;
+        if (ix < 0) return 0;
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        encode(cb, img, r, curve, w, h, part->x, part->y, s->tex[ix]);
+        [cb commit];
+        [cb waitUntilCompleted];  // the window reads this from another queue
+        if (cb.status != MTLCommandBufferStatusCompleted) return 0;
+        g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
+        s->last = ix;
+        return (uint64_t)(uintptr_t)s->surf[ix];
     }
 }
 

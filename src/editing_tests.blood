@@ -1,0 +1,271 @@
+namespace safelight
+
+priv fn desk_of(n: u32) -> State {
+    let s = photos_for_edit(n)
+    tell(mut s, .Go { to: .Edit })
+    s.set_steps([])
+    s
+}
+
+priv fn photos_for_edit(n: u32) -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..n], [])
+    s
+}
+
+priv fn tell(mut s: State, move msg: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, move msg, mut cmds)
+}
+
+priv fn edit(mut s: State, move m: EditMsg) { tell(mut s, .Edit { do: move m }) }
+
+/// The rows waiting to be saved, and forgets them.
+priv fn saves(mut s: State) -> Vec<EditRow> {
+    let out: Vec<EditRow> = []
+    for t in std.mem.take(mut s.todo) { if t is .SaveEdits { rows } { for r in rows { out.push(r.clone()) } } }
+    out
+}
+
+test "a slider drag is one step, and undo and redo save where they land" {
+    let s = desk_of(5)
+    let _ = saves(mut s)
+    for v in 1..20 { edit(mut s, .Slide { ix: CONTRAST, to: v.to_f64() }) }
+    assert saves(mut s).is_empty()
+    edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })
+    let rows = saves(mut s)
+    assert rows.len() == 1 && rows[0].label == "Contrast +20" && rows[0].at == 1
+    edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })
+    assert saves(mut s).is_empty()
+    edit(mut s, .Settle { ix: MIXER + 16, to: -35.0 })
+    assert s.desk.steps[2].label == "Blue saturation -35" && s.edited == 1
+    edit(mut s, .Undo)
+    edit(mut s, .Undo)
+    assert s.desk.edit.is_plain() && s.edited == 0 && !s.can_undo() && s.can_redo()
+    let back = saves(mut s)
+    assert back[back.len() - 1].at == 0 && back[back.len() - 1].label.is_empty()
+    edit(mut s, .Jump { at: 2 })
+    assert s.desk.edit.p[MIXER + 16] == -35.0
+    edit(mut s, .Undo)
+    edit(mut s, .ResetOne { ix: CONTRAST })
+    assert s.desk.steps.len() == 3 && s.desk.steps[2].label == "Reset contrast" && !s.can_redo()
+}
+
+test "typing a number is one step, held to the range, and nonsense changes nothing" {
+    let s = desk_of(5)
+    for t in ["-", "-1", "-12", "-120"] { edit(mut s, .Type { ix: SHADOWS, text: t.clone() }) }
+    assert s.desk.typed == "-120" && s.desk.edit.p[SHADOWS] == -100.0
+    edit(mut s, .Typed)
+    assert s.desk.steps.len() == 2 && s.desk.steps[1].label == "Shadows -100"
+    edit(mut s, .Type { ix: SHADOWS, text: "abc" })
+    edit(mut s, .Typed)
+    assert s.desk.steps.len() == 2 && s.desk.typing is .None
+    // Leaving the photo finishes the number.
+    edit(mut s, .Type { ix: BLACKS, text: "7" })
+    tell(mut s, .Move { way: .Right, extend: false })
+    assert s.saved(5) is .Some(e) && e.edit.p[BLACKS] == 7.0
+    assert s.desk.key == 4 && s.desk.edit.is_plain()
+}
+
+test "crop is one step on Done, nothing on Cancel, and kept when leaving" {
+    let s = desk_of(5)
+    edit(mut s, .Crop)
+    edit(mut s, .Turn)
+    edit(mut s, .Flip)
+    edit(mut s, .Angle { to: 3.0 })
+    edit(mut s, .Settle { ix: CONTRAST, to: 5.0 })
+    edit(mut s, .Undo)
+    edit(mut s, .CropEnd { keep: false })
+    assert s.desk.edit.is_plain() && s.desk.steps.len() == 1
+    edit(mut s, .Crop)
+    edit(mut s, .Shape { ix: 2 })
+    edit(mut s, .CropEnd { keep: true })
+    assert s.desk.steps.len() == 2 && s.desk.steps[1].label == "Crop"
+    let a = s.asset(5) ?? Asset {}
+    let (w, h) = s.size_of(a)
+    assert std.f64.abs(w - 800.0) < 0.001 && std.f64.abs(h - 800.0) < 0.001
+    let i = s.index(5) ?? 9
+    assert s.grid.ratios[i] == 1.0
+    edit(mut s, .Crop)
+    edit(mut s, .Turn)
+    tell(mut s, .Go { to: .Library })
+    assert !s.cropping() && s.desk.key == 0 && s.saved(5) is .Some(e) && e.at == 2 && e.edit.rot == 1
+}
+
+test "a crop corner follows the pointer and the photo stays put" {
+    let s = desk_of(5)
+    edit(mut s, .Crop)
+    let st = s.stage()
+    edit(mut s, .Drag { kind: .Start, x: 2.0, y: 2.0, from_x: 2.0, from_y: 2.0, w: st.w, h: st.h })
+    edit(mut s, .Drag { kind: .Move, x: st.w / 4.0 + 2.0, y: st.h / 2.0 + 2.0, from_x: 2.0, from_y: 2.0, w: st.w, h: st.h })
+    let c = s.desk.edit.crop
+    assert std.f64.abs(c.x - 0.25) < 0.001 && std.f64.abs(c.y - 0.5) < 0.001 && std.f64.abs(c.x + c.w - 1.0) < 0.001
+    assert s.stage().w == st.w && s.stage().h == st.h
+    edit(mut s, .Drag { kind: .End, x: 0.0, y: 0.0, from_x: 0.0, from_y: 0.0, w: st.w, h: st.h })
+    assert s.desk.grab is .None
+}
+
+test "curve points: add, move, limit of eight, and remove" {
+    let s = desk_of(5)
+    edit(mut s, .Curve { kind: .Start, x: 0.5, y: 0.7 })
+    edit(mut s, .Curve { kind: .Move, x: 0.4, y: 0.8 })
+    edit(mut s, .Curve { kind: .End, x: 0.4, y: 0.8 })
+    assert s.desk.edit.curve.len() == 3 && s.desk.edit.curve[1].x == 0.4 && s.desk.steps.len() == 2
+    // A click on a point only chooses it.
+    edit(mut s, .Curve { kind: .Start, x: 0.41, y: 0.8 })
+    edit(mut s, .Curve { kind: .End, x: 0.41, y: 0.8 })
+    assert s.desk.steps.len() == 2 && s.desk.point is .Some(1)
+    edit(mut s, .PointMove { dx: 0.02, dy: 0.0 })
+    assert s.desk.steps.len() == 3
+    edit(mut s, .CurveDrop { x: 0.42, y: 0.8 })
+    assert s.desk.edit.curve == straight_curve() && s.desk.steps[3].label == "Remove curve point"
+    edit(mut s, .PointDrop)
+    assert s.desk.edit.curve.len() == 2
+    for i in 1..12 {
+        let x = i.to_f64() / 12.0
+        edit(mut s, .Curve { kind: .Start, x, y: 0.2 })
+        edit(mut s, .Curve { kind: .End, x, y: 0.2 })
+    }
+    assert s.desk.edit.curve.len() == CURVE_POINTS
+    for i in 1..s.desk.edit.curve.len() { assert s.desk.edit.curve[i].x > s.desk.edit.curve[i - 1].x }
+}
+
+test "paste goes to every selected photo, keeps crops, and undoes at once" {
+    let s = desk_of(6)
+    edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })
+    edit(mut s, .Crop)
+    edit(mut s, .Turn)
+    edit(mut s, .CropEnd { keep: true })
+    edit(mut s, .Copy)
+    tell(mut s, .Go { to: .Library })
+    s.only(4)
+    s.pick(2, .Range)
+    edit(mut s, .Paste)
+    assert s.edited == 4 && s.toast == "Pasted edits to 3 photos" && s.undo.len() == 3
+    assert s.saved(3) is .Some(e) && e.edit.rot == 0 && e.edit.p[CONTRAST] == 20.0
+    tell(mut s, .UndoBatch)
+    assert s.edited == 1 && s.toast.is_empty() && !s.is_edited(3)
+}
+
+test "reset can be taken back, but not over later edits" {
+    let s = desk_of(5)
+    edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })
+    edit(mut s, .Reset)
+    assert s.toast == "Edits removed" && s.desk.edit.is_plain()
+    tell(mut s, .UndoBatch)
+    assert s.desk.edit.p[CONTRAST] == 20.0 && s.step_at() == 1
+    edit(mut s, .Reset)
+    edit(mut s, .Settle { ix: BLACKS, to: 3.0 })
+    tell(mut s, .UndoBatch)
+    assert s.desk.edit.p[BLACKS] == 3.0 && s.desk.edit.p[CONTRAST] == 0.0
+}
+
+test "history keeps 200 steps" {
+    let s = desk_of(2)
+    for i in 1..=230 { edit(mut s, .Settle { ix: CONTRAST, to: (i % 100).to_f64() }) }
+    assert s.desk.steps.len() == 200 && s.desk.steps[199].at == s.step_at()
+}
+
+test "steps made before the saved history is read are kept" {
+    let s = desk_of(2)
+    s.desk.steps = []
+    edit(mut s, .Settle { ix: CONTRAST, to: 5.0 })
+    s.set_steps([])
+    assert s.desk.steps.len() == 2 && s.can_undo()
+}
+
+test "saved history comes back whole" {
+    let s = desk_of(2)
+    s.set_steps([])
+    s.edits.insert(2, Saved { edit: Edit.new(), at: 2, plain: true })
+    s.set_steps([Step { at: 1, label: "a", edit: Edit.new() }, Step { at: 2, label: "b", edit: Edit.new() }])
+    assert s.desk.steps.len() == 3 && s.desk.steps[2].label == "b" && s.can_undo() && !s.can_redo()
+}
+
+test "pictures that arrive late are let go, and a sharp one replaces a rough one" {
+    let s = desk_of(5)
+    assert s.set_image(1, 70, false) == 70
+    assert s.set_image(5, 71, true) == 0 && s.desk.rough
+    assert s.set_image(5, 72, false) == 71 && !s.desk.rough
+    assert s.set_image(5, 73, true) == 73 && s.desk.image == 72
+    let _ = std.mem.take(mut s.todo)
+    tell(mut s, .Go { to: .Library })
+    assert s.todo.contains(Todo.DropImage { image: 72 }) && s.todo.contains(Todo.ClosePhoto)
+}
+
+test "zoom draws only the part in view, whatever the crop and rotation" {
+    let s = desk_of(5)
+    let _ = s.set_image(5, 9, false)
+    edit(mut s, .Crop)
+    edit(mut s, .Turn)
+    edit(mut s, .Shape { ix: 5 })
+    edit(mut s, .CropEnd { keep: true })
+    edit(mut s, .Compare)
+    edit(mut s, .Zoom)
+    for (dx, dy) in [(0.0f32, 0.0f32), (9000.0f32, 9000.0f32), (-9000.0f32, -9000.0f32)] {
+        edit(mut s, .Pan { dx, dy })
+        for before in [false, true] {
+            let .Some(shot) = s.shot(2.0, before) else { assert false; return }
+            assert shot.part.x + shot.part.w <= shot.w && shot.part.y + shot.part.h <= shot.h
+            assert shot.part.h < shot.h && shot.edit.p[CONTRAST] == 0.0
+        }
+    }
+    edit(mut s, .Original)
+    assert s.shot(2.0, true) is .None
+}
+
+test "a preset name can be used once, and built-in names not at all" {
+    let s = desk_of(5)
+    edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    s.create_preset("Golden Hour", "golden hour", mut cmds)
+    assert s.presets.is_empty() && !s.album_error.is_empty()
+    s.create_preset("Mine", "mine", mut cmds)
+    assert s.presets.len() == 1 && s.presets[0].edit.p[CONTRAST] == 20.0 && s.toast == "Saved Mine"
+    s.create_preset("MINE", "mine", mut cmds)
+    assert s.presets.len() == 1
+}
+
+test "in Edit, ratings go to the open photo only" {
+    let s = photos_for_edit(6)
+    s.only(5)
+    s.pick(3, .Range)
+    tell(mut s, .Go { to: .Edit })
+    assert s.desk.key == 5
+    tell(mut s, .Rate { n: 4 })
+    assert s.mark(5).rating == 4 && s.mark(4).rating == 0 && s.mark(3).rating == 0
+}
+
+test "the filmstrip keeps the open photo in view" {
+    let s = desk_of(500)
+    for k in [1u32, 500, 250] {
+        s.only(k)
+        s.follow()
+        let i = s.index(k) ?? 0
+        let (a, b) = s.film_seen(0.0)
+        assert i >= a && i < b && b - a < 40
+    }
+}
+
+test "the histogram stands where the brightness is" {
+    let px: Vec<u8> = []
+    for _ in 0..100 { for v in [128u8, 128, 128, 255] { px.push(v) } }
+    let out = histogram(px, 64, 40)
+    assert out[(39 * 64 + 32) * 4] > 200 && out[(64 + 32) * 4] < 40 && out[(39 * 64 + 10) * 4] < 40
+}
+
+test "every one of the 44 settings is one step, one undo, and saved exactly" {
+    let s = desk_of(3)
+    for ix in 0..SETTINGS {
+        let _ = saves(mut s)
+        let at = s.step_at()
+        edit(mut s, .Slide { ix, to: setting_max(ix) / 2.0 })
+        edit(mut s, .Settle { ix, to: setting_max(ix) })
+        let rows = saves(mut s)
+        assert rows.len() == 1 && s.step_at() == at + 1
+        assert Edit.from_text(rows[0].text)?.p[ix] == setting_max(ix)
+        edit(mut s, .Undo)
+        assert s.desk.edit.p[ix] == setting_default(ix) && s.step_at() == at
+        edit(mut s, .Redo)
+    }
+}

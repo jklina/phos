@@ -47,16 +47,26 @@ pub enum Sort { Newest, Oldest, Rating, Name }
 pub enum FlagFilter { Any, Picks, Unflagged, Rejected }
 
 @derive(Copy, Eq, Show)
-pub enum Menu { None, Flag, Sort }
+pub enum Menu { None, Flag, Sort, Shape }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, Keys }
+pub enum Screen { Library, Edit }
+
+@derive(Copy, Eq, Show)
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, Keys }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
 
 @derive(Copy, Eq, Show)
 pub enum How { Only, Toggle, Range }
+
+/// A photo's place in its history to save; see `SavedEdit`.
+@derive(Eq, Show)
+pub struct EditRow { pub key: u32, pub at: u64, pub label: str, pub text: str }
+
+/// How to take back one photo's part of a batch, if it is still at step `at`.
+pub struct Undo { pub key: u32, pub at: u64, pub edit: Edit }
 
 /// Work that needs macOS or the database.
 @derive(Eq, Show)
@@ -74,6 +84,14 @@ pub enum Todo {
     SaveAlbum { id: u32, title: str }
     SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
     SavePrefs
+    /// Loads the photo for editing, and its history.
+    OpenPhoto { key: u32 }
+    ClosePhoto
+    DropImage { image: u32 }
+    SaveEdits { rows: Vec<EditRow> }
+    /// Folds the typed name, then calls `State.create_preset`.
+    NamePreset
+    SavePreset { id: u32, name: str, text: str }
 }
 
 pub enum Msg {
@@ -107,6 +125,12 @@ pub enum Msg {
     ToastEnd { n: u32 }
     PrefsDue { n: u32 }
     Noop
+    Go { to: Screen }
+    /// Opens one photo in Edit.
+    OpenIn { key: u32 }
+    Edit { do: EditMsg }
+    UndoBatch
+    PresetCreate
     Size { pt: f32 }
     Scroll { dy: f32 }
     ScrollTo { y: f64 }
@@ -169,6 +193,16 @@ pub struct State {
     /// Shown until it stops being true, such as when changes can't be saved.
     pub trouble: str = ""
     pub prefs_n: u32 = 0
+    /// What the message's Undo button, or ⌘Z in Library, takes back.
+    pub undo: Vec<Undo> = []
+
+    pub screen: Screen = .Library
+    /// Photos with any editing history, by key.
+    pub edits: Map<u32, Saved> = Map.new()
+    pub edited: u64 = 0
+    pub desk: Desk = Desk {}
+    /// The user's own presets, in the order they were made.
+    pub presets: Vec<Preset> = []
 
     pub target: f32 = 210.0
     pub side_toggled: bool = false
@@ -297,7 +331,7 @@ fn State.refilter(mut s: State) {
             .Album { .. } | .Own { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
             .Rejected => s.mark(key).flag is .Reject
-            .Edited => false  // edits come with milestone 5
+            .Edited => s.is_edited(key)
         }
         if !keep || (searching && !found[key.to_u64()]) { continue }
         let m = s.mark(key)
@@ -347,6 +381,9 @@ fn State.recount(mut s: State) {
     s.favorites = fav
     s.picks = picks
     s.rejected = rejected
+    let edited: u64 = 0
+    for key in s.edits.keys_view() { if s.is_edited(key) && s.asset(key) is .Some(_) { edited += 1 } }
+    s.edited = edited
 }
 
 /// The list may have changed, but the photo at the top of the window stays put.
@@ -372,8 +409,16 @@ pub fn State.relayout(mut s: State) {
 
 priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
     let ratios: Vec<f32> = Vec.with_capacity<f32>(s.shown.len())
-    for key in s.shown { ratios.push(if s.asset(key) is .Some(a) { ratio_of(a.w, a.h) } else { 1.0 }) }
+    for key in s.shown {
+        let r: f32 = 1.0
+        if s.asset(key) is .Some(a) {
+            let (w, h) = s.size_of(a)
+            r = ratio_of(w, h)
+        }
+        ratios.push(r)
+    }
     s.grid = Grid.build(move ratios, s.grid_w(), s.target)
+    s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
         let row = s.grid.rows[s.grid.row_of(i)]
@@ -485,8 +530,12 @@ priv fn State.move_to(mut s: State, way: Way, extend: bool) {
 @derive(Copy)
 priv enum Part { Rating, Flag, Favorite }
 
-/// The selected photos that still exist, even those a filter hides.
-pub fn State.chosen(s: State) -> Vec<u32> { [k for k in s.picked.items_view() if s.asset(k) is .Some(_)] }
+/// The photos ratings and flags go to: in Edit the open one, in Library the selected ones that still
+/// exist, even those a filter hides.
+pub fn State.chosen(s: State) -> Vec<u32> {
+    if s.screen is .Edit && s.desk.key != 0 { return [s.desk.key] }
+    [k for k in s.picked.items_view() if s.asset(k) is .Some(_)]
+}
 
 pub fn State.all_flagged(s: State, flag: Flag) -> bool {
     for k in s.picked.items_view() { if s.mark(k).flag != flag { return false } }
@@ -525,6 +574,7 @@ priv fn State.change(mut s: State, keys: [u32], to: Mark, part: Part) {
 pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
+    s.undo = []
     cmds.after(std.time.seconds(4), .ToastEnd { n: s.toast_n })
 }
 
@@ -533,11 +583,19 @@ priv fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) 
     s.album_back = dialog is .NewAlbum && s.dialog is .Albums
     if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
     s.dialog = dialog
-    if dialog is .NewAlbum {
+    if dialog is .NewAlbum | .NewPreset {
         s.album_name = ""
         s.album_error = ""
-        cmds.focus(album_field())
+        cmds.focus(name_field())
     }
+}
+
+/// A message with an Undo button, shown a little longer.
+pub fn State.say_undo(mut s: State, move text: str, move undo: Vec<Undo>, mut cmds: ui.Cmds<Msg>) {
+    s.toast = move text
+    s.toast_n += 1
+    s.undo = move undo
+    cmds.after(std.time.seconds(7), .ToastEnd { n: s.toast_n })
 }
 
 /// How many selected photos are in own album `ix`.
@@ -623,6 +681,16 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         }
     } else if ev.kind == EV_LIBRARY {
         if !s.cancelled { s.todo.push(.ReadLibrary) }
+    } else if ev.kind == EV_PHOTO {
+        let old = s.set_image(ev.status, ev.count.to_u32(), ev.total == 1)
+        if old != 0 { s.todo.push(.DropImage { image: old }) }
+    } else if ev.kind == EV_PROGRESS {
+        if ev.status == s.desk.key { s.desk.percent = .Some(std.num.min(ev.count, 100)) }
+    } else if ev.kind == EV_FAILED {
+        if ev.status == s.desk.key {
+            s.desk.percent = .None
+            s.desk.failed = true
+        }
     } else if ev.kind == EV_INFO {
         s.info_key = ev.status
     } else if ev.kind == EV_NAMES {
@@ -654,6 +722,13 @@ pub fn State.resize(mut s: State, win: ui.Size) {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    // Anything but typing finishes a number being typed.
+    if !(msg is .Edit { .. } | .Wake | .ToastEnd { .. } | .PrefsDue { .. }) { s.end_typing() }
+    handle(mut s, move msg, mut cmds)
+    s.follow()
+}
+
+priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Wake => {}
         .Connect => {
@@ -718,9 +793,20 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AlbumCreate => s.todo.push(.NameAlbum)
         .Check { ix } => if ix < s.checks.len() { s.checks[ix] = if s.checked(ix) { 2 } else { 1 } }
         .AlbumsSave => s.save_albums(mut cmds)
-        .ToastEnd { n } => if n == s.toast_n { s.toast = "" }
+        .ToastEnd { n } => if n == s.toast_n {
+            s.toast = ""
+            s.undo = []
+        }
         .PrefsDue { n } => if n == s.prefs_n { s.todo.push(.SavePrefs) }
         .Noop => {}
+        .Go { to } => s.go(to)
+        .OpenIn { key } => {
+            s.only(key)
+            s.go(.Edit)
+        }
+        .Edit { do } => s.on_edit(move do, mut cmds)
+        .UndoBatch => s.undo_batch()
+        .PresetCreate => s.todo.push(.NamePreset)
         .Size { pt } => {
             s.target = pt
             s.relayout()
@@ -748,13 +834,22 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// The thumbnails to have ready: the info panel's, those on screen, then a margin around them.
+/// The thumbnails to have ready: the active photo's, those on screen, then a margin around them.
 pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
     let out: Vec<Want> = []
     if !s.open { return out }
     if s.asset(s.active) is .Some(a) {
-        let box = fit(a.w, a.h, ui.Size { w: 248.0, h: 220.0 })
-        out.push(want(s.active, box.w, box.h, scale))
+        let (w, h) = s.size_of(a)
+        let box = fit(w, h, ui.Size { w: 248.0, h: 220.0 })
+        out.push(want(s, s.active, box.w, box.h, scale))
+    }
+    if s.screen is .Edit {
+        let (a, b) = s.film_seen(0.0)
+        let (first, end) = s.film_seen(s.film_w().to_f64())
+        for (from, to) in [(a, b), (b, end), (first, a)] {
+            for i in from..to { if s.shown[i] != s.active { out.push(want(s, s.shown[i], s.grid.ratios[i] * FILM_THUMB, FILM_THUMB, scale)) } }
+        }
+        return out
     }
     let view = s.grid_h().to_f64()
     let (a, b) = s.grid.visible(s.scroll, view, 0.0)
@@ -768,20 +863,27 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
 /// Steps of 64 pixels, so nudging the size slider doesn't reload everything.
 priv fn step_up(px: f32) -> u32 { (std.f32.ceil(px / 64.0) * 64.0).to_u32() }
 
-priv fn want(key: u32, w: f32, h: f32, scale: f32) -> Want { Want { key, w: step_up(w * scale), h: step_up(h * scale) } }
+/// A `w` by `h` point thumbnail of `key`. When the photo is cropped, more of it has to be loaded.
+priv fn want(s: State, key: u32, w: f32, h: f32, scale: f32) -> Want {
+    if !s.is_edited(key) { return Want { key, w: step_up(w * scale), h: step_up(h * scale) } }
+    let .Some(a) = s.asset(key) else { return Want { key, w: 64, h: 64 } }
+    let (cw, _) = s.size_of(a)
+    let k = std.num.min(w * scale / cw.to_f32(), 1.0)
+    Want { key, w: std.num.min(step_up(a.w.to_f32() * k), 2048), h: std.num.min(step_up(a.h.to_f32() * k), 2048) }
+}
 
 fn State.want_rows(s: State, first: u64, end: u64, scale: f32, mut out: Vec<Want>) {
     for r in first..end {
         let row = s.grid.rows[r]
         for i in row.first..row.end {
-            if s.shown[i] != s.active { out.push(want(s.shown[i], s.grid.ratios[i] * row.h, row.h, scale)) }
+            if s.shown[i] != s.active { out.push(want(s, s.shown[i], s.grid.ratios[i] * row.h, row.h, scale)) }
         }
     }
 }
 
 /// The largest size with the photo's shape that fits `room`, never above 1 pixel per point.
-pub fn fit(w: u32, h: u32, room: ui.Size) -> ui.Size {
-    if w == 0 || h == 0 || room.w <= 0.0 || room.h <= 0.0 { return ui.Size { w: 0.0, h: 0.0 } }
+pub fn fit(w: f64, h: f64, room: ui.Size) -> ui.Size {
+    if w <= 0.0 || h <= 0.0 || room.w <= 0.0 || room.h <= 0.0 { return ui.Size { w: 0.0, h: 0.0 } }
     let k = std.num.min(1.0, std.num.min(room.w / w.to_f32(), room.h / h.to_f32()))
     ui.Size { w: std.f32.round(w.to_f32() * k), h: std.f32.round(h.to_f32() * k) }
 }

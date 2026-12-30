@@ -100,9 +100,9 @@ pub fn Edit.new() -> Edit {
 
 pub fn straight_curve() -> Vec<CurvePoint> { [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }] }
 
-/// Changes one setting, held to its range.
+/// Changes one setting, held to its range and two decimals.
 pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
-    if ix < SETTINGS && std.f64.is_finite(to) { e.p[ix] = std.f64.clamp(to, setting_min(ix), setting_max(ix)) }
+    if ix < SETTINGS && std.f64.is_finite(to) { e.p[ix] = std.f64.clamp(std.f64.round(to * 100.0) / 100.0, setting_min(ix), setting_max(ix)) }
 }
 
 /// True when the photo looks as it did before any editing. The preset's name doesn't count.
@@ -213,4 +213,176 @@ pub fn develop(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile) 
     let out: Vec<u8> = std.Vec.filled(part.w.to_u64() * part.h.to_u64() * 4, 0)
     if Native.render_pixels(image, r, curve, w, h, part, mut out) == 0 { return [] }
     out
+}
+
+// ---- names ----
+
+pub const COLORS: [str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"]
+
+/// What a setting is called on its slider. The mixer's three are the same for every color.
+pub fn setting_label(ix: u64) -> str {
+    match ix {
+        0 => "Exposure", 1 => "Contrast", 2 => "Highlights", 3 => "Shadows", 4 => "Whites", 5 => "Blacks"
+        6 => "Temperature", 7 => "Tint", 8 => "Vibrance", 9 => "Saturation", 10 => "Clarity", 11 => "Dehaze"
+        12 => "Sharpening", 13 => "Noise reduction", 14 => "Vignette", 15 => "Grain"
+        16 => "Shadow color", 17 => "Shadow amount", 18 => "Highlight color", 19 => "Highlight amount"
+        _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
+    }
+}
+
+/// What a setting is called in History, such as "Blue saturation".
+pub fn setting_title(ix: u64) -> str {
+    if ix < MIXER { return setting_label(ix) }
+    let part = match (ix - MIXER) % 3 { 0 => "hue", 1 => "saturation", _ => "brightness" }
+    "${COLORS[(ix - MIXER) / 3]} $part"
+}
+
+/// At most two decimals, without trailing zeros: "20", "-0.5", "0.15".
+pub fn number(v: f64) -> str {
+    let n = std.f64.round(std.f64.abs(v) * 100.0).to_u64()
+    let sign = if v < 0.0 && n > 0 { "-" } else { "" }
+    let whole = n / 100
+    let part = n % 100
+    if part == 0 { "$sign$whole" } else if part % 10 == 0 { "$sign$whole.${part / 10}" }
+        else if part < 10 { "$sign$whole.0$part" } else { "$sign$whole.$part" }
+}
+
+// ---- saving ----
+
+/// Raise this when a formula changes, so older edits can be told apart.
+pub const EDIT_VERSION: u64 = 1
+
+/// The edit as JSON, in the form `docs/image-pipeline.md` shows. Settings at their default are left out.
+pub fn Edit.to_text(e: Edit) -> str {
+    let p = ""
+    for ix in 0..SETTINGS {
+        if e.p[ix] == setting_default(ix) { continue }
+        if !p.is_empty() { p.push(",") }
+        let key = setting_key(ix)
+        p.push("\"$key\":${e.p[ix]}")
+    }
+    let curve = ""
+    for pt in e.curve {
+        if !curve.is_empty() { curve.push(",") }
+        curve.push("[${pt.x},${pt.y}]")
+    }
+    let look = "null"
+    if e.look is .Some(l) { look = "{\"id\":${std.json.encode(l.id)},\"name\":${std.json.encode(l.name)},\"amount\":${l.amount}}" }
+    let crop = "{\"x\":${e.crop.x},\"y\":${e.crop.y},\"w\":${e.crop.w},\"h\":${e.crop.h}}"
+    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip},\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look}"
+}
+
+/// Reads `to_text` back. Unknown settings are skipped and values are held to their ranges.
+pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let e = Edit.new()
+    let p = doc.field("p")?
+    while p.next_field()? is .Some(f) {
+        if setting_named(f.key_str()?) is .Some(ix) { e.set(ix, f.value.as_f64()?) }
+    }
+    let curve: Vec<CurvePoint> = []
+    let points = doc.field("curve")?
+    while points.next_elem()? is .Some(at) { curve.push(CurvePoint { x: at.index(0)?.as_f64()?, y: at.index(1)?.as_f64()? }) }
+    if curve.len() >= 2 { e.curve = move curve }
+    let c = doc.field("crop")?
+    e.crop = Crop { x: c.field("x")?.as_f64()?, y: c.field("y")?.as_f64()?, w: c.field("w")?.as_f64()?, h: c.field("h")?.as_f64()? }.held()
+    e.angle = std.f64.clamp(doc.f64_or("angle", 0.0)?, -ANGLE_MAX, ANGLE_MAX)
+    e.rot = (doc.u64_or("rot", 0)? % 4).to_u32()
+    e.flip = doc.bool_or("flip", false)?
+    e.preset = doc.str_or("preset", "")?
+    e.strength = doc.f64_or("strength", 100.0)?
+    if doc.opt_field("look")? is .Some(l) && !(l.kind()? is .Null) {
+        e.look = .Some(Look { id: l.field("id")?.as_str()?, name: l.field("name")?.as_str()?, amount: l.field("amount")?.as_f64()? })
+    }
+    e
+}
+
+// ---- parts that go together ----
+
+/// `e` with everything but crop, straighten, rotate and flip taken from `from`.
+pub fn Edit.with_looks(e: Edit, from: Edit) -> Edit {
+    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, ..from.clone() }
+}
+
+/// Only the crop, straighten, rotate and flip of `e`: the photo without adjustments.
+pub fn Edit.shape_only(e: Edit) -> Edit { e.with_looks(Edit.new()) }
+
+/// "None", "Custom", a preset's name, or "Golden Hour + teal" when there is a look.
+pub fn Edit.summary(e: Edit) -> str {
+    if e.is_plain() { return "None" }
+    match e.look {
+        .Some(l) => if e.preset.is_empty() { l.name.clone() } else { "${e.preset} + ${l.name}" }
+        .None => if e.preset.is_empty() { "Custom" } else { e.preset.clone() }
+    }
+}
+
+// ---- cropping ----
+
+pub const ANGLE_MAX: f64 = 20.0
+/// The smallest side of a crop, as a part of the photo.
+pub const CROP_MIN: f64 = 0.08
+
+@derive(Copy, Eq, Show)
+pub enum Shape { Free, Original, Square, R32, R23, R45, R169 }
+
+pub const SHAPES: [Shape; 7] = [.Free, .Original, .Square, .R32, .R23, .R45, .R169]
+pub const SHAPE_NAMES: [str; 7] = ["Freeform", "Original", "Square", "3:2", "2:3", "4:5", "16:9"]
+
+/// Width over height as fractions of a photo whose own shape is `base`; 0 when any shape will do.
+pub fn Shape.norm(s: Shape, base: f64) -> f64 {
+    match s {
+        .Free => 0.0, .Original => 1.0, .Square => 1.0 / base, .R32 => 1.5 / base
+        .R23 => 2.0 / 3.0 / base, .R45 => 0.8 / base, .R169 => 16.0 / 9.0 / base
+    }
+}
+
+/// The crop moved and shrunk as needed to lie inside the photo.
+pub fn Crop.held(c: Crop) -> Crop {
+    let w = std.f64.clamp(c.w, CROP_MIN, 1.0)
+    let h = std.f64.clamp(c.h, CROP_MIN, 1.0)
+    Crop { x: std.f64.clamp(c.x, 0.0, 1.0 - w), y: std.f64.clamp(c.y, 0.0, 1.0 - h), w, h }
+}
+
+pub fn Crop.moved(c: Crop, dx: f64, dy: f64) -> Crop { Crop { x: c.x + dx, y: c.y + dy, ..c }.held() }
+
+/// The largest crop of shape `norm` around the middle of `c`.
+pub fn Crop.shaped(c: Crop, norm: f64) -> Crop {
+    if norm <= 0.0 { return c }
+    let w = std.f64.min(1.0, norm)
+    let h = w / norm
+    Crop { x: c.x + c.w / 2.0 - w / 2.0, y: c.y + c.h / 2.0 - h / 2.0, w, h }.held()
+}
+
+/// Drags one corner by `(dx, dy)`; the opposite corner stays.
+pub fn Crop.pulled(c: Crop, left: bool, top: bool, dx: f64, dy: f64, norm: f64) -> Crop {
+    let ax = if left { c.x + c.w } else { c.x }
+    let ay = if top { c.y + c.h } else { c.y }
+    let most_w = if left { ax } else { 1.0 - ax }
+    let most_h = if top { ay } else { 1.0 - ay }
+    let w = std.f64.min(most_w, std.f64.max(CROP_MIN, c.w + if left { -dx } else { dx }))
+    let h = std.f64.min(most_h, std.f64.max(CROP_MIN, c.h + if top { -dy } else { dy }))
+    if norm > 0.0 {
+        w = std.f64.max(w, std.f64.max(CROP_MIN, CROP_MIN * norm))
+        h = w / norm
+        if h > most_h { h = most_h
+            w = h * norm }
+        if w > most_w { w = most_w
+            h = w / norm }
+    }
+    Crop { x: if left { ax - w } else { ax }, y: if top { ay - h } else { ay }, w, h }
+}
+
+/// A quarter turn clockwise, taking the crop along.
+pub fn Edit.turn(mut e: Edit) {
+    let c = e.crop
+    e.rot = (e.rot + if e.flip { 3 } else { 1 }) % 4
+    e.crop = Crop { x: 1.0 - c.y - c.h, y: c.x, w: c.h, h: c.w }.held()
+}
+
+/// Mirrors left to right, as seen.
+pub fn Edit.mirror(mut e: Edit) {
+    e.flip = !e.flip
+    if e.angle != 0.0 { e.angle = -e.angle }
+    e.crop = Crop { x: 1.0 - e.crop.x - e.crop.w, ..e.crop }.held()
 }
