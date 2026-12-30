@@ -291,9 +291,10 @@ kernel void shrink(texture2d<float> img [[texture(0)]],
     float2 to = float2(out.get_width(), out.get_height());
     float2 step = float2(img.get_width(), img.get_height()) * at.zw / to / 4;
     float lod = max(0., log2(max(min(step.x, step.y), 1e-3)));
+    float2 wide = clamp(step * 4 - 1, 0., 1.);  // at the photo's own size, just the pixel: more would blur it
     float3 sum = 0;
     for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)
-        sum += img.sample(smp, at.xy + at.zw * (float2(gid) + (float2(x, y) + .5) / 4) / to, level(lod)).rgb;
+        sum += img.sample(smp, at.xy + at.zw * (float2(gid) + .5 + ((float2(x, y) + .5) / 4 - .5) * wide) / to, level(lod)).rgb;
     out.write(float4(sum / 16, 1), gid);
 }
 

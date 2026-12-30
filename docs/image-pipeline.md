@@ -63,10 +63,15 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 
 They come before everything else, so all adjustments, thumbnails, exports and the depth map see the repaired photo. Not in the mockup. `native/repair.m` makes a patch once, when the user lets go of the brush; `native/render.m` (`sl_image_mend`) lays saved patches over the photo.
 
-1. The model, LaMa, sees a square around the brushed area: 2.2 times its longer side, at least 800 photo pixels, squeezed to 800 × 800. A line that comes back to its start counts as all inside it.
+1. The model, LaMa, sees a square around the brushed area: 3.3 times its longer side, at least 800 photo pixels, squeezed to 800 × 800. At 2.2 times it had too little to go by; giving it more pixels than 800 made fog and smudges. A line that comes back to its start counts as all inside it.
 2. Along the edge, the difference between photo and fill is averaged per 4 × 4 pixels and spread over the inside (a Laplace equation), so no line shows in skies. Differences above 0.1 are taken for real edges and left alone.
-3. Grain: the median difference of a pixel to its 4 neighbors, around the hole and in the fill; what is missing is added as noise, at most 0.03.
-4. A patch is a JPEG of the box around the brush, at most 1600 pixels long, and a PNG mask with a soft edge. Patches are laid on in the order they were made: `c = mix(c, patch, mask)`.
+3. Detail: the fill is blown up from 800 pixels, so it is softer than the photo. What is missing is copied from the photo within half a hole around it. Photo and fill are blurred alike (sigma 1.2 times the blow-up, at least 1.5), and the fill is cut into overlapping pieces of 48 pixels or more. Each piece gets the fine part (photo minus blurred photo) of the spot that differs least from it once blurred, out of 4,000 random ones.
+   - Spots with a line or an edge in them are out: no sixteenth may hold more than 3.5 times the average detail.
+   - A spot costs more when it is far away, was used before, or has lines that run another way than the fill's.
+   - Of the 32 best, only those no stronger than usual among them count. Otherwise twigs land in the fog behind them.
+   - Nothing is copied where the best spot differs by more than 0.09, or over an edge in the fill.
+4. Grain: the median difference of a pixel to its 4 neighbors, around the hole and in the fill; what is missing is added as noise, at most 0.03, and less where detail was copied.
+5. A patch is a JPEG of the box around the brush, at most 1600 pixels long, and a PNG mask with a soft edge. Patches are laid on in the order they were made: `c = mix(c, patch, mask)`.
 
 The model is in `native/repair-model/`, not in git. Its source and license are in `native/Repair-LICENSE.txt`.
 

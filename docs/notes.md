@@ -22,8 +22,9 @@ In Safelight:
 - Two screenshots that differ in a few small letters, such as two receipts of the same layout, can count as copies under Duplicates.
 - Photos shows apps only the chosen frame of a camera burst, so its other frames don't appear.
 - Core ML sometimes throws "Failed to add operation to E5 stream" when the Mac is busy just after a build. Both models then try once more without the graphics chip. The cause wasn't found.
-- Repair guesses what was behind. It is good on ground, water, sky and walls, and can leave a smudge where a thing stood before a skyline or a busy scene. Undo, then brush again a little wider. What it fills in is at most 800 pixels across for the area it looks at, so large repairs are softer than the photo around them.
-- Repairs were tried on stock photos up to 2,100 pixels and a drawn 6,016-pixel picture, not on a real full-size photo. The first one after opening the tool takes about a second longer.
+- Repair guesses what was behind. It is good on ground, water, sky, walls and wood, and can leave a smudge where a thing stood before a skyline or a busy scene. Undo, then brush again a little wider. Things that fill most of the photo, such as a car in a street, don't come out well.
+- Repair was tried on 11 full-size stock photos, at the 4,096 pixels Edit works with. The first one after opening the tool takes about a second longer.
+- Other models for Repair were tried on the same photos in December 2026. MI-GAN (small) was worse. Stable Diffusion XL was better on hard scenes but takes about 15 seconds, 7 GB to download and up to 14 GB of memory, and now and then puts in things that weren't there. Left out for now; it could become a second button.
 - Changing a photo in Apple Photos after repairing it in Safelight leaves the patches where they were.
 - Never tried: deleting archived photos for real, photos that are only in iCloud, and a Mac that is really hot.
 

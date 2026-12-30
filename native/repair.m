@@ -11,6 +11,7 @@
 
 #define SIDE 800         // the square picture the model takes
 #define PATCH_MOST 1600  // the longest side of a patch in pixels
+#define VIEW 3.3         // how wide it looks, in holes; at 2.2 it saw too little to go by
 
 // ---- the model; only used on queue() ----
 
@@ -214,6 +215,185 @@ static float some_noise(uint32_t *seed) {  // about normal, 1 wide
     return sum * 1.7320508f;
 }
 
+// ---- detail ----
+
+// What the model saw is blown up again, so its fill is softer than the photo. The detail that is missing
+// comes from the photo itself: for each piece of the fill, the finest part of a spot nearby that looks
+// alike once both are blurred. Only from even spots, such as grass, water or plaster: a copied line shows.
+#define FEW 4       // samples along a piece
+#define DIMS (FEW * FEW * 3)
+#define SPOTS 4000  // places to copy from, at most
+
+#define EVEN 3.5f    // how much more detail one part of a spot may have than the whole
+#define REUSE .0004f // what counts against a spot, next to how much it differs: each time it was used,
+#define TURN .003f   // and lines that run another way
+#define FAR_OFF .09f // differs so much that nothing is copied
+#define CLOSE 32    // of those that look most alike, how many vote on what is usual
+
+typedef struct { int x, y, used; float strong, runs[2], fine[2], look[DIMS]; } spot;  // runs: see direction()
+
+static void blur(float *px, int w, int h, float s) {  // RGB
+    int r = MAX(1, (int)ceilf(s * 2.5f));
+    float *k = malloc((2 * r + 1) * sizeof *k), *mid = malloc((size_t)w * h * 3 * sizeof *mid), sum = 0;
+    if (k && mid) {
+        for (int i = -r; i <= r; i++) sum += k[i + r] = expf(-i * i / (2 * s * s));
+        for (int i = 0; i <= 2 * r; i++) k[i] /= sum;
+        dispatch_apply(h, DISPATCH_APPLY_AUTO, ^(size_t y) {
+            const float *from = px + y * w * 3;
+            for (int x = 0; x < w; x++) {
+                float a = 0, b = 0, c = 0;
+                for (int i = -r; i <= r; i++) {
+                    const float *p = from + MIN(MAX(x + i, 0), w - 1) * 3;
+                    a += k[i + r] * p[0]; b += k[i + r] * p[1]; c += k[i + r] * p[2];
+                }
+                float *to = mid + (y * w + x) * 3;
+                to[0] = a; to[1] = b; to[2] = c;
+            }
+        });
+        dispatch_apply(h, DISPATCH_APPLY_AUTO, ^(size_t y) {
+            float *to = px + y * w * 3;
+            memset(to, 0, (size_t)w * 3 * sizeof *to);
+            for (int i = -r; i <= r; i++) {
+                const float *from = mid + (size_t)MIN(MAX((int)y + i, 0), h - 1) * w * 3;
+                float by = k[i + r];
+                for (int x = 0; x < w * 3; x++) to[x] += by * from[x];
+            }
+        });
+    }
+    free(k); free(mid);
+}
+
+static float light(const float *p) { return .2126f * p[0] + .7152f * p[1] + .0722f * p[2]; }
+
+static void look_at(const float *low, int w, int x, int y, int piece, float *look) {
+    for (int b = 0; b < FEW; b++) for (int a = 0; a < FEW; a++)
+        memcpy(look + (b * FEW + a) * 3, low + ((size_t)(y + (2 * b + 1) * piece / (2 * FEW)) * w + x + (2 * a + 1) * piece / (2 * FEW)) * 3, 12);
+}
+
+// Whether the detail is spread evenly over a piece, rather than being a line or an edge.
+static BOOL is_even(const float *px, const float *low, int w, int x, int y, int piece) {
+    float all = 0, most = 0;
+    int part = piece / 4;
+    for (int b = 0; b < 4; b++) for (int a = 0; a < 4; a++) {
+        float sum = 0;
+        for (int v = 0; v < part; v += 2) for (int u = 0; u < part; u += 2) {
+            size_t i = ((size_t)(y + b * part + v) * w + x + a * part + u) * 3;
+            float d = light(px + i) - light(low + i);
+            sum += d * d;
+        }
+        all += sum / 16;
+        most = MAX(most, sum);
+    }
+    return most <= EVEN * all;
+}
+
+// Which way lines run in a piece, as a vector at twice the angle: 0 long when they run all ways, at most 1.
+// less: what to take off first, or NULL. Returns how strong the lines are.
+static float direction(const float *px, const float *less, int w, int x, int y, int piece, float *way) {
+    float xx = 0, yy = 0, xy = 0;
+    size_t down = (size_t)w * 3;
+    for (int v = 1; v < piece - 1; v += 2) for (int u = 1; u < piece - 1; u += 2) {
+        size_t i = ((size_t)(y + v) * w + x + u) * 3;
+        float gx = light(px + i + 3) - light(px + i - 3), gy = light(px + i + down) - light(px + i - down);
+        if (less) { gx -= light(less + i + 3) - light(less + i - 3); gy -= light(less + i + down) - light(less + i - down); }
+        xx += gx * gx; yy += gy * gy; xy += gx * gy;
+    }
+    float all = xx + yy, part = 1 / (all + 1e-9f);
+    way[0] = (xx - yy) * part; way[1] = 2 * xy * part;
+    return sqrtf(all * 4 / (piece * piece));
+}
+
+static float apart(const float *a, const float *b) { return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]); }
+
+// px: RGB, the photo with the fill in it. hole: nonzero where the fill is. soft: how many pixels the
+// model's own became. share: how much of the detail was found, 0-1.
+static void sharpen(float *px, const uint8_t *hole, int w, int h, float soft, float *share) {
+    float s = MAX(1.5f, soft * 1.2f);
+    int piece = MAX(48, (int)(s * 10) / 8 * 8), step = piece / 2;
+    size_t size = (size_t)w * h;
+    if (w < piece * 2 || h < piece * 2) return;
+    float *low = malloc(size * 3 * sizeof *low), *add = calloc(size * 3, sizeof *add), *all = calloc(size, sizeof *all);
+    float *gate = calloc(size, sizeof *gate), *win = malloc(piece * sizeof *win);
+    int *sum = calloc((size_t)(w + 1) * (h + 1), sizeof *sum);  // of the hole, to see at once if a piece touches it
+    spot *spots = malloc(SPOTS * sizeof *spots);
+    if (low && add && all && gate && win && sum && spots) {
+        memcpy(low, px, size * 3 * sizeof *low);
+        blur(low, w, h, s);
+        for (int i = 0; i < piece; i++) win[i] = sinf((i + .5f) / piece * M_PI);  // squared, two halves make 1
+        int l = w, t = h, r = 0, b = 0;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            BOOL in = hole[(size_t)y * w + x] != 0;
+            if (in) { l = MIN(l, x); r = MAX(r, x + 1); t = MIN(t, y); b = MAX(b, y + 1); }
+            sum[(size_t)(y + 1) * (w + 1) + x + 1] = in + sum[(size_t)y * (w + 1) + x + 1] + sum[(size_t)(y + 1) * (w + 1) + x] - sum[(size_t)y * (w + 1) + x];
+        }
+        int (^inside)(int, int) = ^(int x, int y) {
+            return sum[(size_t)(y + piece) * (w + 1) + x + piece] - sum[(size_t)y * (w + 1) + x + piece] - sum[(size_t)(y + piece) * (w + 1) + x] + sum[(size_t)y * (w + 1) + x];
+        };
+        int n = 0;
+        uint32_t seed = 0x2545f491;
+        for (int i = 0; i < SPOTS * 4 && n < SPOTS; i++) {
+            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+            int x = (seed & 0xffff) * (uint64_t)(w - piece) >> 16, y = (seed >> 16) * (uint64_t)(h - piece) >> 16;
+            if (inside(x, y) || !is_even(px, low, w, x, y, piece)) continue;
+            spots[n] = (spot){.x = x, .y = y};
+            spots[n].strong = direction(px, low, w, x, y, piece, spots[n].fine);
+            direction(low, NULL, w, x, y, piece, spots[n].runs);
+            look_at(low, w, x, y, piece, spots[n++].look);
+        }
+        float far = hypotf(w, h);
+        for (int y = MAX(0, t - step); n > 20 && y < b; y += step) for (int x = MAX(0, l - step); x < r; x += step) {
+            int px0 = MIN(x, w - piece), py0 = MIN(y, h - piece);
+            if (!inside(px0, py0)) continue;
+            float look[DIMS], runs[2], cost[CLOSE], off[CLOSE], strong[CLOSE], fine[2] = {0}, best = INFINITY;
+            int near[CLOSE], count = 0, pick = 0;
+            look_at(low, w, px0, py0, piece, look);
+            direction(low, NULL, w, px0, py0, piece, runs);
+            for (int i = 0; i < n; i++) {
+                float d = 0;
+                for (int j = 0; j < DIMS; j++) { float e = spots[i].look[j] - look[j]; d += e * e; }
+                d /= DIMS;
+                float away = hypotf(spots[i].x - px0, spots[i].y - py0) / far;
+                float c = d + .002f * away * away + REUSE * spots[i].used + TURN * apart(spots[i].runs, runs);  // the same spot twice shows
+                if (count == CLOSE && c >= cost[CLOSE - 1]) continue;
+                int j = count < CLOSE ? count++ : CLOSE - 1;
+                for (; j && cost[j - 1] > c; j--) { cost[j] = cost[j - 1]; off[j] = off[j - 1]; near[j] = near[j - 1]; }
+                cost[j] = c; off[j] = d; near[j] = i;
+            }
+            for (int i = 0; i < count; i++) {
+                strong[i] = spots[near[i]].strong;
+                for (int c = 0; c < 2; c++) fine[c] += spots[near[i]].fine[c] / count;
+            }
+            qsort(strong, count, sizeof *strong, by_size);
+            // Twigs that look like the fog behind them once blurred are not fog: take what is usual here.
+            for (int i = 0; i < count; i++) {
+                float c = cost[i] + TURN * apart(spots[near[i]].fine, fine);
+                if (spots[near[i]].strong <= strong[count * 2 / 5] * 1.15f && c < best) { best = c; pick = i; }
+            }
+            float best_off = off[pick];
+            spot at = spots[near[pick]];
+            for (int i = 0; i < n; i++) if (abs(spots[i].x - at.x) < step && abs(spots[i].y - at.y) < step) spots[i].used++;
+            float ok = MIN(MAX((FAR_OFF - sqrtf(best_off)) / (FAR_OFF / 2), 0), 1);
+            for (int v = 0; v < piece; v++) for (int u = 0; u < piece; u++) {
+                size_t from = (size_t)(at.y + v) * w + at.x + u, to = (size_t)(py0 + v) * w + px0 + u;
+                float by = win[u] * win[v];
+                for (int c = 0; c < 3; c++) add[to * 3 + c] += by * ok * (px[from * 3 + c] - low[from * 3 + c]);
+                all[to] += by * by;
+                gate[to] += by * by * ok;
+            }
+        }
+        for (int y = MAX(1, t); y < MIN(b, h - 1); y++) for (int x = MAX(1, l); x < MIN(r, w - 1); x++) {
+            size_t i = (size_t)y * w + x;
+            if (!hole[i] || all[i] < 1e-4f) continue;
+            // An edge in the fill stays as it is: detail from elsewhere would run across it.
+            float gx = (light(low + (i + 1) * 3) - light(low + (i - 1) * 3)) / 2, gy = (light(low + (i + w) * 3) - light(low + (i - w) * 3)) / 2;
+            float g = MIN(MAX(1.5f - hypotf(gx, gy) * s * 12, 0), 1), part = MIN(g * gate[i] / all[i], 1), by = g / sqrtf(MAX(all[i], .05f));
+            for (int c = 0; c < 3; c++) px[i * 3 + c] = (px[i * 3 + c] * (1 - part) + low[i * 3 + c] * part) + add[i * 3 + c] * by;
+            share[i] = part;
+        }
+    }
+    free(low); free(add); free(all); free(gate); free(win); free(sum); free(spots);
+}
+
 // ---- patches ----
 
 // As saved: this, then a JPEG with the colors, then a PNG with the mask. at: where it goes, 0-1.
@@ -283,18 +463,21 @@ static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint
         double x = spots[i * 4] * pw, y = spots[i * 4 + 1] * ph, wide = spots[i * 4 + 2] * longest;
         l = MIN(l, x - wide); t = MIN(t, y - wide); r = MAX(r, x + wide); b = MAX(b, y + wide);
     }
-    // What the model sees: over twice as much as the hole, and never blown up from fewer pixels than it takes.
+    // What the model sees: over three times as wide as the hole, and never blown up from fewer pixels than it takes.
     CGRect whole = CGRectMake(0, 0, pw, ph);
-    double side = MAX(MAX(r - l, b - t) * 2.2, SIDE), soft = MAX(1.5, 3 * MIN(side, longest) / SIDE);
+    double side = MAX(MAX(r - l, b - t) * VIEW, SIDE), soft = MAX(1.5, 3 * MIN(side, longest) / SIDE);
     double cw = MIN(side, pw), ch = MIN(side, ph);
     CGRect see = CGRectMake(MIN(MAX((l + r) / 2 - cw / 2, 0), pw - cw), MIN(MAX((t + b) / 2 - ch / 2, 0), ph - ch), cw, ch);
     CGRect box = CGRectIntersection(CGRectIntegral(CGRectMake(l - soft, t - soft, r - l + 2 * soft, b - t + 2 * soft)), CGRectIntersection(whole, CGRectIntegral(see)));
     if (CGRectIsEmpty(box)) return nil;
     double k = MIN(1, PATCH_MOST / MAX(box.size.width, box.size.height));
     int w = MAX(4, (int)lround(box.size.width * k)), h = MAX(4, (int)lround(box.size.height * k));
-    // The patch and some of what is around it, to compare their grain.
-    CGRect near = CGRectIntersection(CGRectInset(box, -box.size.width * .2 - 8, -box.size.height * .2 - 8), whole);
-    int nw = MAX(4, (int)lround(near.size.width * k)), nh = MAX(4, (int)lround(near.size.height * k));
+    // The patch and what is around it, to take detail from and compare the grain. Its pixels are the patch's.
+    double more = MAX(MAX(box.size.width, box.size.height) * .5, 160);
+    int nl = (int)(MIN(more, box.origin.x) * k), nt = (int)(MIN(more, box.origin.y) * k);
+    int nw = nl + w + (int)(MIN(more, pw - CGRectGetMaxX(box)) * k), nh = nt + h + (int)(MIN(more, ph - CGRectGetMaxY(box)) * k);
+    double kx = box.size.width / w, ky = box.size.height / h;
+    CGRect near = CGRectMake(box.origin.x - nl * kx, box.origin.y - nt * ky, nw * kx, nh * ky);
 
     float *in = sl_texture_part(tex, see, SIDE, SIDE), *around = sl_texture_part(tex, near, nw, nh);
     uint8_t *hole = brushed(spots, n, fill, see, photo, SIDE, SIDE, soft, 1);
@@ -303,9 +486,10 @@ static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint
     float *got = in && around && hole && edge && not ? fill_in(in, hole) : NULL;
     if (got) settle(got, in, hole);
     uint8_t *rgb = got ? malloc((size_t)w * h * 4) : NULL;
-    float *big = rgb ? malloc((size_t)w * h * 3 * sizeof *big) : NULL;
+    float *big = rgb ? malloc((size_t)w * h * 3 * sizeof *big) : NULL, *all = big ? malloc((size_t)nw * nh * 3 * sizeof *all) : NULL;
+    float *share = all ? calloc((size_t)nw * nh, sizeof *share) : NULL;
     NSData *out = nil;
-    if (big) {
+    if (share) {
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
             double fx = (box.origin.x + (x + .5) * box.size.width / w - see.origin.x) / see.size.width * SIDE - .5;
             double fy = (box.origin.y + (y + .5) * box.size.height / h - see.origin.y) / see.size.height * SIDE - .5;
@@ -317,27 +501,35 @@ static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint
                 (p[c] * (1 - u) + p[3 + c] * u) * (1 - v) + (p[SIDE * 3 + c] * (1 - u) + p[SIDE * 3 + 3 + c] * u) * v;
         }
         float have = grain_of(w, h, ^BOOL(int x, int y) { return edge[y * w + x] == 255; }, ^float(int x, int y) {
-            const float *p = big + (y * w + x) * 3; return .2126f * p[0] + .7152f * p[1] + .0722f * p[2]; });
+            return light(big + (y * w + x) * 3); });
         float want = grain_of(nw, nh, ^BOOL(int x, int y) { return !not[y * nw + x]; }, ^float(int x, int y) {
-            const float *p = around + (y * nw + x) * 4; return .2126f * p[0] + .7152f * p[1] + .0722f * p[2]; });
+            return light(around + (y * nw + x) * 4); });
         float add = MIN(sqrtf(MAX(0, want * want - have * have)), .03f);
+        for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++) {
+            int i = y * nw + x, u = x - nl, v = y - nt;
+            BOOL in = not[i] && u >= 0 && v >= 0 && u < w && v < h;
+            memcpy(all + i * 3, in ? big + (v * w + u) * 3 : around + i * 4, 3 * sizeof *all);
+        }
+        sharpen(all, not, nw, nh, MAX(see.size.width / kx, see.size.height / ky) / SIDE, share);
         uint32_t seed = 0x9e3779b9;
-        for (int i = 0; i < w * h; i++) {
-            float g = some_noise(&seed) * add;
-            for (int c = 0; c < 3; c++) rgb[i * 4 + c] = byte_of(big[i * 3 + c] + g);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            int i = y * w + x, j = (y + nt) * nw + x + nl;
+            float g = some_noise(&seed) * add * sqrtf(1 - share[j] * share[j]);
+            const float *p = not[j] ? all + j * 3 : big + i * 3;
+            for (int c = 0; c < 3; c++) rgb[i * 4 + c] = byte_of(p[c] + g);
             rgb[i * 4 + 3] = 255;
         }
         NSData *color = file_of(rgb, w, h, NO), *mask = file_of(edge, w, h, YES);
         if (color && mask) {
             patch_head head = {{'S', 'L', 'R', '1'}, {box.origin.x / pw, box.origin.y / ph, box.size.width / pw, box.size.height / ph},
                                (uint32_t)color.length, (uint32_t)mask.length};
-            NSMutableData *all = [NSMutableData dataWithBytes:&head length:sizeof head];
-            [all appendData:color];
-            [all appendData:mask];
-            out = all;
+            NSMutableData *file = [NSMutableData dataWithBytes:&head length:sizeof head];
+            [file appendData:color];
+            [file appendData:mask];
+            out = file;
         }
     }
-    free(in); free(around); free(hole); free(edge); free(not); free(got); free(rgb); free(big);
+    free(in); free(around); free(hole); free(edge); free(not); free(got); free(rgb); free(big); free(all); free(share);
     return out;
 }
 

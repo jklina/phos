@@ -131,6 +131,28 @@ priv fn spotted(n: u64) -> Vec<u8> {
     px
 }
 
+/// Rough plaster, `n` pixels a side: every pixel differs from the next.
+priv fn rough(n: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity(n * n * 4)
+    let seed: u64 = 7
+    for _ in 0..n * n {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let g = (90 + seed / 65536 % 80).to_u8()
+        for c in [g, g, g, 255u8] { px.push(c) }
+    }
+    px
+}
+
+/// How much neighbors differ around the middle of a row, from `x0` to `x1`.
+priv fn unevenness(px: [u8], n: u64, x0: u64, x1: u64) -> f64 {
+    let sum: f64 = 0.0
+    for y in n / 2 - 40..n / 2 + 40 { for x in x0..x1 {
+        let i = (y * n + x) * 4
+        sum += std.f64.abs(px[i].to_f64() - px[i + 4].to_f64())
+    } }
+    sum / ((x1 - x0) * 80).to_f64()
+}
+
 test "a real repair takes the thing away, only there, and at any size" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
         let _ = Native.init()
@@ -180,6 +202,21 @@ test "a real repair takes the thing away, only there, and at any size" {
         Native.export_stop(1)
         // None again.
         assert Native.image_mend(image, [], 1) == 1 && draw_at(image, e, n.to_u32(), n.to_u32()) == plain
+        // A large one is as rough as what is around it, though the model sees it smaller.
+        let m: u64 = 1600
+        let wall = Native.image_put(rough(m), m.to_u32(), m.to_u32())
+        Native.repair(wall, [0.5, 0.5, 0.15, 0.0], 0, 7)
+        let big = wait_event(EV_REPAIR)
+        assert big.status == 7 && big.count > 0
+        let more = Vec.filled<u8>(big.count, 0)
+        assert Native.repair_take(7, mut at, mut more) == big.count
+        let filled = Native.patch_put(more)
+        assert Native.image_mend(wall, [filled], 1) == 1
+        let seen = draw_at(wall, e, m.to_u32(), m.to_u32())
+        assert unevenness(seen, m, 700, 900) > unevenness(seen, m, 100, 300) * 0.6
+        assert unevenness(seen, m, 700, 900) < unevenness(seen, m, 100, 300) * 1.4
+        Native.image_drop(wall)
+        Native.image_drop(filled)
         // Nothing to go on.
         Native.repair(image, [], 0, 6)
         let bad = wait_event(EV_REPAIR)
