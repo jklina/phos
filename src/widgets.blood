@@ -1,0 +1,148 @@
+/// Colors and small controls from `docs/design.md`.
+namespace safelight
+
+pub const BG: u32 = 0x1a1a1a
+pub const STAGE: u32 = 0x202020
+pub const PANEL: u32 = 0x262626
+pub const RAISE: u32 = 0x333333
+pub const RAISE2: u32 = 0x3f3f3f
+pub const LINE: u32 = 0x393939
+pub const WELL: u32 = 0x161616
+pub const FIELD: u32 = 0x5c5c5c
+pub const TEXT: u32 = 0xeeeeee
+pub const MUTED: u32 = 0xb0b0b0
+pub const ACCENT: u32 = 0xff6f4f
+pub const ACCENT_HOVER: u32 = 0xff8569
+pub const ON_ACCENT: u32 = 0x1c0a05
+
+/// How far controls that arrive in later milestones are dimmed.
+pub const OFF: f32 = 0.45
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+fn fixed(w: f32, h: f32) -> ui.Box { ui.Box.fixed(w, h) }
+fn pt(x: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: x } }
+
+/// One line of text as wide as it needs.
+fn words(mut v: ui.View<Msg>, text: str, size: f32, face: u8, color: u32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(color)) })
+    v.label_styled(text, st)
+}
+
+fn glyph(mut v: ui.View<Msg>, key: str, symbol: str, box_pt: f32, size: f32, color: u32) {
+    v.system_symbol(key, symbol, box_pt, size, 1u8, .Color { color: rgb(color) })
+    v.decorative()
+}
+
+pub struct ButtonLook {
+    /// An SF Symbol before the label.
+    pub symbol: str = ""
+    pub fill: bool = false
+    pub primary: bool = false
+    pub off: bool = false
+    pub h: f32 = 32.0
+    pub size: f32 = 13.0
+    pub side: f32 = 12.0
+}
+
+/// A button. With `look.off` it is dimmed and does nothing.
+fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg) {
+    let over = rgb(if look.primary { ACCENT_HOVER } else { RAISE2 })
+    let ink = if look.primary { ON_ACCENT } else { TEXT }
+    let face = if look.primary { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    let bg = rgb(if look.primary { ACCENT } else { RAISE })
+    let st = if look.off {
+        v.style(ui.Style { bg: .Some(bg), radius: 6.0, opacity: OFF })
+    } else {
+        v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 6.0 })
+    }
+    let w: ui.Sizing = if look.fill { .Fill } else { .Hug }
+    v.row(key, ui.Box { w, h: pt(look.h), align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(look.side, 0.0), style: st }) { mut v =>
+        if !look.off { v.on_click(msg) }
+        if !look.symbol.is_empty() { glyph(mut v, "icon", look.symbol, 16.0, 12.0, ink) }
+        words(mut v, label, look.size, face, ink)
+    }
+    v.describe_label(label)
+    if look.off { v.describe(ui.DISABLED, "") }
+}
+
+@derive(Copy, Eq)
+pub enum MenuState { Closed, Open, Off }
+
+/// A pop-up menu: a bordered button showing the choice, and the list below it while open.
+fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: u64, state: MenuState, toggle: Msg, pick: u64 -> Msg) {
+    let off = state is .Off
+    let open = state is .Open
+    let st = v.style(ui.Style { bg: .Some(rgb(BG)), hover_bg: .Some(rgb(if off { BG } else { RAISE })), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, opacity: if off { OFF } else { 1.0 } })
+    v.col(key, ui.Box { gap: 4.0, ..fixed(w, 22.0) }) { mut v =>
+        v.row("now", ui.Box { h: pt(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+            if !off { v.on_click(toggle) }
+            words(mut v, options[at], 13.0, ui.FACE_REGULAR, TEXT)
+            v.space()
+            glyph(mut v, "arrows", "chevron.up.chevron.down", 12.0, 10.0, TEXT)
+        }
+        v.describe_label("$name: ${options[at]}")
+        v.describe(if off { ui.DISABLED } else if open { ui.EXPANDED } else { 0u8 }, "")
+        if open {
+            let list = v.style(ui.Style {
+                pad: ui.Insets.all(4.0), radius: 8.0, border_w: 1.0, bg: .Some(rgb(RAISE)), border: .Some(rgb(FIELD))
+                shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4, overlay: true
+            })
+            v.col("list", ui.Box { h: .Hug, style: list }) { mut v =>
+                for i in 0..options.len() {
+                    let item = v.style(ui.Style { bg: .Some(if i == at { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(RAISE2)), radius: 5.0 })
+                    v.row_ix(i, ui.Box { h: pt(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: item }) { mut v =>
+                        v.on_click(pick(i))
+                        words(mut v, options[i], 13.0, if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT)
+                    }
+                    v.describe(if i == at { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+    }
+}
+
+/// A square button showing only `symbol`.
+fn icon_button(mut v: ui.View<Msg>, key: str, symbol: str, label: str, off: bool, msg: Msg) {
+    let id = v.scope_id().child(key).child("hit")
+    let st = v.style(ui.Style { opacity: if off { OFF } else { 1.0 } })
+    v.stack(key, ui.Box { style: st, ..fixed(32.0, 32.0) }) { mut v =>
+        if !off {
+            let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), pressed_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: id })
+            v.button_box("hit", "", .Fill, .Fill, hit, msg)
+            v.describe_label(label)
+        }
+        v.col("mid", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => glyph(mut v, "icon", symbol, 18.0, 14.0, TEXT) }
+    }
+}
+
+const KNOB: f32 = 14.0
+
+/// A slider: a 3-point track filled from the left, and a 14-point handle.
+fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, spec: ui.kit.SliderSpec, send: f32 -> Msg) {
+    let w = spec.width
+    let x = (w - KNOB) * ui.kit.slider_ratio(value, spec)
+    v.stack(key, fixed(w, 24.0)) { mut v =>
+        let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0 })
+        v.button_box("hit", "", .Fill, .Fill, hit, send(ui.kit.slider_step_by(value, 1, spec)))
+        v.describe_label(label)
+        v.describe_range(value, spec.min, spec.max, true, true)
+        v.on_drag { ev =>
+            if ev.kind is .Cancel { return .None }
+            let next = ui.kit.slider_from_ratio((ev.x - ev.rect.x - KNOB / 2.0) / (ev.rect.w - KNOB), spec)
+            if next == value { .None } else { .Some(send(next)) }
+        }
+        v.on_key(.Left, ui.Mods {}, send(ui.kit.slider_step_by(value, -1, spec)))
+        v.on_key(.Right, ui.Mods {}, send(ui.kit.slider_step_by(value, 1, spec)))
+        v.stack("look", ui.Box.fill()) { mut v =>
+            v.decorative()
+            let track = v.style(ui.Style { bg: .Some(rgb(0x5e5e5e)), corners: .Capsule })
+            let full = v.style(ui.Style { bg: .Some(rgb(0xe4e4e4)), corners: .Capsule })
+            let knob = v.style(ui.Style { bg: .Some(rgb(0xf2f2f2)), corners: .Circle })
+            v.row("a", ui.Box { align: .Center, ..ui.Box.fill() }) { mut v => v.rect("track", ui.Box { style: track, ..fixed(w, 3.0) }) }
+            v.row("b", ui.Box { align: .Center, ..ui.Box.fill() }) { mut v => v.rect("full", ui.Box { style: full, ..fixed(x + KNOB / 2.0, 3.0) }) }
+            v.row("c", ui.Box { align: .Center, pad: ui.Insets { left: x, specified: true }, ..ui.Box.fill() }) { mut v =>
+                v.rect("knob", ui.Box { style: knob, ..fixed(KNOB, KNOB) })
+            }
+        }
+    }
+}

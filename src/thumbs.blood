@@ -1,0 +1,105 @@
+/// Which thumbnails are loaded. Blood's window holds 256 images, so photos that scroll away give
+/// theirs up, oldest first. Pure bookkeeping: `main.blood` does the requesting and uploading.
+namespace safelight
+
+/// Images kept at once, below the window's 256 to leave room for swaps and other pictures.
+pub const THUMB_MAX: u64 = 236
+pub const THUMB_BYTES_MAX: u64 = 300_000_000
+
+/// A photo to load, `w` by `h` pixels at most.
+@derive(Copy, Eq, Show)
+pub struct Want { pub key: u32, pub w: u32, pub h: u32 }
+
+@derive(Copy)
+pub struct Thumb {
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub asked: u32 = 0
+    pub waiting: bool = false
+    pub bytes: u64 = 0
+    /// The last `Pool.plan` that wanted it.
+    pub seen: u64 = 0
+}
+
+pub struct Pool {
+    pub items: Map<u32, Thumb> = Map.new()
+    pub bytes: u64 = 0
+    pub turn: u64 = 0
+}
+
+/// Work for the main loop, in order: cancel, release, request.
+pub struct Plan {
+    pub cancel: Vec<u32> = []
+    pub release: Vec<ui.ImageId> = []
+    pub request: Vec<Want> = []
+}
+
+pub fn Pool.image(p: Pool, key: u32) -> ui.ImageId {
+    if p.items.get_view(key) is .Some(t) { t.image } else { ui.ImageId.none() }
+}
+
+/// Decides what to load and drop so that `wanted`, most important first, is on its way.
+pub fn Pool.plan(mut p: Pool, wanted: [Want]) -> Plan {
+    p.turn += 1
+    let out = Plan {}
+    let n = std.num.min(wanted.len(), THUMB_MAX)
+    for i in 0..n {
+        let w = wanted[i]
+        let t = p.items.get(w.key) ?? Thumb {}
+        t.seen = p.turn
+        // A small enlargement can use what is there; a real one asks again and keeps the old.
+        if t.asked == 0 || w.w > t.asked + t.asked / 4 {
+            t.asked = w.w
+            t.waiting = true
+            out.request.push(w)
+        }
+        p.items.insert(w.key, t)
+    }
+    let old: Vec<(u64, u32)> = []
+    let drop: Vec<u32> = []
+    for key in p.items.keys_view() {
+        let t = p.items.get(key) ?? Thumb {}
+        if t.seen == p.turn { continue }
+        if t.image.is_none() { drop.push(key) } else { old.push((t.seen, key)) }
+        if t.waiting { out.cancel.push(key) }
+    }
+    for key in drop { let _ = p.items.remove(key) }
+    for key in out.cancel {
+        if p.items.lookup(key) is .Some(t) {
+            // Asked goes back to 0 because what arrived may have been the rough one.
+            p.items.insert(key, Thumb { waiting: false, asked: 0, ..t })
+        }
+    }
+    old.sort_by { (a: (u64, u32), b: (u64, u32)) -> std.Ordering => a.0.cmp(b.0) }
+    for (_, key) in old {
+        if p.items.len() <= THUMB_MAX && p.bytes <= THUMB_BYTES_MAX { break }
+        if p.items.remove(key) is .Some(t) {
+            p.bytes -= t.bytes
+            out.release.push(t.image)
+        }
+    }
+    out
+}
+
+/// Whether pixels that just arrived for `key` still have a use.
+pub fn Pool.expects(p: Pool, key: u32) -> bool {
+    if p.items.get_view(key) is .Some(t) { t.waiting } else { false }
+}
+
+/// Records an uploaded image and returns the one it replaces.
+pub fn Pool.store(mut p: Pool, key: u32, image: ui.ImageId, bytes: u64, rough: bool) -> ui.ImageId {
+    let t = p.items.get(key) ?? Thumb {}
+    let was = t.image
+    p.bytes = p.bytes - t.bytes + bytes
+    t.image = image
+    t.bytes = bytes
+    if !rough { t.waiting = false }
+    p.items.insert(key, t)
+    was
+}
+
+/// Photos wanted on screen that have no picture yet.
+pub fn Pool.missing(p: Pool, wanted: [Want]) -> u32 {
+    let n: u32 = 0
+    for w in wanted { if p.image(w.key).is_none() { n += 1 } }
+    n
+}

@@ -1,22 +1,21 @@
-/// Milestone 1's experiment: Photos access, one real photo, and a live exposure slider.
-/// Everything here is pure; `main.blood` carries out the `Todo` a message leaves behind.
+/// Safelight's state and what each message does to it. Pure: anything that needs macOS is left as
+/// a `Todo` for `main.blood`.
 namespace safelight
 
-/// Opening window size, from `docs/design.md`.
+/// Opening and smallest window sizes, from `docs/design.md`.
 pub const WINDOW_W: f32 = 1360.0
 pub const WINDOW_H: f32 = 840.0
-pub const BAR_H: f32 = 52.0
-pub const STAGE_PAD: f32 = 20.0
-pub const SLIDER_X: f32 = 20.0
-pub const SLIDER_W: f32 = 416.0
+pub const WINDOW_MIN_W: f32 = 900.0
+pub const WINDOW_MIN_H: f32 = 600.0
 
-// Colors from `docs/design.md`, as 0xRRGGBB.
-pub const BG: u32 = 0x1a1a1a
-pub const STAGE: u32 = 0x202020
-pub const PANEL: u32 = 0x262626
-pub const TEXT: u32 = 0xeeeeee
-pub const MUTED: u32 = 0xb0b0b0
-pub const ERROR: u32 = 0xff9c86
+pub const TOP_H: f32 = 52.0
+pub const HEAD_H: f32 = 72.0
+pub const NOTE_H: f32 = 40.0
+pub const PAD: f32 = 16.0
+pub const NARROW: f32 = 1080.0
+pub const SIDE_W: f32 = 224.0
+pub const THUMB_MIN: f32 = 120.0
+pub const THUMB_TOP: f32 = 380.0
 
 /// What Photos allows, in `PHAuthorizationStatus` order.
 @derive(Copy, Eq, Show)
@@ -26,169 +25,454 @@ pub fn Access.from_status(s: u32) -> Access {
     if s == 0 { .NotAsked } else if s == 1 { .Restricted } else if s == 3 { .Allowed } else if s == 4 { .Limited } else { .Denied }
 }
 
-/// Native work the main loop still has to start.
+pub fn Access.can_read(a: Access) -> bool { a is .Allowed | .Limited }
+
 @derive(Copy, Eq, Show)
-pub enum Todo { Nothing, Drain, AskAccess, CheckAccess, OpenSettings, Load { heic: bool } }
+pub enum Source { All, Favorites, Edited, Picks, Rejected, Album { id: u32 } }
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Newest, Oldest, Name }
+
+@derive(Copy, Eq, Show)
+pub enum Way { Left, Right, Up, Down }
+
+@derive(Copy, Eq, Show)
+pub enum How { Only, Toggle, Range }
+
+/// Work that needs macOS.
+@derive(Copy, Eq, Show)
+pub enum Todo { AskAccess, CheckAccess, OpenSettings, OpenLibrary, ReadLibrary, ReadInfo { key: u32 }, ReadNames, SortNames }
 
 @derive(Copy, Eq)
-pub enum Msg { Wake, Connect, Settings, Retry, Newest, NewestHeic, Exposure { ev: f32 }, Quit }
-
-@derive(Copy)
-pub struct State {
-    pub access: Access = .NotAsked
-    pub todo: Todo = .Nothing
-    pub image: NativeEvent = NativeEvent {}
-    pub loading: bool = false
-    pub percent: u32 = 0
-    pub error: u32 = 0
-    pub exposure: f32 = 0.0
-    /// Raised whenever the photo has to be rendered again.
-    pub want: u64 = 0
-    /// 0.05 in normal use; 0 while benchmarking, so every mouse position is a new value.
-    pub step: f32 = 0.05
-    pub live: ui.ImageId = ui.ImageId.none()
+pub enum Msg {
+    Wake
+    Connect
+    Cancel
+    Settings
+    Retry
+    Quit
+    Side
+    Show { source: Source }
+    SortMenu
+    SortBy { sort: Sort }
+    Size { pt: f32 }
+    Scroll { dy: f32 }
+    ScrollTo { y: f64 }
+    Pick { key: u32, how: How }
+    Move { way: Way, extend: bool }
+    Page { down: bool }
+    All
+    Escape
 }
 
-pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    match msg {
-        .Wake => s.todo = .Drain
-        .Connect => s.todo = .AskAccess
-        .Settings => s.todo = .OpenSettings
-        .Retry => s.todo = .CheckAccess
-        .Newest => s.load(false)
-        .NewestHeic => s.load(true)
-        .Exposure { ev } => { s.exposure = ev; s.want += 1 }
-        .Quit => cmds.quit()
+pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32> }
+
+pub struct State {
+    pub access: Access = .NotAsked
+    pub todo: Vec<Todo> = []
+    /// Photos read so far; above 0 only when reading takes long enough to show.
+    pub reading: u64 = 0
+    pub reading_of: u64 = 0
+    pub reading_albums: u64 = 0
+    pub open: bool = false
+    pub cancelled: bool = false
+    pub win: ui.Size = ui.Size { w: 1360.0, h: 840.0 }
+
+    /// Every photo, oldest first.
+    pub assets: Vec<Asset> = []
+    /// Where each key is in `assets`, plus 1; 0 when it's gone.
+    pub at: Vec<u32> = []
+    pub albums: Vec<Album> = []
+    pub favorites: u64 = 0
+
+    pub source: Source = .All
+    pub sort: Sort = .Newest
+    pub sort_open: bool = false
+    pub target: f32 = 210.0
+    pub side_toggled: bool = false
+
+    /// The photos in the grid, in order, and where each key is in it, plus 1.
+    pub shown: Vec<u32> = []
+    pub place: Vec<u32> = []
+    pub grid: Grid = Grid {}
+    pub scroll: f64 = 0.0
+
+    pub picked: Set<u32> = Set.new()
+    pub active: u32 = 0
+
+    pub name_order: Vec<u32> = []
+    pub names_read: u64 = 0
+    pub names_busy: bool = false
+
+    pub info_key: u32 = 0
+    pub info_name: str = ""
+    pub info_date: str = ""
+
+    pub pool: Pool = Pool {}
+}
+
+// ---- sizes ----
+
+pub fn State.narrow(s: State) -> bool { s.win.w < NARROW }
+pub fn State.side_shown(s: State) -> bool { s.narrow() == s.side_toggled }
+pub fn State.info_w(s: State) -> f32 { if s.narrow() { 240.0 } else { 272.0 } }
+pub fn State.main_w(s: State) -> f32 {
+    let side = if s.side_shown() && !s.narrow() { SIDE_W } else { 0.0 }
+    std.num.max(0.0, s.win.w - side - s.info_w())
+}
+pub fn State.grid_w(s: State) -> f32 { std.num.max(0.0, s.main_w() - 2.0 * PAD) }
+pub fn State.grid_h(s: State) -> f32 {
+    let note = if s.access is .Limited { NOTE_H } else { 0.0 }
+    std.num.max(0.0, s.win.h - TOP_H - HEAD_H - note)
+}
+
+// ---- lookups ----
+
+pub fn State.asset(s: State, key: u32) -> Option<Asset> {
+    let k = key.to_u64()
+    if k >= s.at.len() || s.at[k] == 0 { .None } else { .Some(s.assets[s.at[k].to_u64() - 1]) }
+}
+
+/// Where `key` is in the grid.
+pub fn State.index(s: State, key: u32) -> Option<u64> {
+    let k = key.to_u64()
+    if k >= s.place.len() || s.place[k] == 0 { .None } else { .Some(s.place[k].to_u64() - 1) }
+}
+
+pub fn State.album_ix(s: State, id: u32) -> Option<u64> {
+    for i in 0..s.albums.len() { if s.albums[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn State.title(s: State) -> str {
+    match s.source {
+        .All => "All photos"
+        .Favorites => "Favorites"
+        .Edited => "Edited"
+        .Picks => "Picks"
+        .Rejected => "Rejected"
+        .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
     }
 }
 
-fn State.load(mut s: State, heic: bool) {
-    s.loading = true
-    s.percent = 0
-    s.error = 0
-    s.todo = .Load { heic }
+/// `1234567` as "1,234,567".
+pub fn grouped(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = n % 1000
+    let pad = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${grouped(n / 1000)},$pad$rest"
 }
 
-/// Records a new access status and starts loading once Photos can be read.
+pub fn photos_text(n: u64) -> str { if n == 1 { "1 photo" } else { "${grouped(n)} photos" } }
+
+// ---- the shown list ----
+
+priv fn positions(keys: [u32], size: u64) -> Vec<u32> {
+    let out = Vec.filled<u32>(size, 0)
+    for i in 0..keys.len() {
+        let k = keys[i].to_u64()
+        if k < size { out[k] = (i + 1).to_u32() }
+    }
+    out
+}
+
+/// Works out which photos the grid shows and in what order.
+fn State.refilter(mut s: State) {
+    let keys: Vec<u32> = []
+    let n = s.assets.len()
+    let member: Vec<u32> = match s.source {
+        .Album { id } => if s.album_ix(id) is .Some(i) { positions(s.albums[i].keys, s.at.len()) } else { [] }
+        _ => []
+    }
+    let by_name = s.sort is .Name && !s.name_order.is_empty()
+    let count = if by_name { s.name_order.len() } else { n }
+    for i in 0..count {
+        let key = if by_name { s.name_order[i] } else if s.sort is .Oldest { s.assets[i].key } else { s.assets[n - 1 - i].key }
+        let .Some(a) = s.asset(key) else { continue }
+        let keep = match s.source {
+            .All => true
+            .Favorites => a.favorite == 1
+            .Album { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
+            _ => false  // editing, flags and ratings come with milestone 3
+        }
+        if keep { keys.push(key) }
+    }
+    s.place = positions(keys, s.at.len())
+    s.shown = move keys
+}
+
+/// Lays the grid out again, keeping the photo at the top where it is.
+pub fn State.relayout(mut s: State) {
+    let hold: u32 = 0
+    let off: f64 = 0.0
+    let part: f64 = 0.0
+    if s.scroll > 0.0 && !s.grid.rows.is_empty() {
+        let row = s.grid.rows[s.grid.row_at(s.scroll)]
+        off = s.scroll - row.y
+        part = off / (row.h + UNDER_H + ROW_GAP).to_f64()
+        if row.first < s.shown.len() { hold = s.shown[row.first] }
+    }
+    s.relayout_at(hold, part)
+}
+
+priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
+    let ratios: Vec<f32> = Vec.with_capacity<f32>(s.shown.len())
+    for key in s.shown { ratios.push(if s.asset(key) is .Some(a) { ratio_of(a.w, a.h) } else { 1.0 }) }
+    s.grid = Grid.build(move ratios, s.grid_w(), s.target)
+    let to: f64 = 0.0
+    if s.index(hold) is .Some(i) {
+        let row = s.grid.rows[s.grid.row_of(i)]
+        to = row.y + part * (row.h + UNDER_H + ROW_GAP).to_f64()
+    }
+    s.scroll = std.num.clamp(to, 0.0, s.grid.max_scroll(s.grid_h().to_f64()))
+}
+
+/// Shows a different list from its top.
+priv fn State.start_over(mut s: State) {
+    s.refilter()
+    s.relayout_at(0, 0.0)
+}
+
+/// Takes a new reading of the library. Selection survives by key; when the active photo is gone,
+/// its neighbour takes over.
+pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec<Album>) {
+    let top: u32 = 0
+    let part: f64 = 0.0
+    if s.scroll > 0.0 && !s.grid.rows.is_empty() {
+        let row = s.grid.rows[s.grid.row_at(s.scroll)]
+        part = (s.scroll - row.y) / (row.h + UNDER_H + ROW_GAP).to_f64()
+        top = s.shown[row.first]
+    }
+    let was = s.index(s.active) ?? 0
+    let most: u32 = 0
+    s.favorites = 0
+    for a in assets {
+        most = std.num.max(most, a.key)
+        if a.favorite == 1 { s.favorites += 1 }
+    }
+    s.at = Vec.filled<u32>(most.to_u64() + 1, 0)
+    for i in 0..assets.len() { s.at[assets[i].key.to_u64()] = (i + 1).to_u32() }
+    s.assets = move assets
+    s.albums = move albums
+    if s.source is .Album { id } && s.album_ix(id) is .None { s.source = .All }
+    if s.sort is .Name { s.todo.push(.ReadNames) } else { s.name_order = [] }
+    s.refilter()
+    s.relayout_at(top, part)
+    s.open = true
+    s.reading = 0
+
+    let kept: Set<u32> = Set.new()
+    for key in s.picked.items_view() { if s.asset(key) is .Some(_) { let _ = kept.insert(key) } }
+    s.picked = move kept
+    if s.asset(s.active) is .None {
+        s.active = 0
+        if !s.shown.is_empty() {
+            s.active = s.shown[std.num.min(was, s.shown.len() - 1)]
+            let _ = s.picked.insert(s.active)
+        }
+    }
+    if s.active != 0 { s.todo.push(.ReadInfo { key: s.active }) }
+}
+
+// ---- selection ----
+
+pub fn State.only(mut s: State, key: u32) {
+    s.picked.clear()
+    let _ = s.picked.insert(key)
+    s.activate(key)
+}
+
+priv fn State.activate(mut s: State, key: u32) {
+    if s.active != key { s.todo.push(.ReadInfo { key }) }
+    s.active = key
+}
+
+pub fn State.pick(mut s: State, key: u32, how: How) {
+    match how {
+        .Only => s.only(key)
+        .Toggle => {
+            if s.picked.contains(key) && s.picked.len() > 1 {
+                let _ = s.picked.remove(key)
+                if s.active == key {
+                    let next = s.picked.items_view()[0]
+                    s.activate(next)
+                }
+            } else {
+                let _ = s.picked.insert(key)
+                s.activate(key)
+            }
+        }
+        .Range => {
+            let .Some(to) = s.index(key) else { return }
+            let from = s.index(s.active) ?? to
+            for i in std.num.min(from, to)..=std.num.max(from, to) { let _ = s.picked.insert(s.shown[i]) }
+            s.activate(key)
+        }
+    }
+}
+
+priv fn State.reveal(mut s: State, i: u64) {
+    s.scroll = s.grid.reveal(s.grid.row_of(i), s.scroll, s.grid_h().to_f64())
+}
+
+priv fn State.move_to(mut s: State, way: Way, extend: bool) {
+    let n = s.shown.len()
+    if n == 0 { return }
+    let to: u64 = 0
+    if s.index(s.active) is .Some(i) {
+        to = match way {
+            .Left => if i > 0 { i - 1 } else { 0 }
+            .Right => std.num.min(i + 1, n - 1)
+            .Up => s.grid.vertical(i, false)
+            .Down => s.grid.vertical(i, true)
+        }
+    }
+    s.pick(s.shown[to], if extend { .Range } else { .Only })
+    s.reveal(to)
+}
+
+// ---- messages ----
+
+/// Records an access status and opens the library once Photos can be read.
 pub fn State.set_access(mut s: State, status: u32) {
     s.access = Access.from_status(status)
-    if s.access is .Allowed | .Limited { s.load(false) }
+    if s.access.can_read() { s.todo.push(.OpenLibrary) }
 }
 
 pub fn State.apply(mut s: State, ev: NativeEvent) {
     if ev.kind == EV_ACCESS {
         s.set_access(ev.status)
-    } else if ev.kind == EV_IMAGE {
-        s.image = ev
-        s.loading = false
-        s.exposure = 0.0
-        s.want += 1
-    } else if ev.kind == EV_PROGRESS {
-        s.percent = ev.status
-    } else if ev.kind == EV_ERROR {
-        s.error = ev.status
-        s.loading = false
+    } else if ev.kind == EV_READING {
+        if !s.open && !s.cancelled {
+            s.reading = ev.count
+            s.reading_of = ev.total
+            s.reading_albums = ev.status.to_u64()
+        }
+    } else if ev.kind == EV_LIBRARY {
+        if !s.cancelled { s.todo.push(.ReadLibrary) }
+    } else if ev.kind == EV_INFO {
+        s.info_key = ev.status
+    } else if ev.kind == EV_NAMES {
+        s.names_read = ev.count
+        if ev.status == 1 {
+            s.names_busy = false
+            s.todo.push(.SortNames)
+        }
+    }
+}
+
+pub fn State.set_name_order(mut s: State, move order: Vec<u32>) {
+    s.name_order = move order
+    if s.sort is .Name {
+        s.refilter()
+        s.relayout()
+    }
+}
+
+fn State.scroll_to(mut s: State, y: f64) {
+    s.scroll = std.num.clamp(y, 0.0, s.grid.max_scroll(s.grid_h().to_f64()))
+}
+
+pub fn State.resize(mut s: State, win: ui.Size) {
+    if win == s.win { return }
+    s.win = win
+    s.relayout()
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Wake => {}
+        .Connect => {
+            s.cancelled = false
+            s.todo.push(if s.access.can_read() { .OpenLibrary } else { .AskAccess })
+        }
+        .Cancel => {
+            s.cancelled = true
+            s.reading = 0
+        }
+        .Settings => s.todo.push(.OpenSettings)
+        .Retry => s.todo.push(.CheckAccess)
+        .Quit => cmds.quit()
+        .Side => {
+            s.side_toggled = !s.side_toggled
+            s.relayout()
+        }
+        .Show { source } => {
+            s.source = source
+            s.sort_open = false
+            if s.narrow() { s.side_toggled = false }
+            s.start_over()
+        }
+        .SortMenu => s.sort_open = !s.sort_open
+        .SortBy { sort } => {
+            s.sort = sort
+            s.sort_open = false
+            if sort is .Name && s.name_order.len() != s.assets.len() && !s.names_busy {
+                s.names_busy = true
+                s.names_read = 0
+                s.todo.push(.ReadNames)
+            }
+            s.start_over()
+        }
+        .Size { pt } => {
+            s.target = pt
+            s.relayout()
+        }
+        .Scroll { dy } => s.scroll_to(s.scroll + dy.to_f64())
+        .ScrollTo { y } => s.scroll_to(y)
+        .Pick { key, how } => {
+            s.sort_open = false
+            s.pick(key, how)
+        }
+        .Move { way, extend } => s.move_to(way, extend)
+        .Page { down } => {
+            let by = s.grid_h().to_f64() * 0.9
+            s.scroll_to(s.scroll + if down { by } else { -by })
+        }
+        .All => {
+            for key in s.shown { let _ = s.picked.insert(key) }
+            if s.index(s.active) is .None && !s.shown.is_empty() { s.activate(s.shown[0]) }
+        }
+        .Escape => {
+            if s.sort_open { s.sort_open = false } else if s.active != 0 { s.only(s.active) }
+        }
+    }
+}
+
+/// The thumbnails to have ready: the info panel's, those on screen, then a margin around them.
+pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
+    let out: Vec<Want> = []
+    if !s.open { return out }
+    if s.asset(s.active) is .Some(a) {
+        let box = fit(a.w, a.h, ui.Size { w: 248.0, h: 220.0 })
+        out.push(want(s.active, box.w, box.h, scale))
+    }
+    let view = s.grid_h().to_f64()
+    let (a, b) = s.grid.visible(s.scroll, view, 0.0)
+    let (first, end) = s.grid.visible(s.scroll, view, view)
+    s.want_rows(a, b, scale, mut out)
+    s.want_rows(b, end, scale, mut out)
+    s.want_rows(first, a, scale, mut out)
+    out
+}
+
+/// Steps of 64 pixels, so nudging the size slider doesn't reload everything.
+priv fn step_up(px: f32) -> u32 { (std.f32.ceil(px / 64.0) * 64.0).to_u32() }
+
+priv fn want(key: u32, w: f32, h: f32, scale: f32) -> Want { Want { key, w: step_up(w * scale), h: step_up(h * scale) } }
+
+fn State.want_rows(s: State, first: u64, end: u64, scale: f32, mut out: Vec<Want>) {
+    for r in first..end {
+        let row = s.grid.rows[r]
+        for i in row.first..row.end {
+            if s.shown[i] != s.active { out.push(want(s.shown[i], s.grid.ratios[i] * row.h, row.h, scale)) }
+        }
     }
 }
 
 /// The largest size with the photo's shape that fits `room`, never above 1 pixel per point.
 pub fn fit(w: u32, h: u32, room: ui.Size) -> ui.Size {
     if w == 0 || h == 0 || room.w <= 0.0 || room.h <= 0.0 { return ui.Size { w: 0.0, h: 0.0 } }
-    let pw = w.to_f32()
-    let ph = h.to_f32()
-    let k = std.num.min(1.0, std.num.min(room.w / pw, room.h / ph))
-    ui.Size { w: std.f32.round(pw * k), h: std.f32.round(ph * k) }
-}
-
-/// The photo's size in a window of `win` points.
-pub fn photo_size(s: State, win: ui.Size) -> ui.Size {
-    fit(s.image.w, s.image.h, ui.Size { w: win.w - 2.0 * STAGE_PAD, h: win.h - BAR_H - 2.0 * STAGE_PAD })
-}
-
-pub fn error_text(code: u32) -> str {
-    if code == 1 { "There are no photos in this library." }
-    else if code == 2 { "None of the newest 500 photos is a HEIC file." }
-    else if code == 3 { "Photos couldn't supply that photo. If it's only in iCloud, check your connection." }
-    else { "That photo couldn't be read." }
-}
-
-pub fn status_text(s: State) -> str {
-    if s.loading {
-        return if s.percent > 0 { "Downloading from iCloud, ${s.percent}%" } else { "Loading" }
-    }
-    if s.image.w == 0 { return "" }
-    let kind = if s.image.heic == 1 { "HEIC" } else { "not HEIC" }
-    "${s.image.count} photos. This one: ${s.image.w} x ${s.image.h}, $kind, orientation ${s.image.orient}"
-}
-
-priv fn styled(mut v: ui.View<Msg>, pt: f32, face: u8, rgb: u32) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.aligned(pt, face, .Left), color: .Some(ui.Color.from_rgb(rgb, 1.0)) })
-}
-
-priv fn message(mut v: ui.View<Msg>, title: str, body: str) {
-    let head = styled(mut v, 32.0, ui.FACE_MEDIUM, TEXT)
-    let text = styled(mut v, 16.0, 0u8, MUTED)
-    v.text("title", title, head)
-    v.text("body", body, text)
-}
-
-priv fn connect(s: State, mut v: ui.View<Msg>) {
-    v.col("connect", ui.Box { w: .Fixed { pt: 560.0 }, gap: 16.0 }) { mut v =>
-        match s.access {
-            .NotAsked => {
-                message(mut v, "Edit the photos you already have.", "Safelight reads your Apple Photos library and never changes it.")
-                ui.kit.button(mut v, "go", "Connect Apple Photos", ui.kit.ButtonStyle { size: .Lg }, .Dark, .Connect)
-            }
-            .Restricted => message(mut v, "Safelight can't see your photos.", "This Mac's settings don't allow apps to use Photos.")
-            _ => {
-                message(mut v, "Safelight can't see your photos yet.", "Open System Settings, choose Privacy & Security, then Photos, and turn on Safelight.")
-                v.row("again", ui.Box { gap: 8.0 }) { mut v =>
-                    ui.kit.button(mut v, "settings", "Open System Settings", ui.kit.ButtonStyle { size: .Lg }, .Dark, .Settings)
-                    ui.kit.button(mut v, "retry", "Try again", ui.kit.ButtonStyle { size: .Lg }, .Dark, .Retry)
-                }
-            }
-        }
-    }
-}
-
-priv fn stage(s: State, win: ui.Size, mut v: ui.View<Msg>) {
-    if s.error != 0 {
-        let st = styled(mut v, 16.0, 0u8, ERROR)
-        v.label_styled(error_text(s.error), st)
-    } else if s.image.w > 0 && !s.live.is_none() {
-        v.image("photo", photo_size(s, win), s.live)
-        v.describe_label("Photo")
-    } else if !(s.access is .Allowed | .Limited) {
-        connect(s, mut v)
-    }
-}
-
-pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let win = ui.Size { w: v.width(), h: v.height() }
-    let stage_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(STAGE, 1.0)) })
-    let bar_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(PANEL, 1.0)), pad: ui.Insets.xy(SLIDER_X, 0.0) })
-    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: stage_st }) { mut v =>
-            stage(s, win, mut v)
-        }
-        v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR_H }, align: .Center, gap: 16.0, style: bar_st }) { mut v =>
-            let ready = s.image.w > 0
-            let spec = ui.kit.SliderSpec { min: -4.0, max: 4.0, step: s.step, width: SLIDER_W, disabled: !ready }
-            ui.kit.slider(mut v, "exposure", "Exposure", s.exposure, spec, .Dark) { ev => Msg.Exposure { ev } }
-            let hundredths = std.f32.round(s.exposure * 20.0).to_i64() * 5
-            let sign = if hundredths < 0 { "-" } else { "" }
-            let size = if hundredths < 0 { -hundredths } else { hundredths }
-            let frac = size % 100
-            let zero = if frac < 10 { "0" } else { "" }
-            let text = styled(mut v, 13.0, 0u8, TEXT)
-            let quiet = styled(mut v, 13.0, 0u8, MUTED)
-            v.label_styled("Exposure $sign${size / 100}.$zero$frac", text)
-            v.label_styled(status_text(s), quiet)
-            if s.access is .Allowed | .Limited {
-                ui.kit.button(mut v, "newest", "Newest photo", ui.kit.ButtonStyle {}, .Dark, .Newest)
-                ui.kit.button(mut v, "heic", "Newest HEIC", ui.kit.ButtonStyle {}, .Dark, .NewestHeic)
-            }
-        }
-    }
-    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    let k = std.num.min(1.0, std.num.min(room.w / w.to_f32(), room.h / h.to_f32()))
+    ui.Size { w: std.f32.round(w.to_f32() * k), h: std.f32.round(h.to_f32() * k) }
 }

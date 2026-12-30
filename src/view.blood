@@ -1,0 +1,459 @@
+/// Every screen so far: connecting, and Library.
+namespace safelight
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let _ = v.width()  // rebuild when the window changes size
+    let root = v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(TEXT)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.col("root", ui.Box { style: root, ..ui.Box.fill() }) { mut v =>
+        if s.open { library(s, mut v) } else { connect(s, mut v) }
+    }
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+}
+
+// ---- connect ----
+
+/// Words on the left; on the right a mosaic of plain tiles, as no photo can ship with the app.
+priv fn connect(s: State, mut v: ui.View<Msg>) {
+    let left = std.f32.round(s.win.w * 0.4167)
+    v.row("connect", ui.Box.fill()) { mut v =>
+        v.col("words", ui.Box { w: pt(left), h: .Fill, justify: .Center, pad: ui.Insets.xy(s.win.w * 0.05, 0.0) }) { mut v =>
+            words(mut v, "Safelight", 15.0, ui.FACE_BOLD, TEXT)
+            v.spacer("g0", .Fill, pt(28.0))
+            if s.reading > 0 { reading(s, mut v) } else { ask(s, mut v) }
+        }
+        mosaic(mut v, s.win.w - left, s.win.h)
+    }
+}
+
+priv fn reading(s: State, mut v: ui.View<Msg>) {
+    headline(s, mut v, "Reading your library")
+    v.spacer("g1", .Fill, pt(20.0))
+    let room = s.win.w * 0.3167
+    let part = s.reading.to_f32() / std.num.max(1, s.reading_of).to_f32()
+    let track = v.style(ui.Style { bg: .Some(rgb(RAISE2)), corners: .Capsule })
+    let done = v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule })
+    v.stack("bar", fixed(std.num.min(400.0, room), 6.0)) { mut v =>
+        v.rect("track", ui.Box { style: track, ..ui.Box.fill() })
+        v.rect("done", ui.Box { style: done, ..fixed(std.num.min(400.0, room) * ui.clamp01(part), 6.0) })
+    }
+    v.describe_label("Reading your library")
+    v.describe_range(part, 0.0, 1.0)
+    v.spacer("g2", .Fill, pt(26.0))
+    let albums = if s.reading_albums == 1 { "1 album" } else { "${grouped(s.reading_albums)} albums" }
+    body(mut v, "count", "${grouped(s.reading)} of ${photos_text(s.reading_of)}, $albums")
+    v.spacer("g3", .Fill, pt(24.0))
+    big_button(mut v, "cancel", "Cancel", false, .Cancel)
+}
+
+priv fn ask(s: State, mut v: ui.View<Msg>) {
+    if s.access is .NotAsked || s.cancelled {
+        headline(s, mut v, "Edit the photos you already have.")
+        v.spacer("g1", .Fill, pt(24.0))
+        body(mut v, "body", "Safelight opens your Apple Photos library. Your originals are never changed.")
+        v.spacer("g2", .Fill, pt(24.0))
+        big_button(mut v, "go", "Connect Apple Photos", true, .Connect)
+    } else if s.access is .Restricted {
+        headline(s, mut v, "Safelight can’t see your photos.")
+        v.spacer("g1", .Fill, pt(24.0))
+        body(mut v, "body", "This Mac doesn’t let apps use Photos. Whoever manages it can change that.")
+    } else if s.access is .Denied {
+        headline(s, mut v, "Safelight can’t see your photos yet.")
+        v.spacer("g1", .Fill, pt(24.0))
+        body(mut v, "body", "Photos access is turned off for this app. To turn it on:")
+        v.spacer("g2", .Fill, pt(24.0))
+        v.col("steps", ui.Box { h: .Hug, gap: 9.0 }) { mut v =>
+            body(mut v, "1", "1. Open System Settings.")
+            body(mut v, "2", "2. Go to Privacy & Security, then Photos.")
+            body(mut v, "3", "3. Allow full access for Safelight.")
+        }
+        v.spacer("g3", .Fill, pt(24.0))
+        v.row("do", ui.Box { gap: 8.0, h: .Hug }) { mut v =>
+            big_button(mut v, "retry", "Try again", true, .Retry)
+            big_button(mut v, "settings", "Open System Settings", false, .Settings)
+        }
+    }
+}
+
+priv fn big_button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, msg: Msg) {
+    button(mut v, key, label, ButtonLook { h: 44.0, size: 15.0, side: 24.0, primary }, msg)
+}
+
+priv fn headline(s: State, mut v: ui.View<Msg>, title: str) {
+    let size = std.num.clamp(s.win.w * 0.036, 32.0, 48.0)
+    let big = v.style(ui.Style { font: ui.Font { line_height: size * 1.08, ..ui.Font.sized(size, ui.FACE_BOLD) }, color: .Some(rgb(TEXT)) })
+    v.text("title", title, big)
+    v.describe_heading()
+}
+
+priv fn body(mut v: ui.View<Msg>, key: str, text: str) {
+    v.text(key, text, v.style(ui.Style { font: ui.Font { line_height: 24.0, ..ui.Font.sized(16.0, ui.FACE_REGULAR) }, color: .Some(rgb(TEXT)) }))
+}
+
+priv fn mosaic(mut v: ui.View<Msg>, w: f32, h: f32) {
+    let shapes: Vec<f32> = [1.5, 0.67, 1.0, 0.8, 1.5, 1.33, 0.67, 1.5, 1.78, 0.75, 1.0, 0.67, 1.5, 0.8, 1.33, 1.0, 1.5, 0.67, 1.5, 0.75, 1.33, 1.0, 0.67, 1.5, 0.8, 1.5]
+    let g = Grid.build(move shapes, w, 210.0)
+    v.col("mosaic", ui.Box { w: pt(w), h: pt(h), gap: PHOTO_GAP, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.decorative()
+        for r in 0..g.rows.len() {
+            let row = g.rows[r]
+            v.row_ix(r, ui.Box { h: pt(row.h), gap: PHOTO_GAP }) { mut v =>
+                for i in row.first..row.end {
+                    let warm = i % 9 == 4
+                    let st = v.style(ui.Style { bg: .Some(if warm { ui.Color.from_rgb(ACCENT, 0.22) } else { rgb(0x222222 + (i % 5).to_u32() * 0x050505) }), radius: 3.0 })
+                    v.rect("t$i", ui.Box { style: st, ..fixed(g.ratios[i] * row.h, row.h) })
+                }
+            }
+        }
+    }
+}
+
+// ---- library ----
+
+priv fn library(s: State, mut v: ui.View<Msg>) {
+    top_bar(mut v)
+    v.stack("body", ui.Box.fill()) { mut v =>
+        v.row("panes", ui.Box.fill()) { mut v =>
+            if s.side_shown() && !s.narrow() { sidebar(s, mut v) }
+            v.col("main", ui.Box { w: pt(s.main_w()), h: .Fill }) { mut v => main_pane(s, mut v) }
+            info(s, mut v)
+        }
+        if s.side_shown() && s.narrow() { sidebar(s, mut v) }
+    }
+    for way in [Way.Left, Way.Right, Way.Up, Way.Down] {
+        let key: ui.KeyIn = match way { .Left => .Left, .Right => .Right, .Up => .Up, .Down => .Down }
+        v.key(key, ui.Mods {}, .Move { way, extend: false })
+        v.key(key, ui.Mods { shift: true }, .Move { way, extend: true })
+    }
+    v.key(.PageDown, ui.Mods {}, .Page { down: true })
+    v.key(.PageUp, ui.Mods {}, .Page { down: false })
+    v.key(.Home, ui.Mods {}, .ScrollTo { y: 0.0 })
+    v.key(.End, ui.Mods {}, .ScrollTo { y: s.grid.height })
+    v.key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .All)
+    v.key(.Escape, ui.Mods {}, .Escape)
+}
+
+priv fn top_bar(mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
+    v.stack("top", ui.Box { h: pt(TOP_H), style: bar }) { mut v =>
+        // 78 clears the window's close, minimize and zoom buttons.
+        v.row("ends", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 78.0, right: 12.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+            icon_button(mut v, "side", "sidebar.left", "Show or hide the sidebar", false, .Side)
+            words(mut v, "Safelight", 15.0, ui.FACE_BOLD, TEXT)
+            v.space()
+            search_box(mut v)
+            icon_button(mut v, "keys", "keyboard", "Keyboard shortcuts", true, .Wake)
+            button(mut v, "export", "Export", ButtonLook { off: true, symbol: "square.and.arrow.up" }, .Wake)
+        }
+        v.row("mid", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => tabs(mut v) }
+        v.col("edge", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v => rule(mut v) }
+    }
+}
+
+priv fn rule(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(0x111111)) })
+    v.rect("rule", ui.Box { h: pt(1.0), style: st })
+    v.decorative()
+}
+
+priv fn search_box(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, opacity: OFF, pad: ui.Insets.xy(9.0, 0.0) })
+    v.row("search", ui.Box { align: .Center, style: st, ..fixed(183.0, 32.0) }) { mut v =>
+        v.describe(ui.DISABLED, "")
+        words(mut v, "Name or album", 13.0, ui.FACE_REGULAR, MUTED)
+    }
+}
+
+/// Library, Edit and Presets. The last two open in later milestones.
+priv fn tabs(mut v: ui.View<Msg>) {
+    let well = v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 8.0 })
+    v.row("tabs", ui.Box { w: .Hug, h: pt(32.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(2.0, 2.0), style: well }) { mut v =>
+        let on = v.style(ui.Style { bg: .Some(rgb(RAISE2)), radius: 6.0, pad: ui.Insets.xy(12.0, 0.0) })
+        let off = v.style(ui.Style { opacity: OFF, pad: ui.Insets.xy(12.0, 0.0) })
+        v.row("library", ui.Box { w: .Hug, h: pt(28.0), align: .Center, style: on }) { mut v => words(mut v, "Library", 13.0, ui.FACE_SEMIBOLD, TEXT) }
+        v.describe(ui.SELECTABLE | ui.SELECTED, "")
+        v.row("edit", ui.Box { w: .Hug, h: pt(28.0), align: .Center, style: off }) { mut v => words(mut v, "Edit", 13.0, ui.FACE_REGULAR, MUTED) }
+        v.describe(ui.DISABLED, "")
+        v.row("presets", ui.Box { w: .Hug, h: pt(28.0), align: .Center, style: off }) { mut v => words(mut v, "Presets", 13.0, ui.FACE_REGULAR, MUTED) }
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+// ---- sidebar ----
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
+    v.scroll("side", ui.Box { w: pt(SIDE_W), h: .Fill, gap: 0.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
+        heading(mut v, "Library")
+        source(s, mut v, "all", .All, "photo", "All photos", s.assets.len())
+        source(s, mut v, "fav", .Favorites, "heart", "Favorites", s.favorites)
+        source(s, mut v, "edited", .Edited, "slider.horizontal.3", "Edited", 0)
+        source(s, mut v, "picks", .Picks, "flag", "Picks", 0)
+        source(s, mut v, "rejected", .Rejected, "xmark", "Rejected", 0)
+        if !s.albums.is_empty() {
+            v.spacer("gap", .Fill, pt(12.0))
+            heading(mut v, "Albums in Photos")
+            for a in s.albums { source(s, mut v, "album${a.id}", .Album { id: a.id }, "rectangle.stack", a.title, a.keys.len()) }
+        }
+    }
+}
+
+priv fn heading(mut v: ui.View<Msg>, text: str) {
+    v.row(text, ui.Box { h: pt(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => words(mut v, text, 12.0, ui.FACE_SEMIBOLD, MUTED) }
+    v.describe_heading()
+}
+
+priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str, name: str, count: u64) {
+    let on = s.source == at
+    let st = v.style(ui.Style {
+        bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() })
+        hover_bg: .Some(rgb(if on { RAISE2 } else { RAISE }))
+        radius: 6.0
+    })
+    v.row(key, ui.Box { h: pt(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Show { source: at })
+        glyph(mut v, "icon", symbol, 16.0, 12.5, TEXT)
+        let label = v.style(ui.Style { font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), color: .Some(rgb(TEXT)) })
+        v.col("name", ui.Box { w: .Fill, h: pt(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("name", name, label) }
+        words(mut v, grouped(count), 13.0, ui.FACE_REGULAR, MUTED)
+    }
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+// ---- the grid ----
+
+priv fn main_pane(s: State, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { h: pt(HEAD_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+        v.col("title", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            words(mut v, s.title(), 20.0, ui.FACE_SEMIBOLD, TEXT)
+            v.describe_heading()
+            let busy = s.sort is .Name && s.names_busy
+            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
+        }
+        if s.main_w() > 700.0 {
+            v.row("stars", ui.Box { w: .Hug, h: pt(24.0), align: .Center, style: v.style(ui.Style { opacity: OFF }) }) { mut v =>
+                v.describe(ui.DISABLED, "")
+                for i in 0u64..5u64 { glyph(mut v, "s$i", "star", 18.0, 11.0, MUTED) }
+            }
+            choice(mut v, "flag", "Flag", 95.0, ["Any flag"], 0, .Off, .Wake) { _i => Msg.Wake }
+        }
+        let ix: u64 = match s.sort { .Newest => 0, .Oldest => 1, .Name => 2 }
+        choice(mut v, "sort", "Sort", 116.0, ["Newest first", "Oldest first", "Name"], ix, if s.sort_open { .Open } else { .Closed }, .SortMenu) { i =>
+            Msg.SortBy { sort: if i == 0 { .Newest } else if i == 1 { .Oldest } else { .Name } }
+        }
+        slider(mut v, "size", "Thumbnail size", s.target, ui.kit.SliderSpec { min: THUMB_MIN, max: THUMB_TOP, step: 5.0, width: 130.0 }) { x => Msg.Size { pt: x } }
+    }
+    if s.access is .Limited {
+        v.row("limited", ui.Box { h: pt(NOTE_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+            words(mut v, "Showing only the photos you allowed", 13.0, ui.FACE_REGULAR, MUTED)
+            button(mut v, "more", "Open System Settings", ButtonLook { h: 28.0 }, .Settings)
+        }
+    }
+    if s.shown.is_empty() { nothing(s, mut v) } else { photos(s, mut v) }
+}
+
+priv fn nothing(s: State, mut v: ui.View<Msg>) {
+    v.col("empty", ui.Box { align: .Center, justify: .Center, gap: 8.0, ..ui.Box.fill() }) { mut v =>
+        words(mut v, "Nothing here yet", 15.0, ui.FACE_SEMIBOLD, TEXT)
+        if s.source is .All {
+            words(mut v, "Photos you add to Apple Photos show up here.", 13.0, ui.FACE_REGULAR, MUTED)
+        } else {
+            let why = if s.source is .Album { .. } { "This album has no photos in it." } else { "Photos show up here as you flag, favorite or edit them." }
+            words(mut v, why, 13.0, ui.FACE_REGULAR, MUTED)
+            button(mut v, "all", "Show all photos", ButtonLook {}, .Show { source: .All })
+        }
+    }
+}
+
+/// Space around each photo for its selection outline; half the gap between photos.
+const EDGE: f32 = 4.0
+
+priv fn photos(s: State, mut v: ui.View<Msg>) {
+    let view = s.grid_h()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("grid", ui.Box { style: clip, w: .Fill, h: pt(view) }) { mut v =>
+        // Rows start EDGE early on both axes, so a photo itself lands exactly where the grid says.
+        let (first, end) = s.grid.visible(s.scroll, view.to_f64(), 120.0)
+        let top = (s.grid.rows[first].y - s.scroll).to_f32()
+        let at = ui.ListAt { first, end, anchor: first, top, sticky: .None, count: s.grid.rows.len() }
+        v.list("rows", ui.Box { pad: ui.Insets { left: PAD - EDGE, specified: true }, ..ui.Box.fill() }, at) { mut v =>
+            for r in first..end { grid_row(s, mut v, r) }
+        }
+        scroll_bar(s, mut v, view)
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Scroll { dy }) }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
+    let row = s.grid.rows[r]
+    v.row_ix(r, ui.Box { h: pt(row.h + UNDER_H + ROW_GAP) }) { mut v =>
+        for i in row.first..row.end { tile(s, mut v, i, s.grid.ratios[i] * row.h, row.h) }
+    }
+}
+
+priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
+    let key = s.shown[i]
+    let on = s.picked.contains(key)
+    let many = s.picked.len() > 1
+    let over = v.hover_within(v.id_at("tile", key.to_u64()))
+    v.col_at("tile", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug }) { mut v =>
+        v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
+            if on {
+                // Accent next to the photo; the active one among several also gets a white ring.
+                let ring = many && key == s.active
+                let out = v.style(ui.Style { bg: .Some(rgb(if ring { 0xffffff } else { ACCENT })), radius: 6.0 })
+                let inset = if ring { 0.0 } else { 1.0 }
+                v.col("ring", ui.Box { pad: ui.Insets.all(inset), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: out, ..ui.Box.fill() }) }
+                if ring {
+                    let mid = v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 5.0 })
+                    v.col("ring2", ui.Box { pad: ui.Insets.all(1.5), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: mid, ..ui.Box.fill() }) }
+                }
+            }
+            v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v => picture(s, mut v, key, w, h) }
+            if (over || many) && (over || on) {
+                v.col("check", ui.Box { pad: ui.Insets.all(EDGE + 6.0), ..ui.Box.fill() }) { mut v =>
+                    let st = v.style(ui.Style { bg: .Some(if on { rgb(ACCENT) } else { ui.Color.from_rgb(BG, 0.8) }), border_w: 1.5, border: .Some(rgb(0xffffff)), corners: .Circle })
+                    v.col("dot", ui.Box { align: .Center, justify: .Center, style: st, ..fixed(24.0, 24.0) }) { mut v =>
+                        if on { glyph(mut v, "tick", "checkmark", 14.0, 11.0, ON_ACCENT) }
+                    }
+                }
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+            match ev.kind {
+                .Down { button, .. } if button is .Left => {
+                    let corner = ev.x < EDGE + 34.0 && ev.y < EDGE + 34.0
+                    let how: How = if ev.mods.cmd || corner { .Toggle } else if ev.mods.shift { .Range } else { .Only }
+                    .Send(Msg.Pick { key, how })
+                }
+                _ => .Pass
+            }
+        }
+        v.describe_image("Photo ${i + 1} of ${s.shown.len()}")
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        under(s, mut v, key, w)
+    }
+}
+
+priv fn picture(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
+    let image = s.pool.image(key)
+    if image.is_none() {
+        let st = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 3.0 })
+        v.rect("wait", ui.Box { style: st, ..fixed(w, h) })
+    } else {
+        v.image_styled("image", ui.Size { w, h }, image, v.style(ui.Style { radius: 3.0 }))
+    }
+    v.decorative()
+}
+
+/// Stars and marks. Only the heart means anything until milestone 3.
+priv fn under(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
+    v.row("under", ui.Box { w: pt(w + 2.0 * EDGE), h: pt(UNDER_H - 2.0 * EDGE), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        v.decorative()
+        if w > 76.0 { for i in 0u64..5u64 { glyph(mut v, "s$i", "star", 14.0, 10.0, 0x808080) } }
+        v.space()
+        if s.asset(key) is .Some(a) && a.favorite == 1 { glyph(mut v, "fav", "heart.fill", 16.0, 11.5, MUTED) }
+    }
+}
+
+const BAR_W: f32 = 12.0
+
+/// A draggable scroll bar: a library can be thousands of rows long.
+priv fn scroll_bar(s: State, mut v: ui.View<Msg>, view: f32) {
+    let most = s.grid.max_scroll(view.to_f64())
+    if most <= 0.0 { return }
+    let knob = std.num.max(36.0, (view.to_f64() * view.to_f64() / s.grid.height).to_f32())
+    let y = ((view - knob).to_f64() * s.scroll / most).to_f32()
+    v.row("bar", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v =>
+        let over = v.hover_within(v.scope_id().child("track"))
+        v.stack("track", fixed(BAR_W, view)) { mut v =>
+            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()) }), .Page { down: true })
+            v.describe_label("Scroll")
+            v.on_drag { ev =>
+                if ev.kind is .Cancel { return .None }
+                let part = ui.clamp01((ev.y - ev.rect.y - knob / 2.0) / (view - knob))
+                .Some(Msg.ScrollTo { y: part.to_f64() * most })
+            }
+            let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, if over { 0.5 } else { 0.25 })), corners: .Capsule })
+            v.col("knob", ui.Box { pad: ui.Insets { left: 3.0, top: y, specified: true }, ..ui.Box.fill() }) { mut v =>
+                v.decorative()
+                v.rect("knob", ui.Box { style: st, ..fixed(6.0, knob) })
+            }
+        }
+    }
+}
+
+// ---- info ----
+
+priv fn info(s: State, mut v: ui.View<Msg>) {
+    let w = s.info_w()
+    let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
+    v.scroll("info", ui.Box { w: pt(w), h: .Fill, gap: 8.0, pad: ui.Insets.xy(12.0, 16.0), style: st }) { mut v =>
+        let n = s.picked.len()
+        if n == 0 {
+            words(mut v, "No photo selected", 15.0, ui.FACE_SEMIBOLD, TEXT)
+            v.text("hint", "Select a photo to rate, organize or edit it.", v.style(ui.Style { color: .Some(rgb(MUTED)) }))
+        } else if n > 1 {
+            words(mut v, "${grouped(n)} photos selected", 15.0, ui.FACE_SEMIBOLD, TEXT)
+        } else if s.asset(s.active) is .Some(a) {
+            facts(s, mut v, a, w - 24.0)
+        }
+        if n > 0 { actions(s, mut v, n == 1) }
+    }
+}
+
+priv fn facts(s: State, mut v: ui.View<Msg>, a: Asset, room: f32) {
+    let size = fit(a.w, a.h, ui.Size { w: room, h: 220.0 })
+    v.col("preview", ui.Box { h: pt(220.0), align: .Center, justify: .Center }) { mut v => picture(s, mut v, a.key, size.w, size.h) }
+    let ready = s.info_key == a.key
+    v.spacer("gap", .Fill, pt(4.0))
+    let title = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(rgb(TEXT)) })
+    v.text("name", if ready { s.info_name } else { " " }, title)
+    fact(mut v, "Taken", if ready { s.info_date } else { " " })
+    fact(mut v, "Size", "${a.w} × ${a.h}")
+    let in: str = ""
+    for al in s.albums {
+        if al.keys.contains(a.key) {
+            if !in.is_empty() { in.push(", ") }
+            in.push(al.title)
+        }
+    }
+    fact(mut v, "Albums", if in.is_empty() { "None" } else { in })
+    fact(mut v, "Edits", "None")
+    v.spacer("gap2", .Fill, pt(4.0))
+}
+
+priv fn fact(mut v: ui.View<Msg>, name: str, value: str) {
+    v.row(name, ui.Box { min_h: 17.5 }) { mut v =>
+        v.col("k", ui.Box { w: pt(57.0) }) { mut v => words(mut v, name, 13.0, ui.FACE_REGULAR, MUTED) }
+        v.text("v", value, v.style(ui.Style { color: .Some(rgb(TEXT)) }))
+    }
+}
+
+/// What can be done with the selection. All of it arrives with milestones 3 to 6.
+priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
+    let off = ButtonLook { off: true, fill: true }
+    v.row("flags", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "a", "Pick", ButtonLook { symbol: "flag", off: true, fill: true }, .Wake)
+        button(mut v, "b", "Reject", ButtonLook { symbol: "xmark", off: true, fill: true }, .Wake)
+    }
+    v.spacer("gap3", .Fill, pt(0.0))
+    button(mut v, "edit", if one { "Edit photo" } else { "Edit first photo" }, ButtonLook { primary: true, off: true, fill: true }, .Wake)
+    button(mut v, "preset", "Apply a preset", off, .Wake)
+    button(mut v, "album", "Add to album", off, .Wake)
+    let all = true
+    for key in s.picked.items_view() { if s.asset(key) is .Some(a) && a.favorite == 0 { all = false } }
+    button(mut v, "fav", if all { "Remove from favorites" } else { "Add to favorites" }, off, .Wake)
+    pair(mut v, "copy", "Copy edits", "Paste edits")
+}
+
+priv fn pair(mut v: ui.View<Msg>, key: str, a: str, b: str) {
+    v.row(key, ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "a", a, ButtonLook { off: true, fill: true }, .Wake)
+        button(mut v, "b", b, ButtonLook { off: true, fill: true }, .Wake)
+    }
+}

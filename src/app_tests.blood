@@ -1,42 +1,88 @@
 namespace safelight
 
-test "every state draws headless" {
-    for status in 0u32..5u32 {
-        let s = State { access: Access.from_status(status) }
-        let w = ui.Scene.open<Msg>(64, WINDOW_W, WINDOW_H)
-        let sh = ui.FakeShell {}
-        let kind = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        assert !(kind is ui.engine.FrameKind.Idle)
-    }
+priv fn some_assets(n: u32) -> Vec<Asset> {
+    [Asset { key: i + 1, w: 1000 + (i * 37 % 7) * 100, h: 1000, favorite: if i % 5 == 0 { 1 } else { 0 } } for i in 0u32..n]
+}
+
+priv fn sample(n: u32) -> State {
+    let s = State { access: .Allowed }
+    s.set_library(some_assets(n), [Album { id: 7, title: "Trip", keys: [2, 4, 6] }])
+    s
 }
 
 test "access follows PHAuthorizationStatus, and an unknown value counts as denied" {
-    assert Access.from_status(0) == .NotAsked
-    assert Access.from_status(1) == .Restricted
-    assert Access.from_status(2) == .Denied
-    assert Access.from_status(3) == .Allowed
-    assert Access.from_status(4) == .Limited
-    assert Access.from_status(9) == .Denied
+    assert Access.from_status(0) == .NotAsked && Access.from_status(1) == .Restricted
+    assert Access.from_status(2) == .Denied && Access.from_status(3) == .Allowed
+    assert Access.from_status(4) == .Limited && Access.from_status(9) == .Denied
 }
 
-test "being denied asks for nothing, being allowed loads the newest photo" {
+test "being denied asks for nothing, being allowed opens the library" {
     let s = State {}
     s.apply(NativeEvent { kind: EV_ACCESS, status: 2 })
-    assert s.todo == .Nothing && !s.loading
-    s.apply(NativeEvent { kind: EV_ACCESS, status: 3 })
-    assert s.todo == .Load { heic: false } && s.loading
+    assert s.todo.is_empty()
+    s.apply(NativeEvent { kind: EV_ACCESS, status: 4 })
+    assert s.todo.len() == 1 && s.todo[0] == .OpenLibrary
 }
 
-test "a new photo resets exposure and asks for a render" {
-    let s = State { exposure: 1.5, loading: true }
-    s.apply(NativeEvent { kind: EV_IMAGE, count: 9, w: 2500, h: 1667 })
-    assert s.exposure == 0.0 && s.want == 1 && !s.loading
+test "the grid starts newest first with the newest photo selected" {
+    let s = sample(50)
+    assert s.shown[0] == 50 && s.shown[49] == 1 && s.active == 50 && s.picked.len() == 1
+    assert s.favorites == 10 && s.grid_w() == 832.0
 }
 
-test "fit keeps the shape and never enlarges" {
-    let room = ui.Size { w: 1320.0, h: 748.0 }
-    assert fit(2500, 1250, room) == ui.Size { w: 1320.0, h: 660.0 }
-    assert fit(1250, 2500, room) == ui.Size { w: 374.0, h: 748.0 }
-    assert fit(100, 50, room) == ui.Size { w: 100.0, h: 50.0 }
-    assert fit(0, 50, room) == ui.Size { w: 0.0, h: 0.0 }
+test "range and toggle selection, and one photo always stays selected" {
+    let s = sample(50)
+    s.pick(48, .Range)
+    assert s.picked.len() == 3 && s.active == 48
+    s.pick(48, .Toggle)
+    assert s.picked.len() == 2 && s.active != 48 && s.picked.contains(s.active)
+    s.only(10)
+    s.pick(10, .Toggle)
+    assert s.picked.len() == 1 && s.active == 10
+}
+
+test "a deleted active photo hands over to its neighbour, and other picks survive" {
+    let s = sample(50)
+    s.only(30)
+    s.pick(20, .Toggle)
+    let left: Vec<Asset> = [a for a in some_assets(50) if a.key != 20]
+    s.set_library(move left, [])
+    assert s.active == 19 && s.picked.contains(30) && !s.picked.contains(20)
+}
+
+test "new photos arriving don't move what is on screen" {
+    let s = sample(400)
+    s.scroll = s.grid.rows[20].y + 10.0
+    let top = s.shown[s.grid.rows[20].first]
+    s.set_library(some_assets(403), [])
+    let .Some(i) = s.index(top) else { assert false; return }
+    let row = s.grid.rows[s.grid.row_of(i)]
+    assert s.scroll >= row.y && s.scroll < row.y + (row.h + UNDER_H + ROW_GAP).to_f64()
+}
+
+test "an album shows its own photos, and vanishing sends you back to all" {
+    let s = sample(50)
+    s.source = .Album { id: 7 }
+    s.refilter()
+    assert s.shown.len() == 3 && s.shown[0] == 6 && s.title() == "Trip"
+    s.set_library(some_assets(50), [])
+    assert s.source == .All && s.shown.len() == 50
+}
+
+test "wanted thumbnails start with the active photo and never repeat" {
+    let s = sample(3000)
+    s.scroll = s.grid.rows[100].y
+    let w = s.wanted(2.0)
+    assert w[0].key == s.active
+    let seen: Set<u32> = Set.new()
+    for x in w { assert seen.insert(x.key) }
+    let (first, end) = s.grid.visible(s.scroll, s.grid_h().to_f64(), 0.0)
+    for i in s.grid.rows[first].first..s.grid.rows[end - 1].end { assert seen.contains(s.shown[i]) }
+    assert seen.len() > s.grid.rows[end - 1].end - s.grid.rows[first].first + 1
+}
+
+test "numbers are grouped" {
+    assert grouped(0) == "0" && grouped(999) == "999" && grouped(1000) == "1,000"
+    assert grouped(20417) == "20,417" && grouped(1002003) == "1,002,003"
+    assert photos_text(1) == "1 photo" && photos_text(2) == "2 photos"
 }

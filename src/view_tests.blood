@@ -1,0 +1,131 @@
+namespace safelight
+
+/// A window with `n` photos in it, driven the way the mouse and keyboard would.
+priv struct Rig { w: ui.Scene<Msg>, sh: ui.FakeShell, s: State }
+
+priv fn Rig.new(move s: State) -> Rig {
+    let r = Rig { w: ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H), sh: ui.FakeShell {}, s }
+    r.show()
+    r
+}
+
+priv fn Rig.show(mut r: Rig) { let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, draw) }
+
+priv fn Rig.send(mut r: Rig, ev: ui.Input) {
+    r.w.input_with(mut r.s, ev, draw, |mut s, move m, move cmds| {
+        on(mut s, move m, mut cmds)
+        cmds
+    })
+    r.show()
+}
+
+priv fn Rig.click(mut r: Rig, x: f32, y: f32) {
+    r.send(.Down { x, y })
+    r.send(.Up { x, y })
+}
+
+priv fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) { r.send(.Key { key, mods }) }
+
+priv fn photos_of(n: u32) -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1000, h: 1000, favorite: i % 2 } for i in 0u32..n], [])
+    s
+}
+
+/// The middle of shown photo `i`, in the window.
+priv fn middle(s: State, i: u64) -> (f32, f32) {
+    let row = s.grid.rows[s.grid.row_of(i)]
+    let x = SIDE_W + PAD
+    for k in row.first..i { x += s.grid.ratios[k] * row.h + PHOTO_GAP }
+    (x + s.grid.ratios[i] * row.h / 2.0, TOP_H + HEAD_H + (row.y - s.scroll).to_f32() + row.h / 2.0)
+}
+
+priv fn draws(s: State) -> bool {
+    let w = ui.Scene.open<Msg>(1024, WINDOW_W, WINDOW_H)
+    let sh = ui.FakeShell {}
+    !(w.step_with(s, mut sh, ui.OutlineText {}, draw) is ui.engine.FrameKind.Idle)
+}
+
+test "every connect state and the library draw" {
+    for status in 0u32..5u32 { assert draws(State { access: Access.from_status(status) }) }
+    assert draws(State { access: .Allowed, reading: 10, reading_of: 26, reading_albums: 4 })
+    assert draws(photos_of(40))
+    let empty = photos_of(40)
+    empty.source = .Picks
+    empty.refilter()
+    assert empty.shown.is_empty() && draws(empty)
+}
+
+test "clicking photos selects the one under the pointer, also after scrolling" {
+    let r = Rig.new(photos_of(200))
+    for i in [2u64, 0, 4] {
+        let (x, y) = middle(r.s, i)
+        r.click(x, y)
+        assert r.s.active == r.s.shown[i] && r.s.picked.len() == 1
+    }
+    r.send(.Wheel { x: 600.0, y: 400.0, dy: 1000.0 })
+    assert r.s.scroll == 1000.0
+    let i = r.s.grid.rows[r.s.grid.row_at(1100.0) + 1].first + 1
+    let (x, y) = middle(r.s, i)
+    r.click(x, y)
+    assert r.s.active == r.s.shown[i]
+}
+
+test "the corner of a photo toggles it" {
+    let r = Rig.new(photos_of(40))
+    let (x, y) = middle(r.s, 1)
+    let half = r.s.grid.rows[0].h / 2.0
+    r.click(x - half + 18.0, y - half + 18.0)
+    assert r.s.picked.len() == 2
+    r.click(x - half + 18.0, y - half + 18.0)
+    assert r.s.picked.len() == 1
+}
+
+test "arrows move, shift extends, command-A takes all, escape goes back to one" {
+    let r = Rig.new(photos_of(200))
+    r.key(.Right, ui.Mods {})
+    r.key(.Down, ui.Mods {})
+    let i = r.s.index(r.s.active) ?? 0
+    assert i > 1 && r.s.grid.row_of(i) == 1
+    r.key(.Right, ui.Mods { shift: true })
+    assert r.s.picked.len() == 2
+    r.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert r.s.picked.len() == 200
+    r.key(.Escape, ui.Mods {})
+    assert r.s.picked.len() == 1
+    for _i in 0u64..10u64 { r.key(.Down, ui.Mods {}) }
+    assert r.s.scroll > 0.0
+}
+
+test "the wheel stops at both ends" {
+    let r = Rig.new(photos_of(200))
+    r.send(.Wheel { x: 600.0, y: 400.0, dy: -300.0 })
+    assert r.s.scroll == 0.0
+    r.send(.Wheel { x: 600.0, y: 400.0, dy: 1.0e7 })
+    assert r.s.scroll == r.s.grid.max_scroll(r.s.grid_h().to_f64()) && r.s.scroll > 0.0
+}
+
+test "the sidebar and the sort menu work with the mouse" {
+    let r = Rig.new(photos_of(40))
+    r.click(80.0, 137.0)
+    assert r.s.source == .Favorites && r.s.shown.len() == 20
+    r.click(876.0, 88.0)
+    assert r.s.sort_open
+    r.click(870.0, 149.0)
+    assert r.s.sort == .Oldest && !r.s.sort_open && r.s.shown[0] == 2
+}
+
+test "the size slider changes the rows" {
+    let r = Rig.new(photos_of(40))
+    r.send(.Down { x: 1065.0, y: 88.0 })
+    r.send(.Up { x: 1065.0, y: 88.0 })
+    assert r.s.target > 350.0 && r.s.grid.rows[0].end == 2
+}
+
+test "a narrow window hides the sidebar until asked" {
+    let s = photos_of(40)
+    s.resize(ui.Size { w: 900.0, h: 600.0 })
+    assert !s.side_shown() && s.grid_w() == 900.0 - 240.0 - 32.0
+    s.side_toggled = true
+    assert s.side_shown() && s.grid_w() == 900.0 - 240.0 - 32.0
+}

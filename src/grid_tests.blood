@@ -1,0 +1,57 @@
+namespace safelight
+
+priv fn many(n: u64) -> Vec<f32> { [0.6 + (i * 7 % 13).to_f32() * 0.1 for i in 0..n] }
+
+test "every row but the last fills the width, and rows meet without holes" {
+    let g = Grid.build(many(500), 832.0, 210.0)
+    let next: u64 = 0
+    let y: f64 = 0.0
+    for r in 0..g.rows.len() {
+        let row = g.rows[r]
+        assert row.first == next && row.end > row.first
+        assert std.f64.abs(row.y - y) < 0.01
+        let w: f32 = PHOTO_GAP * (row.end - row.first - 1).to_f32()
+        for i in row.first..row.end { w += g.ratios[i] * row.h }
+        if r + 1 < g.rows.len() { assert std.f32.abs(w - 832.0) < 0.1 && row.h >= 210.0 } else { assert w <= 832.1 && row.h <= 210.0 }
+        next = row.end
+        y += (row.h + UNDER_H + ROW_GAP).to_f64()
+    }
+    assert next == 500 && std.f64.abs(g.height - y) < 0.01
+}
+
+test "nothing to lay out gives no rows" {
+    assert Grid.build([], 832.0, 210.0).rows.is_empty()
+    assert Grid.build(many(5), 0.0, 210.0).rows.is_empty()
+    let g = Grid.build([], 832.0, 210.0)
+    assert g.visible(0.0, 700.0, 200.0) == (0, 0) && g.max_scroll(700.0) == 0.0
+}
+
+test "a panorama wider than the window gets its own shorter row" {
+    let g = Grid.build([1.0, 12.0, 1.0], 832.0, 210.0)
+    assert g.rows.len() == 3 && std.f32.abs(g.rows[1].h - 832.0 / 12.0) < 0.01
+}
+
+test "finding rows by offset and by photo agree" {
+    let g = Grid.build(many(3000), 832.0, 210.0)
+    for r in 0..g.rows.len() {
+        let row = g.rows[r]
+        assert g.row_at(row.y + 1.0) == r && g.row_of(row.first) == r && g.row_of(row.end - 1) == r
+    }
+    assert g.row_at(-50.0) == 0 && g.row_at(1.0e12) == g.rows.len() - 1
+}
+
+test "reveal scrolls only as far as needed" {
+    let g = Grid.build(many(300), 832.0, 210.0)
+    assert g.reveal(0, 500.0, 700.0) == 0.0
+    let row = g.rows[1]
+    assert g.reveal(1, row.y - 5.0, 700.0) == row.y - 5.0
+    let last = g.rows.len() - 1
+    assert std.f64.abs(g.reveal(last, 0.0, 700.0) - g.max_scroll(700.0)) < 0.01
+}
+
+test "up and down stay near the same column and stop at the edges" {
+    let g = Grid.build([1.0 for _i in 0u64..12u64], 832.0, 210.0)
+    assert g.rows[0].end == 3
+    assert g.vertical(1, true) == 4 && g.vertical(4, false) == 1
+    assert g.vertical(1, false) == 1 && g.vertical(11, true) == 11
+}

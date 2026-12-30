@@ -4,31 +4,51 @@
 #pragma once
 #include <stdint.h>
 
-enum { SL_EV_ACCESS = 1, SL_EV_IMAGE = 2, SL_EV_PROGRESS = 3, SL_EV_ERROR = 4 };
-// sl_event.status for SL_EV_ACCESS; same order as PHAuthorizationStatus.
+enum {
+    SL_EV_ACCESS = 1,    // status: the new access
+    SL_EV_READING = 2,   // count of total photos read; status: albums
+    SL_EV_LIBRARY = 3,   // a new snapshot is ready: sl_library_copy, sl_album_*
+    SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date
+    SL_EV_NAMES = 5,     // count: names read; status 1 when all are, and sl_names_order works
+    SL_EV_THUMBS = 6,    // sl_thumb_next has something
+};
+// Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
-// sl_event.status for SL_EV_ERROR.
-enum { SL_ERR_NO_PHOTOS = 1, SL_ERR_NO_HEIC = 2, SL_ERR_FETCH = 3, SL_ERR_DECODE = 4 };
 
-typedef struct {
-    uint32_t kind;
-    uint32_t status;   // access status, error, or percent
-    uint64_t count;    // SL_EV_IMAGE: images in the library
-    uint32_t w, h;     // SL_EV_IMAGE: decoded size, upright
-    uint32_t heic;     // SL_EV_IMAGE: 1 when the file is HEIC
-    uint32_t orient;   // SL_EV_IMAGE: EXIF orientation of the file, 1-8
-} sl_event;
+typedef struct { uint32_t kind, status; uint64_t count, total; } sl_event;
 
 int32_t  sl_init(void);                       // read end of the wake pipe, or -1
 uint32_t sl_next_event(sl_event *out);        // 1 when an event was written
-uint32_t sl_mode(void);                       // 0 normal, 1 test image, 2 benchmark on test image,
-                                              // 3 benchmark on a real photo
-uint32_t sl_photos_status(void);
+void     sl_push_event(sl_event ev);          // native code only
+
+uint32_t sl_photos_status(void);              // always authorized with the developer library
 void     sl_photos_request_access(void);
 void     sl_photos_open_settings(void);
-void     sl_photos_load(uint32_t heic_only, uint32_t long_edge);
-void     sl_test_image(uint32_t long_edge);
-uint64_t sl_render(float exposure);           // IOSurfaceRef valid until two renders later, or 0
-// Tells the diagnostics where things are on screen, in points from the top left.
-void     sl_diag_layout(uint64_t host, float photo_x, float photo_y, float photo_w, float photo_h,
-                        float slider_x, float slider_y, float slider_w);
+
+// ---- the library ----
+// A photo is known by its key, 1 and up, which stays the same until the app quits.
+
+typedef struct { uint32_t key, w, h, favorite; } sl_asset;
+typedef struct { uint32_t id, count, title_len; } sl_album;
+typedef struct { uint32_t key, w, h, rough; } sl_thumb;   // rough: a sharper one follows
+
+void     sl_library_open(void);                             // reads now, and again when Photos changes
+uint64_t sl_library_copy(sl_asset *out, uint64_t cap);      // oldest first; returns the count
+uint32_t sl_album_count(void);
+uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap);
+uint64_t sl_album_keys(uint32_t ix, uint32_t *out, uint64_t cap);
+void     sl_info_request(uint32_t key);
+uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken
+void     sl_names_load(void);
+uint64_t sl_names_order(uint32_t *out, uint64_t cap);       // every key, by name
+void     sl_thumb_request(uint32_t key, uint32_t w, uint32_t h);    // pixels
+void     sl_thumb_cancel(uint32_t key);
+uint32_t sl_thumb_next(sl_thumb *out);                      // 1 when there is one
+uint64_t sl_thumb_take(uint8_t *out, uint64_t cap);         // its RGBA pixels; removes it
+
+// ---- developer options ----
+// -stock FILE [-stock-count N] shows stock pictures instead of Photos; -snapshot PNG saves the
+// window, and only works with -stock; --bench-scroll scrolls for 55 seconds and prints timings.
+uint64_t sl_dev_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 snapshot path, 1 scene
+uint32_t sl_bench_scroll(void);
+void     sl_bench_frame(uint64_t host, uint32_t seen, uint32_t missing, double at);  // once a turn

@@ -3,30 +3,46 @@ namespace safelight
 
 /// One queued result, `sl_event` in C.
 @repr(C) @derive(Copy, Eq)
-pub struct NativeEvent {
-    pub kind: u32 = 0
-    pub status: u32 = 0
-    pub count: u64 = 0
-    pub w: u32 = 0
-    pub h: u32 = 0
-    pub heic: u32 = 0
-    pub orient: u32 = 0
-}
+pub struct NativeEvent { pub kind: u32 = 0, pub status: u32 = 0, pub count: u64 = 0, pub total: u64 = 0 }
 
 pub const EV_ACCESS: u32 = 1
-pub const EV_IMAGE: u32 = 2
-pub const EV_PROGRESS: u32 = 3
-pub const EV_ERROR: u32 = 4
+pub const EV_READING: u32 = 2
+pub const EV_LIBRARY: u32 = 3
+pub const EV_INFO: u32 = 4
+pub const EV_NAMES: u32 = 5
+pub const EV_THUMBS: u32 = 6
+
+/// One photo, `sl_asset` in C. `key` is 1 and up and lasts until the app quits.
+@repr(C) @derive(Copy, Eq)
+pub struct Asset { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub favorite: u32 = 0 }
+
+@repr(C) @derive(Copy, Eq)
+pub struct AlbumHead { pub id: u32 = 0, pub count: u32 = 0, pub title_len: u32 = 0 }
+
+/// Finished thumbnail pixels, `sl_thumb` in C. `rough` is 1 when a sharper one follows.
+@repr(C) @derive(Copy, Eq)
+pub struct ThumbHead { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub rough: u32 = 0 }
 
 pub extern service Native {
     fn init() -> i32 = "sl_init"
     fn next_event(mut out: NativeEvent) -> u32 = "sl_next_event"
-    fn mode() -> u32 = "sl_mode"
     fn photos_status() -> u32 = "sl_photos_status"
     fn photos_request_access() = "sl_photos_request_access"
     fn photos_open_settings() = "sl_photos_open_settings"
-    fn photos_load(heic_only: u32, long_edge: u32) = "sl_photos_load"
-    fn test_image(long_edge: u32) = "sl_test_image"
-    fn render(exposure: f32) -> u64 = "sl_render"
-    fn diag_layout(host: u64, photo_x: f32, photo_y: f32, photo_w: f32, photo_h: f32, slider_x: f32, slider_y: f32, slider_w: f32) = "sl_diag_layout"
+    fn library_open() = "sl_library_open"
+    fn library_copy(mut out: [Asset]) -> u64 = "sl_library_copy"
+    fn album_count() -> u32 = "sl_album_count"
+    fn album_get(ix: u32, mut out: AlbumHead, mut title: [u8]) -> u32 = "sl_album_get"
+    fn album_keys(ix: u32, mut out: [u32]) -> u64 = "sl_album_keys"
+    fn info_request(key: u32) = "sl_info_request"
+    fn info_text(which: u32, mut out: [u8]) -> u64 = "sl_info_text"
+    fn names_load() = "sl_names_load"
+    fn names_order(mut out: [u32]) -> u64 = "sl_names_order"
+    fn thumb_request(key: u32, w: u32, h: u32) = "sl_thumb_request"
+    fn thumb_cancel(key: u32) = "sl_thumb_cancel"
+    fn thumb_next(mut out: ThumbHead) -> u32 = "sl_thumb_next"
+    fn thumb_take(mut out: [u8]) -> u64 = "sl_thumb_take"
+    fn dev_text(which: u32, mut out: [u8]) -> u64 = "sl_dev_text"
+    fn bench_scroll() -> u32 = "sl_bench_scroll"
+    fn bench_frame(host: u64, seen: u32, missing: u32, at: f64) = "sl_bench_frame"
 }

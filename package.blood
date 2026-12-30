@@ -10,10 +10,10 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["sl_*"]
         macos: Link {
-            c_sources: ["native/safelight.m"]
+            c_sources: ["native/safelight.m", "native/library.m"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "CoreGraphics", "CoreVideo", "Foundation", "ImageIO", "IOSurface", "Metal", "Photos", "QuartzCore", "UniformTypeIdentifiers"]
+            frameworks: ["AppKit", "CoreGraphics", "Foundation", "ImageIO", "Metal", "Photos", "QuartzCore"]
         }
     } }
 }

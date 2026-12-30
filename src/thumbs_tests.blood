@@ -1,0 +1,58 @@
+namespace safelight
+
+priv fn wants(from: u32, to: u32, size: u32) -> Vec<Want> { [Want { key: k, w: size, h: size } for k in from..to] }
+
+/// Answers every request, as Photos would, and returns how many images the window now holds.
+priv fn settle(mut p: Pool, plan: Plan, mut next: u32) {
+    for w in plan.request {
+        next += 1
+        let _ = p.store(w.key, ui.ImageId { raw: next }, 1000, false)
+    }
+}
+
+priv fn held(p: Pool) -> u64 {
+    let n: u64 = 0
+    for k in p.items.keys_view() { if !p.image(k).is_none() { n += 1 } }
+    n
+}
+
+test "scrolling a long library never holds more than the limit, and nothing leaks" {
+    let p = Pool {}
+    let next: u32 = 0
+    let released: u64 = 0
+    for step in 0u32..400u32 {
+        let plan = p.plan(wants(step * 20 + 1, step * 20 + 121, 400))
+        released += plan.release.len()
+        settle(mut p, plan, mut next)
+        assert held(p) <= THUMB_MAX + 20
+        assert held(p) + released == next.to_u64()
+        assert p.bytes == held(p) * 1000
+    }
+}
+
+test "photos that scroll away before loading are cancelled and forgotten" {
+    let p = Pool {}
+    assert p.plan(wants(1, 11, 400)).request.len() == 10
+    let plan = p.plan(wants(6, 16, 400))
+    assert plan.cancel.len() == 5 && plan.request.len() == 5 && plan.release.is_empty()
+    assert !p.expects(1) && p.expects(6) && p.items.len() == 10
+}
+
+test "nothing is asked for twice, a real enlargement asks again, a cancelled sharpening too" {
+    let p = Pool {}
+    let next: u32 = 0
+    let first = p.plan(wants(1, 4, 400))
+    settle(mut p, first, mut next)
+    assert p.plan(wants(1, 4, 400)).request.is_empty()
+    assert p.plan(wants(1, 4, 480)).request.is_empty()
+    assert p.plan(wants(1, 4, 800)).request.len() == 3
+    assert p.plan(wants(9, 10, 400)).cancel.len() == 3
+    assert !p.image(1).is_none()
+    assert p.plan(wants(1, 4, 400)).request.len() == 3
+}
+
+test "more wanted than fits keeps the most important" {
+    let p = Pool {}
+    let plan = p.plan(wants(1, 500, 100))
+    assert plan.request.len() == THUMB_MAX && plan.request[0].key == 1
+}

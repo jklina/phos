@@ -5,8 +5,8 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | # | Milestone | Status |
 |---|---|---|
 | 0 | Setup | Done |
-| 1 | Two experiments, then a decision | Both work; two checks open; waiting for the user's decision |
-| 2 | Browse the real library | Not started |
+| 1 | Two experiments, then a decision | Done, except the open checks below. Decision: continue with Blood |
+| 2 | Browse the real library | Built; needs the user's checks below |
 | 3 | Organize, and remember it | Not started |
 | 4 | Image engine | Not started |
 | 5 | Edit screen | Not started |
@@ -50,7 +50,7 @@ Try A before proposing the others.
 
 ### Results, 29 December 2026
 
-Blood 0.0.26, macOS 27.2.1, 120 Hz display, on battery. A real iPhone HEIC at 2500 x 1876, dragged for 30 seconds with 120 mouse events a second (`scripts/run.sh -- --bench-photo`; keep the window in front).
+Blood 0.0.26, macOS 27.2.1, 120 Hz display, on battery. A real iPhone HEIC at 2500 x 1876, dragged for 30 seconds with 120 mouse events a second (with experiment code that is in commit `4e10b5f` and was then removed).
 
 | Measure | Typical | 95% | 99% | Worst |
 |---|---|---|---|---|
@@ -64,7 +64,7 @@ Blood 0.0.26, macOS 27.2.1, 120 Hz display, on battery. A real iPhone HEIC at 25
 - Binding an IOSurface works. There are 64 external slots. `Shell.fd` with a pipe wakes the window from other threads.
 - Blood stops drawing while its window is covered.
 
-Still open: choosing "Don't Allow" (the log shows access going straight to allowed), and a photo whose file has a rotation tag (both loads had orientation 1).
+Still open: choosing "Don't Allow", and a full-size photo whose file has a rotation tag (both loads had orientation 1). Thumbnails have the right shape.
 
 ## 2. Browse the real library
 
@@ -80,6 +80,22 @@ Connect screens, sidebar, grid, sort, thumbnail size, selection, keyboard moveme
 - Photos stored only in iCloud show a thumbnail and don't block anything.
 - A photo added or deleted in Photos shows up in Safelight without a restart.
 - Library matches `screens/04-library.jpg` and `05-library-multi.jpg` at 1360 × 840.
+
+### Results, 29 December 2026
+
+`scripts/run.sh -- --bench-scroll` scrolls the real library to the bottom and back for 55 seconds, reaching 1,200 points a frame. Keep the window in front.
+
+- Time between frames: 8.3 ms typical, about 10 ms at 99%, on a 120 Hz display.
+- Memory stayed between 440 and 650 MB with no upward trend.
+- Of about 21,000 thumbnails loaded, none lacked a picture and 2 came out a slightly different shape.
+- Reading the library takes about 0.75 s, so the Reading screen shows only briefly.
+- About half the library is only in iCloud. Photos has no sharp local picture of those above a long edge of 360 to 480 pixels, so the grid asks again for a smaller one. It never downloads. Large thumbnails of those photos look softer.
+- Photos gives filenames at 1.2 ms each, so the first sort by Name in a session takes about 36 s here; the count under the title shows progress. Milestone 3's database should remember them.
+- Library was compared with `screens/04` and `05` using the mockup's stock photos.
+
+Needs a person: the real permission prompt with "Don't Allow", "Limited" and "Allow"; a photo added and deleted in Photos; how it feels.
+
+Not there yet, shown dimmed: stars, flags, search, Edit, Presets, Export and the info panel's buttons. "Highest rated" joins the sort menu with ratings. The connect screens show plain tiles where the mockup has a stock photo.
 
 ## 3. Organize, and remember it
 

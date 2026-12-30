@@ -1,73 +1,200 @@
-/// Safelight's entry point: the window, and the native work each message asks for.
+/// Safelight's entry point: the window, and the macOS work each message asks for.
 namespace safelight
 
-/// Long edge of the preview, `docs/build-plan.md`.
-pub const PREVIEW_EDGE: u32 = 2500
+/// Time spent uploading thumbnails between two frames.
+const UPLOAD_NS: u64 = 3_000_000
+
+priv fn text_of(buf: [u8], n: u64) -> str { std.text.from_utf8_lossy(buf[0..n]) }
+
+priv fn read_library(mut s: State) needs { Native } {
+    let blank: [Asset; 0] = []
+    let none: Vec<Asset> = blank.to_vec()
+    let n = Native.library_copy(mut none)
+    let assets = Vec.filled<Asset>(n, Asset {})
+    let got = Native.library_copy(mut assets)
+    assets.truncate(std.num.min(n, got))
+    let albums: Vec<Album> = []
+    let title = Vec.filled<u8>(512, 0)
+    for i in 0..Native.album_count() {
+        let head = AlbumHead {}
+        if Native.album_get(i, mut head, mut title) == 0 { continue }
+        let keys = Vec.filled<u32>(head.count.to_u64(), 0)
+        let have = Native.album_keys(i, mut keys)
+        keys.truncate(have)
+        albums.push(Album { id: head.id, title: text_of(title, head.title_len.to_u64()), keys })
+    }
+    s.set_library(move assets, move albums)
+}
 
 priv fn carry_out(mut s: State) needs { Native } {
-    let todo = s.todo
-    s.todo = .Nothing
-    match todo {
-        .Nothing => {}
-        .Drain => {
-            let ev = NativeEvent {}
-            while Native.next_event(mut ev) == 1 { s.apply(ev) }
+    let todo = std.mem.take(mut s.todo)
+    for t in todo {
+        match t {
+            .AskAccess => Native.photos_request_access()
+            .CheckAccess => s.set_access(Native.photos_status())
+            .OpenSettings => Native.photos_open_settings()
+            .OpenLibrary => Native.library_open()
+            .ReadLibrary => read_library(mut s)
+            .ReadInfo { key } => Native.info_request(key)
+            .ReadNames => Native.names_load()
+            .SortNames => {
+                let order = Vec.filled<u32>(s.assets.len(), 0)
+                order.truncate(Native.names_order(mut order))
+                s.set_name_order(move order)
+            }
         }
-        .AskAccess => Native.photos_request_access()
-        .CheckAccess => s.set_access(Native.photos_status())
-        .OpenSettings => Native.photos_open_settings()
-        .Load { heic } => Native.photos_load(if heic { 1 } else { 0 }, PREVIEW_EDGE)
     }
 }
 
-priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn drain(mut s: State) -> bool needs { Native } {
+    let ev = NativeEvent {}
+    let any = false
+    while Native.next_event(mut ev) == 1 {
+        any = true
+        s.apply(ev)
+        if ev.kind == EV_INFO {
+            let buf = Vec.filled<u8>(1024, 0)
+            let n = Native.info_text(0, mut buf)
+            s.info_name = text_of(buf, n)
+            let d = Native.info_text(1, mut buf)
+            s.info_date = text_of(buf, d)
+        }
+    }
+    any
+}
+
+/// Uploads finished thumbnails for a few milliseconds. True when some are left.
+priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut px: Vec<u8>) -> bool needs { Native, ui.WindowHost } {
+    let start = std.perf.now_ns()
+    let head = ThumbHead {}
+    let any = false
+    while Native.thumb_next(mut head) == 1 {
+        if std.perf.now_ns() - start > UPLOAD_NS { break }
+        let bytes = head.w.to_u64() * head.h.to_u64() * 4
+        if px.len() < bytes { px = Vec.filled<u8>(bytes, 0) }
+        let got = Native.thumb_take(mut px)
+        if got < bytes || !s.pool.expects(head.key) { continue }
+        let _ = r.with_window(ui.app.MAIN) { mut w =>
+            let image = w.upload_image(px[0..bytes], head.w.to_u64(), head.h.to_u64())
+            if !image.is_none() {
+                let was = s.pool.store(head.key, image, bytes, head.rough == 1)
+                w.release_image(was)
+                any = true
+            }
+        }
+    }
+    if any { r.invalidate(ui.app.MAIN) }
+    Native.thumb_next(mut head) == 1
+}
+
+/// Asks for the thumbnails now wanted and lets go of the rest.
+priv fn load(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, wanted: [Want]) needs { Native, ui.WindowHost } {
+    let plan = s.pool.plan(wanted)
+    for key in plan.cancel { Native.thumb_cancel(key) }
+    if !plan.release.is_empty() {
+        let _ = r.with_window(ui.app.MAIN) { mut w => for id in plan.release { w.release_image(id) } }
+    }
+    for w in plan.request { Native.thumb_request(w.key, w.w, w.h) }
+}
+
+priv fn dev_text(which: u32) -> str needs { Native } {
+    let buf = Vec.filled<u8>(1024, 0)
+    let n = Native.dev_text(which, mut buf)
+    text_of(buf, n)
+}
+
+priv fn run() -> u8 needs { Native, ui.WindowHost } {
     let wake = Native.init()
     if wake < 0 { return 3 }
-    let mode = Native.mode()
-    let s = State { step: if mode >= 2 { 0.0 } else { 0.05 } }
-    if mode == 1 || mode == 2 {
-        s.access = .Allowed
-        Native.test_image(PREVIEW_EDGE)
-    } else {
-        s.set_access(Native.photos_status())
-        if mode == 3 && s.loading { s.load(true) }
-    }
-    let .Some(slot) = ui.ExternalSlot.new(1) else { return 4 }
+    let s = State {}
+    s.set_access(Native.photos_status())
+    let shot = dev_text(0)
+    let scene = dev_text(1)
+    let bench = Native.bench_scroll() == 1
+    let speed: f32 = 25.0
+    let settled: u32 = 0
+
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
-    let done: u64 = 0
+    let px: Vec<u8> = []
+    let last: Vec<Want> = []
     while r.next(
         mut s,
         |_s, mut sh| {
-            sh.window(ui.app.MAIN, "Safelight", WINDOW_W, WINDOW_H)
+            sh.window_with(ui.app.MAIN, "Safelight", ui.app.WindowSpec { kind: .Standard {
+                initial_size: ui.Size { w: WINDOW_W, h: WINDOW_H }
+                min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
+            } })
             sh.fd(wake, .Wake)
         },
         |_w, s, mut v| draw(s, mut v),
         |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
     ) {
-        while !(s.todo is .Nothing) {
+        if drain(mut s) { r.invalidate(ui.app.MAIN) }
+        while !s.todo.is_empty() {
             carry_out(mut s)
             r.invalidate(ui.app.MAIN)
         }
-        if s.want != done && s.image.w > 0 {
-            let surface = Native.render(s.exposure)
-            if surface != 0 {
-                done = s.want
-                let bound = false
-                let _ = r.with_window(ui.app.MAIN, |mut w| {
-                    bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false)
-                })
-                if bound { s.live = ui.ImageId.external(slot) }
-            }
+        let .Some(win) = r.window(ui.app.MAIN) else { continue }
+        let size = ui.Size { w: win.w, h: win.h }
+        if size != s.win {
+            s.resize(size)
             r.invalidate(ui.app.MAIN)
-            if mode != 0 && r.window(ui.app.MAIN) is .Some(info) {
-                let win = ui.Size { w: info.w, h: info.h }
-                let p = photo_size(s, win)
-                Native.diag_layout(r.window_handle(ui.app.MAIN), (win.w - p.w) / 2.0, (win.h - BAR_H - p.h) / 2.0, p.w, p.h, SLIDER_X, win.h - BAR_H / 2.0, SLIDER_W)
+        }
+        if bench && s.open {
+            // Down through the library, faster and faster, then back.
+            s.scroll_to(s.scroll + speed.to_f64())
+            if s.scroll >= s.grid.max_scroll(s.grid_h().to_f64()) || s.scroll == 0.0 { speed = -speed }
+            if std.f32.abs(speed) < 1200.0 { speed *= 1.002 }
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
+        let wanted = s.wanted(win.scale)
+        if wanted != last {
+            load(mut r, mut s, wanted)
+            last = move wanted
+        }
+        if upload(mut r, mut s, mut px) { r.wake_now() }
+        if bench && s.open {
+            let (a, b) = s.grid.visible(s.scroll, s.grid_h().to_f64(), 0.0)
+            let seen: Vec<Want> = []
+            s.want_rows(a, b, win.scale, mut seen)
+            Native.bench_frame(r.window_handle(ui.app.MAIN), seen.len().to_u32(), s.pool.missing(seen), s.scroll)
+        }
+        if !shot.is_empty() && (s.open || settled > 0) {
+            if settled == 0 { stage_scene(mut s, scene) }
+            settled += 1
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+            if settled == 90 {
+                let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(shot) }
+                return 0
             }
         }
     }
     0
 }
 
-pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, Native } { run() } }
+/// Developer scenes for `-snapshot`, matching `docs/screens`.
+priv fn stage_scene(mut s: State, scene: str) {
+    if scene == "multi" {
+        let row = s.grid.rows[1]
+        s.only(s.shown[0])
+        s.pick(s.shown[1], .Toggle)
+        s.pick(s.shown[row.end - 1], .Toggle)
+        s.scroll_to(row.y - 4.0)
+    } else if scene == "sort" {
+        s.sort_open = true
+    } else if scene == "limited" {
+        s.access = .Limited
+        s.relayout()
+    } else if scene == "denied" || scene == "intro" || scene == "reading" {
+        s.open = false
+        s.access = if scene == "denied" { .Denied } else if scene == "intro" { .NotAsked } else { .Allowed }
+        s.reading = if scene == "reading" { 12480 } else { 0 }
+        s.reading_of = 20000
+        s.reading_albums = 12
+    }
+}
+
+pub fn main() -> u8 { provide { ui.WindowHost, Native } { run() } }

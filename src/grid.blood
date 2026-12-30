@@ -1,0 +1,119 @@
+/// Justified rows of photos: every row but the last fills the width, and nothing is cropped.
+namespace safelight
+
+pub const PHOTO_GAP: f32 = 8.0
+pub const ROW_GAP: f32 = 12.0
+/// The line under each photo, for stars and marks.
+pub const UNDER_H: f32 = 26.0
+
+/// Photos `first..end` of the shown list, `y` down from the top, `h` tall without the line below.
+@derive(Copy, Eq, Show)
+pub struct Row { pub first: u64, pub end: u64, pub y: f64, pub h: f32 }
+
+pub struct Grid {
+    pub rows: Vec<Row> = []
+    /// Width over height of each shown photo.
+    pub ratios: Vec<f32> = []
+    pub height: f64 = 0.0
+}
+
+/// Width over height, kept sane for damaged files and extreme panoramas.
+pub fn ratio_of(w: u32, h: u32) -> f32 {
+    if w == 0 || h == 0 { 1.0 } else { std.num.clamp(w.to_f32() / h.to_f32(), 0.2, 12.0) }
+}
+
+/// Lays `ratios` out in rows at least `target` high (less only for a photo wider than `width`).
+pub fn Grid.build(move ratios: Vec<f32>, width: f32, target: f32) -> Grid {
+    let rows: Vec<Row> = []
+    let y: f64 = 0.0
+    let first: u64 = 0
+    let sum: f32 = 0.0
+    let n = ratios.len()
+    if width > 0.0 && target > 0.0 {
+        for i in 0..n {
+            let r = ratios[i]
+            let gaps = PHOTO_GAP * (i - first).to_f32()
+            if i > first && (sum + r) * target + gaps > width {
+                let h = (width - PHOTO_GAP * (i - first - 1).to_f32()) / sum
+                rows.push(Row { first, end: i, y, h })
+                y += (h + UNDER_H + ROW_GAP).to_f64()
+                first = i
+                sum = 0.0
+            }
+            sum += r
+        }
+        if first < n {
+            let full = (width - PHOTO_GAP * (n - first - 1).to_f32()) / sum
+            let h = std.num.min(target, full)
+            rows.push(Row { first, end: n, y, h })
+            y += (h + UNDER_H + ROW_GAP).to_f64()
+        }
+    }
+    Grid { rows, ratios, height: y }
+}
+
+/// The row that offset `y` falls in, or the nearest one; 0 when there are none.
+pub fn Grid.row_at(g: Grid, y: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = g.rows.len()
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if g.rows[mid].y <= y { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The row holding shown photo `i`.
+pub fn Grid.row_of(g: Grid, i: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = g.rows.len()
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if g.rows[mid].first <= i { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Rows touching `top..top + view`, widened by `extra` points both ways, as `first..end`.
+pub fn Grid.visible(g: Grid, top: f64, view: f64, extra: f64) -> (u64, u64) {
+    if g.rows.is_empty() { return (0, 0) }
+    (g.row_at(top - extra), g.row_at(top + view + extra) + 1)
+}
+
+pub fn Grid.max_scroll(g: Grid, view: f64) -> f64 { std.num.max(0.0, g.height - view) }
+
+/// The least scrolling that shows all of row `r`.
+pub fn Grid.reveal(g: Grid, r: u64, top: f64, view: f64) -> f64 {
+    if r >= g.rows.len() { return top }
+    let row = g.rows[r]
+    let bottom = row.y + (row.h + UNDER_H + ROW_GAP).to_f64()
+    let to = if row.y < top { row.y } else if bottom > top + view { std.num.min(row.y, bottom - view) } else { top }
+    std.num.clamp(to, 0.0, g.max_scroll(view))
+}
+
+/// The middle of photo `i` across its row.
+priv fn Grid.center(g: Grid, i: u64) -> f32 {
+    let row = g.rows[g.row_of(i)]
+    let x: f32 = 0.0
+    for k in row.first..i { x += g.ratios[k] * row.h + PHOTO_GAP }
+    x + g.ratios[i] * row.h / 2.0
+}
+
+/// The photo above or below `i` nearest to its middle; `i` itself at the edge.
+pub fn Grid.vertical(g: Grid, i: u64, down: bool) -> u64 {
+    if i >= g.ratios.len() { return i }
+    let r = g.row_of(i)
+    if (down && r + 1 >= g.rows.len()) || (!down && r == 0) { return i }
+    let row = g.rows[if down { r + 1 } else { r - 1 }]
+    let want = g.center(i)
+    let best = row.first
+    let gap = std.f32.abs(g.center(row.first) - want)
+    for k in row.first + 1..row.end {
+        let d = std.f32.abs(g.center(k) - want)
+        if d < gap {
+            best = k
+            gap = d
+        }
+    }
+    best
+}
