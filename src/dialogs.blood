@@ -18,6 +18,9 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                 match s.dialog {
                     .NewAlbum => new_album(s, mut v)
                     .NewPreset => new_preset(s, mut v)
+                    .RenamePreset { id } => rename_preset(s, mut v, id)
+                    .DeletePreset { id } => delete_preset(s, mut v, id)
+                    .Imported => imported(s, mut v)
                     .Albums => add_to_album(s, mut v)
                     .Keys => shortcuts(mut v)
                     .None => {}
@@ -52,6 +55,56 @@ priv fn new_preset(s: State, mut v: ui.View<Msg>) {
     name_box(s, mut v, "Preset name")
     v.key(.Enter, ui.Mods {}, .PresetCreate)
     ends(mut v, .None, "Save", .PresetCreate)
+}
+
+priv fn rename_preset(s: State, mut v: ui.View<Msg>, id: u32) {
+    title(mut v, "Rename preset")
+    name_box(s, mut v, "Preset name")
+    v.key(.Enter, ui.Mods {}, .PresetRename { id })
+    ends(mut v, .None, "Rename", .PresetRename { id })
+}
+
+/// Text that may need more than one line.
+priv fn note(mut v: ui.View<Msg>, key: str, text: str, color: u32) {
+    v.text(key, text, v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
+}
+
+priv fn delete_preset(s: State, mut v: ui.View<Msg>, id: u32) {
+    let name = if s.preset_ix(id) is .Some(ix) { s.presets[ix].name.clone() } else { "" }
+    title(mut v, "Delete preset")
+    note(mut v, "ask", "“$name” will be deleted. Photos you used it on keep their edits.", MUTED)
+    v.key(.Enter, ui.Mods {}, .Preset { do: .Delete { id } })
+    ends(mut v, .None, "Delete", .Preset { do: .Delete { id } })
+}
+
+/// What became of each imported file.
+priv fn imported(s: State, mut v: ui.View<Msg>) {
+    let n = s.intake.results.len()
+    title(mut v, if s.intake.added.is_empty() { "Nothing was imported" } else { "Imported ${s.intake.added.len()} of ${if n == 1 { "1 file" } else { "$n files" }}" })
+    if n <= 5 { outcomes(s, mut v) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => outcomes(s, mut v) } }
+    v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
+    v.row("ends", ui.Box { justify: .End }) { mut v => button(mut v, "ok", "Done", ButtonLook { primary: true }, .Ask { dialog: .None }) }
+}
+
+priv fn outcomes(s: State, mut v: ui.View<Msg>) {
+    v.col("files", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        for i in 0..s.intake.results.len() {
+            let r = s.intake.results[i].clone()
+            v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                words(mut v, r.name, 13.0, ui.FACE_SEMIBOLD, TEXT)
+                if r.error.is_empty() { note(mut v, "ok", "Added to ${r.folder.title()}.", MUTED) } else { note(mut v, "bad", r.error, ERROR) }
+                if !r.left_out.is_empty() { note(mut v, "left", "Left out: ${listed(r.left_out)}.", MUTED) }
+            }
+        }
+    }
+}
+
+/// Covers the window while files are dragged over it.
+fn drop_here(mut v: ui.View<Msg>) {
+    v.col("drop", ui.Box { pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(BG, 0.9)), border_w: 2.0, border: .Some(rgb(ACCENT)), radius: 12.0 })
+        v.col("box", ui.Box { align: .Center, justify: .Center, style: st, ..ui.Box.fill() }) { mut v => words(mut v, "Drop .cube or .xmp files to import", 15.0, ui.FACE_SEMIBOLD, TEXT) }
+    }
 }
 
 priv fn name_box(s: State, mut v: ui.View<Msg>, label: str) {
@@ -90,11 +143,10 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
-/// Only shortcuts that work are listed; the Presets screen adds more.
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
     let rows: [(str, str); 13] = [
-        ("G / E", "Library, Edit")
+        ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Select more photos")
         ("0 to 5", "Set star rating")
@@ -131,6 +183,13 @@ fn toast(s: State, mut v: ui.View<Msg>) {
                     words(mut v, "Undo", 13.0, ui.FACE_BOLD, BG)
                 }
                 v.describe_label("Undo")
+            }
+            if s.trouble.is_empty() && s.toast_show {
+                v.row("show", ui.Box { w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
+                    v.on_click(.Go { to: .Presets })
+                    words(mut v, "Show", 13.0, ui.FACE_BOLD, BG)
+                }
+                v.describe_label("Show")
             }
         }
     }

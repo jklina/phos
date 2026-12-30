@@ -17,8 +17,6 @@ pub struct Saved { pub edit: Edit, pub at: u64, pub plain: bool }
 
 pub struct Step { pub at: u64, pub label: str, pub edit: Edit }
 
-pub struct Preset { pub id: u32, pub name: str, pub fold: str, pub edit: Edit }
-
 /// What a drag on the photo or the curve holds on to.
 @derive(Copy, Eq)
 pub enum Grab {
@@ -110,6 +108,9 @@ pub enum EditMsg {
     PointMove { dx: f64, dy: f64 }
     PointDrop
     Film { dx: f32 }
+    /// Puts look `ix` of the menu on the photo; 0 is none.
+    PickLook { ix: u64 }
+    LookAmount { to: f64, last: bool }
     Copy
     Paste
     Reset
@@ -231,8 +232,14 @@ pub fn State.set_steps(mut s: State, move steps: Vec<Step>) {
 
 pub fn State.go(mut s: State, to: Screen) {
     s.menu = .None
-    if to is .Edit && s.active == 0 { return }
-    if to is .Edit && s.picked.len() > 1 {
+    if !(to is .Library) && s.active == 0 { return }
+    if s.screen is .Edit && !(to is .Edit) { s.wrap_up() }
+    if to is .Presets && !(s.screen is .Presets) {
+        s.shelf.original = false
+        s.screen = to
+        s.shelf_reveal()
+    }
+    if to is .Edit && s.screen is .Library && s.picked.len() > 1 {
         // "Edit first photo": the first selected one in the list.
         for k in s.shown { if s.picked.contains(k) { s.active = k
             break } }
@@ -243,9 +250,10 @@ pub fn State.go(mut s: State, to: Screen) {
 
 /// Keeps the open photo in step with the selection. Leaving a photo counts as Done for its crop.
 pub fn State.follow(mut s: State) {
-    let want = if s.screen is .Edit { s.active } else { 0 }
+    let want = if s.screen is .Library { 0 } else { s.active }
+    if s.screen is .Presets { s.lay_shelf() }
     if want == s.desk.key {
-        if s.screen is .Edit && want == 0 { s.screen = .Library }
+        if want == 0 { s.screen = .Library }
         return
     }
     s.wrap_up()
@@ -266,7 +274,7 @@ pub fn State.follow(mut s: State) {
     s.desk.edit = if s.edits.get_view(want) is .Some(e) { e.edit.clone() } else { Edit.new() }
     if want == 0 {
         s.todo.push(.ClosePhoto)
-        if s.screen is .Edit { s.screen = .Library }
+        s.screen = .Library
         return
     }
     s.todo.push(.OpenPhoto { key: want })
@@ -346,7 +354,12 @@ pub fn State.film_seen(s: State, more: f64) -> (u64, u64) {
 
 // ---- sizes ----
 
-pub fn State.panel_w(s: State) -> f32 { if s.narrow() { 280.0 } else { PANEL_W } }
+/// The panel beside the photo: adjustments in Edit, the list in Presets.
+pub fn State.panel_w(s: State) -> f32 {
+    if s.screen is .Presets { if s.narrow() { 264.0 } else { 348.0 } } else if s.narrow() { 280.0 } else { PANEL_W }
+}
+
+pub fn State.zoomed(s: State) -> bool { s.desk.zoom && s.screen is .Edit && !s.cropping() }
 
 /// The open photo's place: the whole picture is `w` by `h` points, and the part in view is `see`.
 @derive(Copy)
@@ -361,7 +374,7 @@ pub fn State.stage(s: State) -> Stage {
     let .Some(a) = s.asset(s.desk.key) else { return Stage { w: 1.0, h: 1.0, see: ui.Rect.new(0.0, 0.0, 1.0, 1.0) } }
     let g = s.desk.edit.geometry(a.w, a.h, s.cropping())
     let ratio = std.f64.clamp(g.w / std.f64.max(g.h, 0.001), 0.02, 50.0).to_f32()
-    let big: f32 = if s.desk.zoom && !s.cropping() { 2.0 } else { 1.0 }
+    let big: f32 = if s.zoomed() { 2.0 } else { 1.0 }
     let w = std.num.min(room.w - 2.0 * STAGE_PAD, (room.h - 2.0 * STAGE_PAD) * ratio) * big
     let h = w / ratio
     let see_w = std.num.min(w, room.w)
@@ -386,12 +399,13 @@ pub fn State.shot(s: State, scale: f32, before: bool) -> Option<Shot> {
     let pw = std.num.min(px(st.see.w * scale), w)
     let ph = std.num.min(px(st.see.h * scale), h)
     let part = Tile { x: std.num.min(std.f32.round(st.see.x * scale).to_u32(), w - pw), y: std.num.min(std.f32.round(st.see.y * scale).to_u32(), h - ph), w: pw, h: ph }
+    if s.screen is .Presets { return .Some(Shot { image: s.desk.image, edit: s.previewed(), whole: false, w, h, part }) }
     let plain = before || (s.desk.original && !s.cropping())
     let edit = if plain { s.desk.edit.shape_only() } else { s.desk.edit.clone() }
     .Some(Shot { image: s.desk.image, edit, whole: s.cropping(), w, h, part })
 }
 
-pub fn State.comparing(s: State) -> bool { s.desk.compare && !s.desk.original && !s.cropping() }
+pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit && !s.desk.original && !s.cropping() }
 
 // ---- controls ----
 
@@ -441,7 +455,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
     if kind is .Start {
         s.desk.grab = if s.cropping() { grab_crop(s.desk.edit.crop, x, y, w, h) }
             else if s.comparing() { .Divider }
-            else if s.desk.zoom { .Pan { x: s.desk.pan_x, y: s.desk.pan_y } } else { .None }
+            else if s.zoomed() { .Pan { x: s.desk.pan_x, y: s.desk.pan_y } } else { .None }
     }
     let dx = ((x - from_x) / w).to_f64()
     let dy = ((y - from_y) / h).to_f64()
@@ -553,19 +567,58 @@ priv fn State.drop_point(mut s: State, ix: u64) {
     s.commit("Remove curve point")
 }
 
+// ---- looks ----
+
+/// The looks to choose from. The photo's own is among them even when its preset was deleted.
+pub fn State.looks(s: State) -> Vec<Look> {
+    let out: Vec<Look> = []
+    let own = false
+    for p in s.presets {
+        if !(p.folder is .Looks) { continue }
+        let .Some(l) = p.edit.look.clone() else { continue }
+        if s.desk.edit.look is .Some(mine) && mine.id == l.id { own = true }
+        out.push(l)
+    }
+    if !own && s.desk.edit.look is .Some(mine) { out.push(mine.clone()) }
+    out
+}
+
+/// The menu entry of the photo's look, 0 for none.
+pub fn State.look_ix(s: State) -> u64 {
+    let .Some(mine) = s.desk.edit.look.clone() else { return 0 }
+    let all = s.looks()
+    for i in 0..all.len() { if all[i].id == mine.id { return i + 1 } }
+    0
+}
+
+priv fn State.pick_look(mut s: State, ix: u64) {
+    s.menu = .None
+    if ix == s.look_ix() || s.cropping() { return }
+    s.desk.original = false
+    let all = s.looks()
+    if ix > 0 && ix <= all.len() {
+        s.desk.edit.look = .Some(all[ix - 1].clone())
+        s.commit(all[ix - 1].name)
+    } else {
+        s.desk.edit.look = .None
+        s.commit("Remove look")
+    }
+}
+
 // ---- several photos ----
 
 /// The photos Paste goes to: the open one in Edit, the selection in Library.
 priv fn State.targets(s: State) -> Vec<u32> { if s.screen is .Edit { [s.desk.key] } else { s.chosen() } }
 
 /// Records `edits` and offers to undo them all at once.
-priv fn State.batch(mut s: State, keys: [u32], label: str, edits: [Edit], move text: str, mut cmds: ui.Cmds<Msg>) {
+fn State.batch(mut s: State, keys: [u32], label: str, edits: [Edit], move text: str, mut cmds: ui.Cmds<Msg>) {
     let was: Vec<(u32, Edit)> = []
     for k in keys { was.push((k, if s.edits.get_view(k) is .Some(e) { e.edit.clone() } else { Edit.new() })) }
-    let done = s.record(keys, label, edits)
+    let changed: Set<u32> = Set.new()
+    for k in s.record(keys, label, edits) { let _ = changed.insert(k) }
     let undo: Vec<Undo> = []
     for (k, edit) in was {
-        if done.contains(k) && s.edits.get_view(k) is .Some(e) { undo.push(Undo { key: k, at: e.at, edit: edit.clone() }) }
+        if changed.contains(k) && s.edits.get_view(k) is .Some(e) { undo.push(Undo { key: k, at: e.at, edit: edit.clone() }) }
     }
     if undo.is_empty() { s.say(move text, mut cmds) } else { s.say_undo(move text, move undo, mut cmds) }
 }
@@ -605,34 +658,6 @@ priv fn State.paste_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
     }
     let n = keys.len()
     s.batch(keys, "Paste edits", edits, "Pasted edits to ${photos_text(n)}", mut cmds)
-}
-
-/// The built-in presets' names are taken too; the presets themselves come with the Presets screen.
-priv const BUILT_IN: [str; 16] = ["clean daylight", "golden hour", "coastal cool", "deep greens", "soft pastel", "warm negative",
-    "faded slide", "cross blue", "expired roll", "silver", "high contrast", "soft gray", "red filter", "rain city", "low key", "matte evening"]
-
-/// Saves the open photo's settings, curve and look under the typed name.
-pub fn State.create_preset(mut s: State, move name: str, move fold: str, mut cmds: ui.Cmds<Msg>) {
-    if name.is_empty() {
-        s.album_error = "Enter a name to save it."
-        return
-    }
-    let id: u32 = 1
-    let taken = false
-    for b in BUILT_IN { if fold == b { taken = true } }
-    for p in s.presets {
-        id = std.num.max(id, p.id + 1)
-        if p.fold == fold { taken = true }
-    }
-    if taken {
-        s.album_error = "That name is taken. Try another."
-        return
-    }
-    let edit = Edit { preset: "", strength: 100.0, ..Edit.new().with_looks(s.desk.edit) }
-    s.todo.push(.SavePreset { id, name: name.clone(), text: edit.to_text() })
-    s.say("Saved $name", mut cmds)
-    s.presets.push(Preset { id, name: move name, fold: move fold, edit: move edit })
-    s.dialog = .None
 }
 
 // ---- messages ----
@@ -709,6 +734,13 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .PointDrop => if s.desk.point is .Some(i) { s.drop_point(i) }
         .Film { dx } => s.film_to(s.desk.film_x + dx.to_f64())
+        .PickLook { ix } => s.pick_look(ix)
+        .LookAmount { to, last } => {
+            let .Some(l) = s.desk.edit.look.clone() else { return }
+            s.desk.original = false
+            s.desk.edit.look = .Some(Look { amount: std.f64.clamp(std.f64.round(to), 0.0, 100.0), id: l.id.clone(), name: l.name.clone() })
+            if last { s.commit("${l.name} ${number(std.f64.round(to))}%") }
+        }
         .Copy => s.copy_edits(mut cmds)
         .Paste => if !s.cropping() { s.paste_edits(mut cmds) }
         .Reset => {

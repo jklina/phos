@@ -47,13 +47,22 @@ pub enum Sort { Newest, Oldest, Rating, Name }
 pub enum FlagFilter { Any, Picks, Unflagged, Rejected }
 
 @derive(Copy, Eq, Show)
-pub enum Menu { None, Flag, Sort, Shape }
+pub enum Menu {
+    None
+    Flag
+    Sort
+    Shape
+    Look
+    Folder
+    /// Rename and Delete on one preset's tile.
+    Tile { id: u32 }
+}
 
 @derive(Copy, Eq, Show)
-pub enum Screen { Library, Edit }
+pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, Keys }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Keys }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -89,9 +98,16 @@ pub enum Todo {
     ClosePhoto
     DropImage { image: u32 }
     SaveEdits { rows: Vec<EditRow> }
-    /// Folds the typed name, then calls `State.create_preset`.
+    /// Folds the typed name into `State.named`, for `State.create_preset`.
     NamePreset
-    SavePreset { id: u32, name: str, text: str }
+    /// The same for `State.rename_preset`.
+    NameAgain { id: u32 }
+    /// `look` numbers the look in `table`, when there is one.
+    SavePreset { id: u32, name: str, kind: u32, text: str, look: u32, table: Option<Table> }
+    RenamePreset { id: u32, name: str }
+    DropPreset { id: u32 }
+    /// Asks which files to import, then calls `State.take_files`.
+    ChooseFiles
 }
 
 pub enum Msg {
@@ -129,8 +145,14 @@ pub enum Msg {
     /// Opens one photo in Edit.
     OpenIn { key: u32 }
     Edit { do: EditMsg }
+    Preset { do: PresetMsg }
     UndoBatch
     PresetCreate
+    /// The typed name was folded, in `State.named`.
+    PresetNamed
+    PresetRename { id: u32 }
+    Import
+    ImportEnd
     Size { pt: f32 }
     Scroll { dy: f32 }
     ScrollTo { y: f64 }
@@ -187,9 +209,13 @@ pub struct State {
     pub album_back: bool = false
     /// For each own album in the Add to album dialog: 0 untouched, 1 checked, 2 unchecked.
     pub checks: Vec<u8> = []
+    /// A new preset's name, typed and folded, before it is made.
+    pub named: Option<(str, str)> = .None
 
     pub toast: str = ""
     pub toast_n: u32 = 0
+    /// The message offers to show the Presets screen.
+    pub toast_show: bool = false
     /// Shown until it stops being true, such as when changes can't be saved.
     pub trouble: str = ""
     pub prefs_n: u32 = 0
@@ -201,8 +227,12 @@ pub struct State {
     pub edits: Map<u32, Saved> = Map.new()
     pub edited: u64 = 0
     pub desk: Desk = Desk {}
-    /// The user's own presets, in the order they were made.
-    pub presets: Vec<Preset> = []
+    /// The built-in presets, then the user's in the order they were made.
+    pub presets: Vec<Preset> = built_in()
+    pub shelf: Shelf = Shelf.new()
+    pub intake: Intake = Intake.new()
+    /// The highest number any look has had.
+    pub last_look: u32 = 0
 
     pub target: f32 = 210.0
     pub side_toggled: bool = false
@@ -574,16 +604,17 @@ priv fn State.change(mut s: State, keys: [u32], to: Mark, part: Part) {
 pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
+    s.toast_show = false
     s.undo = []
     cmds.after(std.time.seconds(4), .ToastEnd { n: s.toast_n })
 }
 
-priv fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
+fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
     s.menu = .None
     s.album_back = dialog is .NewAlbum && s.dialog is .Albums
     if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
     s.dialog = dialog
-    if dialog is .NewAlbum | .NewPreset {
+    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } {
         s.album_name = ""
         s.album_error = ""
         cmds.focus(name_field())
@@ -594,6 +625,7 @@ priv fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) 
 pub fn State.say_undo(mut s: State, move text: str, move undo: Vec<Undo>, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
+    s.toast_show = false
     s.undo = move undo
     cmds.after(std.time.seconds(7), .ToastEnd { n: s.toast_n })
 }
@@ -691,6 +723,8 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
             s.desk.percent = .None
             s.desk.failed = true
         }
+    } else if ev.kind == EV_DROP {
+        s.intake.over = ev.status == 1 && s.can_import()
     } else if ev.kind == EV_INFO {
         s.info_key = ev.status
     } else if ev.kind == EV_NAMES {
@@ -719,6 +753,7 @@ pub fn State.resize(mut s: State, win: ui.Size) {
     if win == s.win { return }
     s.win = win
     s.relayout()
+    if s.screen is .Presets { s.lay_shelf() }
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -795,6 +830,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AlbumsSave => s.save_albums(mut cmds)
         .ToastEnd { n } => if n == s.toast_n {
             s.toast = ""
+            s.toast_show = false
             s.undo = []
         }
         .PrefsDue { n } => if n == s.prefs_n { s.todo.push(.SavePrefs) }
@@ -805,8 +841,13 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.go(.Edit)
         }
         .Edit { do } => s.on_edit(move do, mut cmds)
+        .Preset { do } => s.on_preset(do, mut cmds)
         .UndoBatch => s.undo_batch()
         .PresetCreate => s.todo.push(.NamePreset)
+        .PresetNamed => if s.named.take() is .Some(n) { s.create_preset(n.0.clone(), n.1.clone(), mut cmds) }
+        .PresetRename { id } => s.todo.push(.NameAgain { id })
+        .ImportEnd => s.end_import(mut cmds)
+        .Import => if s.can_import() && !s.cropping() { s.todo.push(.ChooseFiles) }
         .Size { pt } => {
             s.target = pt
             s.relayout()
@@ -843,7 +884,7 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
         let box = fit(w, h, ui.Size { w: 248.0, h: 220.0 })
         out.push(want(s, s.active, box.w, box.h, scale))
     }
-    if s.screen is .Edit {
+    if !(s.screen is .Library) {
         let (a, b) = s.film_seen(0.0)
         let (first, end) = s.film_seen(s.film_w().to_f64())
         for (from, to) in [(a, b), (b, end), (first, a)] {

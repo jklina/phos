@@ -15,7 +15,7 @@
 typedef struct {
     sl_recipe r;
     float look_min[3], look_max[3];
-    float look_n;
+    float look_n;   // steps; below 0 for a table of three curves
     uint32_t w, h, x, y;
 } job;
 
@@ -78,6 +78,7 @@ kernel void develop(texture2d<float> img [[texture(0)]],
                     texture2d<float, access::write> out [[texture(2)]],
                     constant Job &j [[buffer(0)]],
                     constant float *curve [[buffer(1)]],
+                    device const packed_float3 *line [[buffer(2)]],
                     uint2 gid [[thread_position_in_grid]]) {
     // 1. Geometry
     float2 v = (float2(gid + uint2(j.x, j.y)) + .5) / float2(j.w, j.h);
@@ -178,7 +179,15 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         float3 lo = float3(j.look_min[0], j.look_min[1], j.look_min[2]);
         float3 hi = float3(j.look_max[0], j.look_max[1], j.look_max[2]);
         float3 q = clamp((clamp(c, 0., 1.) - lo) / (hi - lo), 0., 1.);
-        c = mix(c, look.sample(smp3, (q * (j.look_n - 1) + .5) / j.look_n).rgb, j.look_amount);
+        float3 to;
+        if (j.look_n > 0) {
+            to = look.sample(smp3, (q * (j.look_n - 1) + .5) / j.look_n).rgb;
+        } else {
+            float3 at = q * (-j.look_n - 1);
+            uint3 a = min(uint3(at), uint3(-j.look_n - 2));
+            for (int i = 0; i < 3; i++) to[i] = mix(line[a[i]][i], line[a[i] + 1][i], at[i] - a[i]);
+        }
+        c = mix(c, to, j.look_amount);
     }
     // 18. Vignette
     float vg = smoothstep(.3, 1.05, length((v - .5) * 1.4142));
@@ -194,7 +203,8 @@ kernel void develop(texture2d<float> img [[texture(0)]],
 
 // ---- the device, photos and looks ----
 
-@interface SLLook : NSObject { @public id<MTLTexture> tex; float range[6]; uint32_t n; }
+// A cube in tex, or three curves in line.
+@interface SLLook : NSObject { @public id<MTLTexture> tex; id<MTLBuffer> line; float range[6]; uint32_t n; }
 @end
 @implementation SLLook
 @end
@@ -203,6 +213,7 @@ static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_queue;
 static id<MTLComputePipelineState> g_pso;
 static id<MTLTexture> g_no_look;
+static id<MTLBuffer> g_no_line;
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary<NSNumber *, id> *g_held;  // photos (MTLTexture) and looks (SLLook)
 static uint32_t g_last;
@@ -229,6 +240,7 @@ static BOOL ready(void) {
         if (!g_pso) { fprintf(stderr, "image engine: %s\n", e.localizedDescription.UTF8String ?: "no Metal device"); return; }
         g_queue = [g_dev newCommandQueue];
         g_no_look = cube_texture(1);
+        g_no_line = [g_dev newBufferWithLength:12 options:MTLResourceStorageModeShared];
     });
     return g_pso != nil;
 }
@@ -323,14 +335,19 @@ uint32_t sl_image_adopt(void *cgimage) {
 
 void sl_image_drop(uint32_t image) { if (g_held) drop(image); }
 
-uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t n, const float *range, uint64_t range_len) {
-    if (n < 2 || n > 129 || len != (uint64_t)n * n * n * 3 || range_len != 6 || !ready()) return 0;
+uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, const float *range, uint64_t range_len) {
+    if (n < 2 || (dims == 1 ? len != (uint64_t)n * 3 : dims != 3 || n > 129 || len != (uint64_t)n * n * n * 3)
+        || range_len != 6 || !ready()) return 0;
     for (int i = 0; i < 3; i++) if (!(range[i] < range[i + 3])) return 0;
     @autoreleasepool {
         SLLook *l = [SLLook new];
-        l->tex = cube_texture(n);
         l->n = n;
         memcpy(l->range, range, sizeof l->range);
+        if (dims == 1) {
+            l->line = [g_dev newBufferWithBytes:rgb length:len * sizeof(float) options:MTLResourceStorageModeShared];
+            return l->line ? hold(l) : 0;
+        }
+        l->tex = cube_texture(n);
         size_t cells = (size_t)n * n * n;
         __fp16 *px = malloc(cells * 8);
         if (!l->tex || !px) { free(px); return 0; }
@@ -357,17 +374,18 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, const sl_recipe 
     if (l) {
         memcpy(j.look_min, l->range, sizeof j.look_min);
         memcpy(j.look_max, l->range + 3, sizeof j.look_max);
-        j.look_n = l->n;
+        j.look_n = l->line ? -(float)l->n : l->n;
     } else {
         j.r.look_amount = 0;
     }
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
     [e setComputePipelineState:g_pso];
     [e setTexture:img atIndex:0];
-    [e setTexture:l ? l->tex : g_no_look atIndex:1];
+    [e setTexture:l && l->tex ? l->tex : g_no_look atIndex:1];
     [e setTexture:to atIndex:2];
     [e setBytes:&j length:sizeof j atIndex:0];
     [e setBytes:curve length:CURVE_STEPS * sizeof(float) atIndex:1];
+    [e setBuffer:l && l->line ? l->line : g_no_line offset:0 atIndex:2];
     NSUInteger tw = g_pso.threadExecutionWidth;
     [e dispatchThreads:MTLSizeMake(to.width, to.height, 1)
         threadsPerThreadgroup:MTLSizeMake(tw, g_pso.maxTotalThreadsPerThreadgroup / tw, 1)];

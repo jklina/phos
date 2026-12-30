@@ -10,7 +10,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 3 | Organize, and remember it | Built; needs the user's checks below |
 | 4 | Image engine | Done |
 | 5 | Edit screen | Built; needs the user's checks below |
-| 6 | Presets and imports | Not started |
+| 6 | Presets and imports | Built; needs the user's checks below |
 | 7 | Export | Not started |
 | 8 | Finish | Not started |
 
@@ -141,7 +141,7 @@ The shader is in `native/render.m`; the edit record, geometry and curve are in `
 - 2,500 px with every adjustment active: 3.5 to 5 ms typical, 6.7 ms at most, on the graphics chip of an M5 Pro. Copying the pixels out isn't counted.
 - Drawing in tiles gives exactly the same pixels as in one go, for large exports.
 
-Since milestone 5, photos opened in Edit keep more than 8 bits per channel; thumbnails use 8. 1D LUTs come with imports.
+Since milestone 5, photos opened in Edit keep more than 8 bits per channel; thumbnails use 8. 1D LUTs, added in milestone 6, are read from their own curves, not turned into a cube.
 
 ## 5. Edit screen
 
@@ -164,7 +164,7 @@ State and history are in `src/editing.blood`, the screen in `src/edit_view.blood
 - One slider step takes 6 ms typically and 9 ms at most in the main loop, on a 22-megapixel stock photo.
 - Opening a photo makes Photos report a change. Safelight reread the whole library each time; it now ignores changes that don't show.
 
-Differences from the mockup: the panel's bottom buttons are off while cropping; the Look section's menu and Import wait for milestone 6; saved presets are kept but can't be used until then.
+Differences from the mockup: the panel's bottom buttons are off while cropping; the Look section's menu and Import came with milestone 6.
 
 Open checks, for the user:
 - Edit a few real photos, quit, reopen: the edits are there and Photos shows no change.
@@ -180,6 +180,22 @@ The 16 built-in presets, saved presets, live tiles, strength, applying to many p
 - Applying a preset to 100 photos keeps the app responsive and undoes in one step.
 - Imported looks and presets are still there after a restart, even if the original file was deleted.
 - The user has tried a few of their own LUTs and Lightroom presets. The mockup's importer has only seen made-up files.
+
+### Results, 29 December 2026
+
+Import parsing is in `src/imports.blood`, presets and the screen's state in `src/presets.blood`, the screen in `src/presets_view.blood`. Imported color tables are stored in Safelight's own database.
+
+- 100 tests pass. Every LUT and Lightroom fixture gives the result in `fixtures/import-expected.json`, and the built-in presets are compared with `fixtures/presets.json`.
+- In the built app with stock photos: a LUT was imported in Edit and the app was force-quit. A relaunch from another folder, without the file, showed the look, its preset and the edited photo.
+- Applying a preset to 100 photos and saving it takes about 17 ms, and is one undo. For every photo of a large library it takes about 0.75 s, and the window waits.
+- The largest LUT size (129 steps, 58 MB as text) takes about 50 ms to read, 75 ms to save, and 160 ms to load for drawing.
+- The Mac's file dialog opened with the right settings. Files were handed to the drop code by a test program, which also confirmed that macOS picks the right view; nobody has dragged a real file yet.
+- An existing database gets one new column and one new table. This was tried on a copy of the user's.
+- Snapshots compared by eye with screens 11 and 09, and at the smallest window size.
+
+Choices the spec leaves open: importing one LUT while in Edit puts it on the open photo; a preset replaces all settings and the curve, but keeps the photo's look unless it brings its own; an entry in Looks changes only the look; deleting a look keeps it on photos that use it.
+
+Open checks, for the user: a few of their own LUTs and Lightroom presets, dragging a file from Finder, and Import with the file dialog.
 
 ## 7. Export
 

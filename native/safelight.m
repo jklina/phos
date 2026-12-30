@@ -70,6 +70,61 @@ void sl_photos_open_settings(void) {
         [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Photos"]];
 }
 
+// ---- dropped files ----
+
+// Lies behind the whole window, only to notice dragged files. Above Blood's own view it would
+// change how Blood draws.
+@interface SLDropView : NSView { @public BOOL on; } @end
+static NSMutableArray<NSString *> *g_files;
+
+@implementation SLDropView
+- (NSView *)hitTest:(NSPoint)p { return nil; }
+- (NSDictionary *)only { return @{NSPasteboardURLReadingFileURLsOnlyKey: @YES}; }
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)d {
+    if (!on || ![d.draggingPasteboard canReadObjectForClasses:@[NSURL.class] options:self.only]) return NSDragOperationNone;
+    sl_push_event((sl_event){.kind = SL_EV_DROP, .status = 1});
+    return NSDragOperationCopy;
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)d { return on ? NSDragOperationCopy : NSDragOperationNone; }
+- (void)draggingExited:(id<NSDraggingInfo>)d { sl_push_event((sl_event){.kind = SL_EV_DROP}); }
+- (void)draggingEnded:(id<NSDraggingInfo>)d { sl_push_event((sl_event){.kind = SL_EV_DROP}); }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)d {
+    NSArray<NSURL *> *urls = [d.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:self.only];
+    if (!on || !urls.count) return NO;
+    if (!g_files) g_files = [NSMutableArray new];
+    for (NSURL *u in urls) if (u.path) [g_files addObject:u.path];
+    sl_push_event((sl_event){.kind = SL_EV_FILES, .count = urls.count});
+    return YES;
+}
+@end
+
+extern void *blood_mac_nswindow(uint64_t host);
+
+void sl_drops_allow(uint64_t host, uint32_t allow) {
+    static __weak SLDropView *view;
+    NSView *all = host ? ((__bridge NSWindow *)blood_mac_nswindow(host)).contentView : nil;
+    if (!all) return;
+    if (view.superview != all) {
+        SLDropView *v = [[SLDropView alloc] initWithFrame:all.bounds];
+        v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [v registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+        [all addSubview:v positioned:NSWindowBelow relativeTo:nil];
+        view = v;
+    }
+    SLDropView *now = view;
+    now->on = allow != 0;
+}
+
+// Drags arrive on the main thread, which also calls this.
+uint32_t sl_file_next(uint8_t *out, uint64_t cap, uint64_t *len) {
+    if (!g_files.count) return 0;
+    const char *s = g_files[0].UTF8String;
+    *len = MIN(strlen(s), cap);
+    memcpy(out, s, *len);
+    [g_files removeObjectAtIndex:0];
+    return 1;
+}
+
 uint64_t sl_dev_text(uint32_t which, uint8_t *out, uint64_t cap) {
     if (!dev(@"stock")) return 0;  // never save a picture of the user's own photos
     const char *s = dev(@[@"snapshot", @"scene", @"data"][MIN(which, 2u)]).UTF8String;

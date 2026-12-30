@@ -9,12 +9,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("page", ui.Box.fill()) { mut v =>
                 if !s.open { connect(s, mut v) } else {
                     top_bar(s, mut v)
-                    if s.screen is .Edit { edit_screen(s, mut v) } else { library(s, mut v) }
+                    match s.screen { .Library => library(s, mut v), .Edit => edit_screen(s, mut v), .Presets => presets_screen(s, mut v) }
                     marking_keys(s, mut v)
                 }
             }
             if !s.toast.is_empty() || !s.trouble.is_empty() { toast(s, mut v) }
             if !(s.dialog is .None) { dialog(s, mut v) }
+            if s.intake.over { drop_here(mut v) }
         }
     }
     v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
@@ -144,11 +145,12 @@ priv fn library(s: State, mut v: ui.View<Msg>) {
     if s.picked.len() == 1 { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Edit { do: .Copy }) }
 }
 
-/// Shortcuts that work in Library and in Edit, except while cropping.
+/// Shortcuts that work on every screen, except while cropping.
 priv fn marking_keys(s: State, mut v: ui.View<Msg>) {
     if s.cropping() { return }
     v.key(.Char { ch: 'g' }, ui.Mods {}, .Go { to: .Library })
     v.key(.Char { ch: 'e' }, ui.Mods {}, .Go { to: .Edit })
+    v.key(.Char { ch: 'd' }, ui.Mods {}, .Go { to: .Presets })
     v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Edit { do: .Paste })
     for n in 0u8..6u8 { v.key(.Char { ch: 48 + n.to_u32() }, ui.Mods {}, .Rate { n }) }
     v.key(.Char { ch: 'p' }, ui.Mods {}, .SetFlag { flag: .Pick })
@@ -196,13 +198,12 @@ priv fn search_box(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// Library, Edit and Presets. Presets opens in a later milestone.
 priv fn tabs(s: State, mut v: ui.View<Msg>) {
     let well = v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 8.0 })
     v.row("tabs", ui.Box { w: .Hug, h: pt(32.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(2.0, 2.0), style: well }) { mut v =>
         tab(mut v, "library", "Library", s.screen is .Library, false, .Go { to: .Library })
         tab(mut v, "edit", "Edit", s.screen is .Edit, s.active == 0, .Go { to: .Edit })
-        tab(mut v, "presets", "Presets", false, true, .Noop)
+        tab(mut v, "presets", "Presets", s.screen is .Presets, s.active == 0, .Go { to: .Presets })
     }
 }
 
@@ -347,7 +348,7 @@ priv fn photos(s: State, mut v: ui.View<Msg>) {
         v.list("rows", ui.Box { pad: ui.Insets { left: PAD - EDGE, specified: true }, ..ui.Box.fill() }, at) { mut v =>
             for r in first..end { grid_row(s, mut v, r) }
         }
-        scroll_bar(s, mut v, view)
+        scroll_bar(mut v, view, s.grid.height, s.scroll, .Page { down: true }) { y => Msg.ScrollTo { y } }
     }
     v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
         match ev.kind {
@@ -364,6 +365,42 @@ priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
     }
 }
 
+/// Accent next to the photo; the active one among several also gets a white ring.
+fn chosen_ring(mut v: ui.View<Msg>, ring: bool) {
+    let out = v.style(ui.Style { bg: .Some(rgb(if ring { 0xffffff } else { ACCENT })), radius: 6.0 })
+    let inset = if ring { 0.0 } else { 1.0 }
+    v.col("ring", ui.Box { pad: ui.Insets.all(inset), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: out, ..ui.Box.fill() }) }
+    if ring {
+        let mid = v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 5.0 })
+        v.col("ring2", ui.Box { pad: ui.Insets.all(1.5), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: mid, ..ui.Box.fill() }) }
+    }
+}
+
+/// The round check button in a photo's corner.
+fn check(mut v: ui.View<Msg>, on: bool) {
+    v.col("check", ui.Box { pad: ui.Insets.all(EDGE + 6.0), ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if on { rgb(ACCENT) } else { ui.Color.from_rgb(BG, 0.8) }), border_w: 1.5, border: .Some(rgb(0xffffff)), corners: .Circle })
+        v.col("dot", ui.Box { align: .Center, justify: .Center, style: st, ..fixed(24.0, 24.0) }) { mut v =>
+            if on { glyph(mut v, "tick", "checkmark", 14.0, 11.0, ON_ACCENT) }
+        }
+    }
+}
+
+/// Clicks on a photo that select: the check button and ⌘ toggle, ⇧ extends, twice opens Edit.
+fn pick_on_click(mut v: ui.View<Msg>, key: u32) {
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind {
+            .Down { button, clicks } if button is .Left => {
+                let corner = ev.x < EDGE + 34.0 && ev.y < EDGE + 34.0
+                if clicks == 2 && !corner && !ev.mods.cmd && !ev.mods.shift { return .Send(Msg.OpenIn { key }) }
+                let how: How = if ev.mods.cmd || corner { .Toggle } else if ev.mods.shift { .Range } else { .Only }
+                .Send(Msg.Pick { key, how })
+            }
+            _ => .Pass
+        }
+    }
+}
+
 priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     let key = s.shown[i]
     let on = s.picked.contains(key)
@@ -371,17 +408,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     let over = v.hover_within(v.id_at("tile", key.to_u64()))
     v.col_at("tile", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug }) { mut v =>
         v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
-            if on {
-                // Accent next to the photo; the active one among several also gets a white ring.
-                let ring = many && key == s.active
-                let out = v.style(ui.Style { bg: .Some(rgb(if ring { 0xffffff } else { ACCENT })), radius: 6.0 })
-                let inset = if ring { 0.0 } else { 1.0 }
-                v.col("ring", ui.Box { pad: ui.Insets.all(inset), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: out, ..ui.Box.fill() }) }
-                if ring {
-                    let mid = v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 5.0 })
-                    v.col("ring2", ui.Box { pad: ui.Insets.all(1.5), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: mid, ..ui.Box.fill() }) }
-                }
-            }
+            if on { chosen_ring(mut v, many && key == s.active) }
             v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
                 let under = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 })
                 let dim = v.style(ui.Style { opacity: if s.mark(key).flag is .Reject { 0.4 } else { 1.0 } })
@@ -389,26 +416,9 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
                     v.col("dim", ui.Box { style: dim, ..fixed(w, h) }) { mut v => picture(s, mut v, key, w, h) }
                 }
             }
-            if (over || many) && (over || on) {
-                v.col("check", ui.Box { pad: ui.Insets.all(EDGE + 6.0), ..ui.Box.fill() }) { mut v =>
-                    let st = v.style(ui.Style { bg: .Some(if on { rgb(ACCENT) } else { ui.Color.from_rgb(BG, 0.8) }), border_w: 1.5, border: .Some(rgb(0xffffff)), corners: .Circle })
-                    v.col("dot", ui.Box { align: .Center, justify: .Center, style: st, ..fixed(24.0, 24.0) }) { mut v =>
-                        if on { glyph(mut v, "tick", "checkmark", 14.0, 11.0, ON_ACCENT) }
-                    }
-                }
-            }
+            if (over || many) && (over || on) { check(mut v, on) }
         }
-        v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
-            match ev.kind {
-                .Down { button, clicks } if button is .Left => {
-                    let corner = ev.x < EDGE + 34.0 && ev.y < EDGE + 34.0
-                    if clicks == 2 && !corner && !ev.mods.cmd && !ev.mods.shift { return .Send(Msg.OpenIn { key }) }
-                    let how: How = if ev.mods.cmd || corner { .Toggle } else if ev.mods.shift { .Range } else { .Only }
-                    .Send(Msg.Pick { key, how })
-                }
-                _ => .Pass
-            }
-        }
+        pick_on_click(mut v, key)
         v.describe_image(spoken(s, key, i))
         v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         under(s, mut v, key, w)
@@ -458,21 +468,22 @@ priv fn under(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
 
 const BAR_W: f32 = 12.0
 
-/// A draggable scroll bar: a library can be thousands of rows long.
-priv fn scroll_bar(s: State, mut v: ui.View<Msg>, view: f32) {
-    let most = s.grid.max_scroll(view.to_f64())
+/// A draggable scroll bar for a list `height` tall, seen through `view`: a library can be thousands
+/// of rows long.
+fn scroll_bar(mut v: ui.View<Msg>, view: f32, height: f64, scroll: f64, page: Msg, send: f64 -> Msg) {
+    let most = height - view.to_f64()
     if most <= 0.0 { return }
-    let knob = std.num.max(36.0, (view.to_f64() * view.to_f64() / s.grid.height).to_f32())
-    let y = ((view - knob).to_f64() * s.scroll / most).to_f32()
+    let knob = std.num.max(36.0, (view.to_f64() * view.to_f64() / height).to_f32())
+    let y = ((view - knob).to_f64() * scroll / most).to_f32()
     v.row("bar", ui.Box { justify: .End, ..ui.Box.fill() }) { mut v =>
         let over = v.hover_within(v.scope_id().child("track"))
         v.stack("track", fixed(BAR_W, view)) { mut v =>
-            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()) }), .Page { down: true })
+            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()) }), page.clone())
             v.describe_label("Scroll")
             v.on_drag { ev =>
                 if ev.kind is .Cancel { return .None }
                 let part = ui.clamp01((ev.y - ev.rect.y - knob / 2.0) / (view - knob))
-                .Some(Msg.ScrollTo { y: part.to_f64() * most })
+                .Some(send(part.to_f64() * most))
             }
             let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, if over { 0.5 } else { 0.25 })), corners: .Capsule })
             v.col("knob", ui.Box { pad: ui.Insets { left: 3.0, top: y, specified: true }, ..ui.Box.fill() }) { mut v =>
@@ -533,7 +544,7 @@ priv fn fact(mut v: ui.View<Msg>, name: str, value: str) {
     }
 }
 
-/// What can be done with the selection. Presets arrive with milestone 6.
+/// What can be done with the selection.
 priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
     v.row("flags", ui.Box { gap: 8.0 }) { mut v =>
         button(mut v, "a", "Pick", ButtonLook { symbol: "flag", fill: true, lit: s.all_flagged(.Pick) }, .FlipFlag { flag: .Pick })
@@ -541,7 +552,7 @@ priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
     }
     v.spacer("gap3", .Fill, pt(0.0))
     button(mut v, "edit", if one { "Edit photo" } else { "Edit first photo" }, ButtonLook { primary: true, fill: true }, .Go { to: .Edit })
-    button(mut v, "preset", "Apply a preset", ButtonLook { off: true, fill: true }, .Noop)
+    button(mut v, "preset", "Apply a preset", ButtonLook { fill: true }, .Go { to: .Presets })
     button(mut v, "album", "Add to album", ButtonLook { fill: true }, .Ask { dialog: .Albums })
     button(mut v, "fav", if s.all_favorite() { "Remove from favorites" } else { "Add to favorites" }, ButtonLook { fill: true }, .FlipFavorite)
     v.row("copy", ui.Box { gap: 8.0 }) { mut v =>

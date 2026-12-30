@@ -1,0 +1,310 @@
+/// Reads `.cube` LUTs and Lightroom `.xmp` presets. The rules and messages are in `docs/import.md`.
+/// Files come from anywhere, so nothing in them is trusted: sizes are checked against what is there.
+namespace safelight
+
+/// Why a file can't be used, in words for the user.
+pub enum Refused { Because { why: str } }
+
+/// A color table: `n` steps per side with red changing fastest, or with `dims` 1 one curve per
+/// channel. `range` is the input for the first and last step: three minimums, then three maximums.
+@derive(Eq, Show)
+pub struct Table { pub dims: u32, pub n: u32, pub range: Vec<f32>, pub rgb: Vec<f32> }
+
+/// A Lightroom preset. `name` may be empty; `left_out` names what Safelight can't do.
+pub struct Found { pub name: str, pub edit: Edit, pub left_out: Vec<str> }
+
+pub const FILE_MAX: u64 = 80_000_000
+
+/// "a/b/Teal.v2.CUBE" as "Teal.v2" and "cube".
+pub fn file_parts(path: str) -> (str, str) {
+    let bytes = std.bytes.of_str(path)
+    let b = bytes.view_of()
+    let from: u64 = 0
+    let dot = b.len()
+    for i in 0..b.len() {
+        if b[i] == '/' { from = i + 1
+            dot = b.len() } else if b[i] == '.' { dot = i }
+    }
+    if dot <= from { dot = b.len() }
+    let ext = if dot < b.len() { std.text.lower(path[dot + 1..path.len()]) } else { "" }
+    let name = std.text.trim(path[from..dot])
+    (if name.is_empty() { "Untitled" } else { name.clone() }, ext)
+}
+
+priv fn is_blank(b: u8) -> bool { b <= 32 }
+
+/// Leaves out the mark some editors put at the start of a text file.
+priv fn without_mark(b: [u8]) -> [u8] from { b } { if b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { b[3..b.len()] } else { b } }
+
+priv fn number_in(b: [u8]) -> f64 {
+    let from: u64 = if b.len() > 1 && b[0] == '+' { 1 } else { 0 }
+    std.num.parse_f64_bytes(b[from..b.len()]) ?? std.f64.NAN
+}
+
+// ---- .cube ----
+
+pub fn read_cube(file: [u8]) -> Table fails { Refused } {
+    let b = without_mark(file)
+    let size3: f64 = 0.0
+    let size1: f64 = 0.0
+    let range: [f64; 6] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    let rgb: Vec<f32> = []
+    let at: u64 = 0
+    while at < b.len() {
+        // The line's first four words are all that counts.
+        let word: [(u64, u64); 4] = [(0, 0), (0, 0), (0, 0), (0, 0)]
+        let words: u64 = 0
+        while at < b.len() && b[at] != 10 && b[at] != 13 {
+            if is_blank(b[at]) { at += 1
+                continue }
+            let from = at
+            while at < b.len() && !is_blank(b[at]) { at += 1 }
+            if words < 4 { word[words] = (from, at) }
+            words += 1
+        }
+        at += 1
+        if words == 0 { continue }
+        let first = b[word[0].0..word[0].1]
+        let c = first[0]
+        if c == '#' { continue }
+        if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' {
+            if words < 3 { fail .Because { why: "It contains a damaged color row." } }
+            for i in 0u64..3u64 {
+                let v = number_in(b[word[i].0..word[i].1]).to_f32()
+                if !std.f32.is_finite(v) { fail .Because { why: "It contains a damaged color row." } }
+                rgb.push(v)
+            }
+            continue
+        }
+        let nums: [f64; 3] = [std.f64.NAN, std.f64.NAN, std.f64.NAN]
+        for i in 1u64..4u64 { if i < words { nums[i - 1] = number_in(b[word[i].0..word[i].1]) } }
+        let key = std.text.lower(std.text.from_utf8_lossy(first))
+        if key == "lut_3d_size" { size3 = nums[0] } else if key == "lut_1d_size" { size1 = nums[0] }
+        else if key == "domain_min" { for i in 0u64..3u64 { range[i] = nums[i] } }
+        else if key == "domain_max" { for i in 0u64..3u64 { range[i + 3] = nums[i] } }
+        else if key == "lut_3d_input_range" || key == "lut_1d_input_range" {
+            for i in 0u64..3u64 { range[i] = nums[0]
+                range[i + 3] = nums[1] }
+        }
+    }
+    if size1 != 0.0 && size3 != 0.0 { fail .Because { why: "It combines two tables in one file, which isn’t supported yet." } }
+    let solid = size3 != 0.0
+    let size = if solid { size3 } else { size1 }
+    if size == 0.0 { fail .Because { why: "It doesn’t look like a .cube LUT." } }
+    if !(size >= 2.0) || size > if solid { 129.0 } else { 16_000_000.0 } || std.f64.floor(size) != size { fail .Because { why: "Its table size isn’t supported." } }
+    let n = size.to_u64()
+    if rgb.len() != 3 * if solid { n * n * n } else { n } { fail .Because { why: "It is incomplete: some color rows are missing." } }
+    let ends: Vec<f32> = []
+    for v in range { ends.push(v.to_f32()) }
+    for i in 0u64..3u64 {
+        if !(ends[i] < ends[i + 3]) || !std.f32.is_finite(ends[i]) || !std.f32.is_finite(ends[i + 3]) { fail .Because { why: "Its color range isn’t valid." } }
+    }
+    Table { dims: if solid { 3 } else { 1 }, n: n.to_u32(), range: ends, rgb }
+}
+
+// ---- Lightroom ----
+
+const CRS: str = "http://ns.adobe.com/camera-raw-settings/1.0/"
+const RDF: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+
+/// The Lightroom settings of a file: plain ones by name, and the items of those that are lists.
+priv struct XmpSheet { plain: Map<str, str>, lists: Map<str, Vec<str>>, filled: Set<str> }
+
+/// A setting written as an element, while it is being read; `depth` is 0 for none.
+priv struct XmpPart { name: str = "", depth: u64 = 0, text: str = "", children: u64 = 0, items: Vec<str> = [] }
+
+priv struct Binding { prefix: str, uri: str, depth: u64 }
+
+priv fn uri_of(names: [Binding], prefix: str) -> str {
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        if names[i].prefix == prefix { return names[i].uri.clone() }
+    }
+    ""
+}
+
+/// Only descriptions directly inside `rdf:RDF` count: nested ones belong to embedded profiles and masks.
+priv fn read_sheet(file: [u8]) -> XmpSheet fails { xml.Error, Refused } {
+    let damaged = "The file is damaged or isn’t a Lightroom preset."
+    let scan = xml.Scanner.with_options(xml.Options { max_token_bytes: FILE_MAX })
+    scan.push(without_mark(file))
+    scan.finish()
+    let sheet = XmpSheet { plain: Map.new(), lists: Map.new(), filled: Set.new() }
+    let names: Vec<Binding> = []
+    // Every open element's written name, and whether it is rdf:RDF.
+    let open: Vec<(str, bool)> = []
+    let roots: u64 = 0
+    let desc: u64 = 0  // the depth of the description being read, 0 for none
+    let part = XmpPart {}
+    loop {
+        let .Token { token } = scan.next()? else { break }
+        let buf = scan.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                let depth = open.len() + 1
+                if depth == 1 { roots += 1 }
+                let at = token.attrs(buf)
+                while at.next(buf) is .Some(a) {
+                    let q = std.text.from_utf8_lossy(a.qualified(buf))
+                    if q == "xmlns" { names.push(Binding { prefix: "", uri: a.value(buf), depth }) }
+                        else if q.starts_with("xmlns:") { names.push(Binding { prefix: q[6..q.len()].clone(), uri: a.value(buf), depth }) }
+                }
+                let uri = uri_of(names, std.text.from_utf8_lossy(token.prefix(buf)))
+                let local = std.text.from_utf8_lossy(token.local(buf))
+                if part.depth != 0 {
+                    if depth == part.depth + 1 { part.children += 1 }
+                    if uri == RDF && local == "li" { part.items.push("") }
+                } else if desc != 0 && depth == desc + 1 && uri == CRS {
+                    part = XmpPart { name: local.clone(), depth }
+                } else if desc == 0 && uri == RDF && local == "Description" && !open.is_empty() && open[open.len() - 1].1 {
+                    desc = depth
+                    let each = token.attrs(buf)
+                    while each.next(buf) is .Some(a) {
+                        let prefix = std.text.from_utf8_lossy(a.prefix(buf))
+                        if !prefix.is_empty() && uri_of(names, prefix) == CRS { sheet.plain.insert(std.text.from_utf8_lossy(a.local(buf)), a.value(buf)) }
+                    }
+                }
+                open.push((std.text.from_utf8_lossy(token.qualified(buf)), uri == RDF && local == "RDF"))
+            }
+            .EndTag => {
+                if open.is_empty() || open[open.len() - 1].0 != std.text.from_utf8_lossy(token.qualified(buf)) { fail .Because { why: damaged } }
+            }
+            .Text | .Cdata => {
+                let text = if token.kind is .Cdata { std.text.from_utf8_lossy(token.content(buf)) } else { xml.decode(token.content(buf)) }
+                if open.is_empty() && !std.text.trim(text).is_empty() { fail .Because { why: damaged } }
+                if part.depth != 0 {
+                    if part.items.is_empty() { part.text.push(text) } else {
+                        let last = part.items.len() - 1
+                        part.items[last].push(text)
+                    }
+                }
+            }
+            _ => {}
+        }
+        if token.kind is .EndTag | .EmptyTag {
+            let depth = open.len()
+            if part.depth == depth {
+                let p = std.mem.replace(mut part, XmpPart {})
+                if p.children == 0 { sheet.plain.insert(p.name.clone(), std.text.trim(p.text).clone()) } else { let _ = sheet.filled.insert(p.name.clone()) }
+                sheet.lists.insert(p.name.clone(), [std.text.trim(t).clone() for t in p.items])
+            }
+            if desc == depth { desc = 0 }
+            open.truncate(depth - 1)
+            names.retain { n => n.depth < depth }
+        }
+    }
+    if !open.is_empty() || roots != 1 { fail .Because { why: damaged } }
+    sheet
+}
+
+priv fn XmpSheet.number(s: XmpSheet, key: str) -> f64 {
+    let .Some(text) = s.plain.get_view(key) else { return std.f64.NAN }
+    number_in(std.bytes.of_str(std.text.trim(text)).view_of())
+}
+
+/// True when the setting is there and isn't 0.
+priv fn XmpSheet.on(s: XmpSheet, keys: [str]) -> bool {
+    for k in keys {
+        let x = s.number(k)
+        if std.f64.is_finite(x) && x != 0.0 { return true }
+    }
+    false
+}
+
+priv fn XmpSheet.text(s: XmpSheet, key: str) -> str { if s.plain.get_view(key) is .Some(t) { t.to_owned() } else { "" } }
+
+/// A tone curve's points, 0-1, in order and at least a step apart.
+priv fn XmpSheet.points(s: XmpSheet, key: str) -> Vec<CurvePoint> {
+    let all: Vec<CurvePoint> = []
+    let .Some(items) = s.lists.get_view(key) else { return all }
+    for text in items {
+        let xy: Vec<f64> = []
+        for word in std.text.split(text.clone(), ",") { xy.push(number_in(std.bytes.of_str(std.text.trim(word)).view_of()) / 255.0) }
+        if xy.len() != 2 || !std.f64.is_finite(xy[0]) || !std.f64.is_finite(xy[1]) { continue }
+        all.push(CurvePoint { x: std.f64.clamp(xy[0], 0.0, 1.0), y: std.f64.clamp(xy[1], 0.0, 1.0) })
+    }
+    all.sort_by { (a: CurvePoint, b: CurvePoint) -> std.Ordering => if a.x < b.x { .Less } else if a.x > b.x { .Greater } else { .Equal } }
+    let out: Vec<CurvePoint> = []
+    for p in all { if out.is_empty() || p.x - out[out.len() - 1].x > 0.004 { out.push(p) } }
+    out
+}
+
+priv fn bent(pts: [CurvePoint]) -> bool {
+    if pts.len() < 2 { return false }
+    for p in pts { if std.f64.abs(p.x - p.y) > 0.004 { return true } }
+    false
+}
+
+/// Lightroom's names for settings 0-19, in the order of `edit.blood`.
+const LIGHTROOM: [str; 20] = ["Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012",
+    "IncrementalTemperature", "IncrementalTint", "Vibrance", "Saturation", "Clarity2012", "Dehaze", "Sharpness", "LuminanceSmoothing",
+    "PostCropVignetteAmount", "GrainAmount", "SplitToningShadowHue", "SplitToningShadowSaturation", "SplitToningHighlightHue", "SplitToningHighlightSaturation"]
+
+priv fn lightroom_key(ix: u64) -> str {
+    if ix < MIXER { return LIGHTROOM[ix].clone() }
+    let part = match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Luminance" }
+    "${part}Adjustment${COLORS[(ix - MIXER) / 3]}"
+}
+
+pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
+    let s = try { read_sheet(file)? } catch {
+        xml.Error.Malformed { .. } | xml.Error.Truncated { .. } | xml.Error.TooLarge { .. } | xml.Error.TooManyAttributes { .. } | xml.Error.WrongState { .. } =>
+            fail .Because { why: "The file is damaged or isn’t a Lightroom preset." }
+        _ => ?
+    }
+    if s.plain.is_empty() && s.lists.is_empty() { fail .Because { why: "It has no Lightroom settings in it." } }
+    let e = Edit.new()
+    let used = false
+    for ix in 0..SETTINGS {
+        let x = s.number(lightroom_key(ix))
+        if !std.f64.is_finite(x) { continue }
+        used = true
+        e.set(ix, if ix == SHARPEN { x / 1.5 } else { x })
+    }
+    if std.text.lower(s.text("ConvertToGrayscale")) == "true" || std.text.contains(std.text.lower(s.text("Treatment")), "black") {
+        used = true
+        e.set(SATURATION, -100.0)
+        for i in 0..COLORS.len() {
+            let x = s.number("GrayMixer${COLORS[i]}")
+            if std.f64.is_finite(x) && x != 0.0 { e.set(MIXER + i * 3 + 2, x) }
+        }
+    }
+    let curve = s.points("ToneCurvePV2012")
+    if !curve.is_empty() { used = true }
+    if bent(curve) { e.curve = move curve }
+
+    let out: Vec<str> = []
+    if s.plain.get_view("Temperature") is .Some(_) { out.push("fixed white balance") }
+    if s.on(["Texture"]) { out.push("texture") }
+    if s.on(["ParametricShadows", "ParametricDarks", "ParametricLights", "ParametricHighlights"]) { out.push("curve region sliders") }
+    if bent(s.points("ToneCurvePV2012Red")) || bent(s.points("ToneCurvePV2012Green")) || bent(s.points("ToneCurvePV2012Blue")) { out.push("red, green and blue curves") }
+    if s.on(["ColorGradeMidtoneSat", "ColorGradeGlobalSat"]) { out.push("midtone and global color grading") }
+    if s.on(["ColorGradeShadowLum", "ColorGradeMidtoneLum", "ColorGradeHighlightLum", "ColorGradeGlobalLum"]) { out.push("color grading brightness") }
+    for name in s.filled.items_view() { if name.ends_with("Corrections") && !out.contains("masks") { out.push("masks") } }
+    let profile = s.plain.get_view("RGBTable") is .Some(_)
+    if profile || s.lists.get_view("Look") is .Some(_) { out.push("the Adobe profile") }
+    if s.text("LensProfileEnable") == "1" { out.push("lens correction") }
+
+    if !used {
+        if profile || s.text("PresetType") == "Look" { fail .Because { why: "It is an Adobe profile, not a preset. Only presets can be imported." } }
+        fail .Because { why: "It has no settings Safelight can use. It may be from an older Lightroom version." }
+    }
+    if e.is_plain() {
+        if out.is_empty() { fail .Because { why: "It doesn’t change anything." } }
+        fail .Because { why: "It only changes things Safelight doesn’t support yet: ${listed(out)}." }
+    }
+    let name = s.text("Name")
+    if s.lists.get_view("Name") is .Some(l) && !l.is_empty() && !l[0].is_empty() { name = l[0].clone() }
+    Found { name: std.text.trim(name).clone(), edit: e, left_out: out }
+}
+
+/// "texture, the Adobe profile"
+pub fn listed(items: [str]) -> str {
+    let out = ""
+    for t in items {
+        if !out.is_empty() { out.push(", ") }
+        out.push(t)
+    }
+    out
+}

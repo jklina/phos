@@ -219,11 +219,11 @@ test "a preset name can be used once, and built-in names not at all" {
     edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     s.create_preset("Golden Hour", "golden hour", mut cmds)
-    assert s.presets.is_empty() && !s.album_error.is_empty()
+    assert s.presets.len() == 16 && !s.album_error.is_empty()
     s.create_preset("Mine", "mine", mut cmds)
-    assert s.presets.len() == 1 && s.presets[0].edit.p[CONTRAST] == 20.0 && s.toast == "Saved Mine"
+    assert s.presets.len() == 17 && s.presets[16].edit.p[CONTRAST] == 20.0 && s.toast == "Saved Mine"
     s.create_preset("MINE", "mine", mut cmds)
-    assert s.presets.len() == 1
+    assert s.presets.len() == 17
 }
 
 test "in Edit, ratings go to the open photo only" {

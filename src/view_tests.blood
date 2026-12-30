@@ -281,3 +281,31 @@ test "crop by keyboard and mouse, with every tool on screen drawing" {
     assert r.s.desk.original
     r.show()
 }
+
+test "the Presets screen works with the mouse" {
+    let s = shelf_of(40)
+    teal(mut s, "Teal")
+    tell(mut s, .ImportEnd)
+    let r = Rig.new(s)
+    // Looks come first: a title, then the tile.
+    r.click(60.0, TOP_H + SHELF_TOP + 60.0)
+    assert r.s.shelf.chosen == r.s.presets[16].id
+    r.send(.Wheel { x: 100.0, y: 500.0, dy: 200.0 })
+    assert r.s.shelf.scroll == 200.0
+    r.click(60.0, 400.0)
+    assert r.s.shelf.chosen >= BUILT_IN_ID
+    r.key(.Right, ui.Mods { shift: true })
+    r.key(.Left, ui.Mods { shift: true })
+    r.key(.Left, ui.Mods { shift: true })
+    assert r.s.screen is .Presets && r.s.picked.len() == 2
+    r.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    assert r.s.picked.len() == 40
+    r.key(.Escape, ui.Mods {})
+    assert r.s.picked.len() == 1
+    r.key(.Char { ch: 'g' }, ui.Mods {})
+    assert r.s.screen is .Library
+    r.key(.Char { ch: 'd' }, ui.Mods {})
+    assert r.s.screen is .Presets
+    r.key(.Char { ch: 'r' }, ui.Mods {})
+    assert r.s.screen is .Edit && r.s.cropping()
+}

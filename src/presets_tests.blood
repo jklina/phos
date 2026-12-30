@@ -1,0 +1,144 @@
+namespace safelight
+
+priv fn hue() -> u64 { setting_named("hiHue") ?? 0 }
+
+priv fn shelf_of(n: u32) -> State {
+    let s = photos_for_edit(n)
+    s.only(n)
+    tell(mut s, .Go { to: .Presets })
+    s.set_steps([])
+    s
+}
+
+priv fn pre(mut s: State, move m: PresetMsg) { tell(mut s, .Preset { do: move m }) }
+
+priv fn teal(mut s: State, name: str) { s.add_import(name, std.text.lower(name), Edit.new(), [], .Some(Table { dims: 1, n: 2, range: [], rgb: [] })) }
+
+test "the built-in presets are the ones in the fixture" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("fixtures/presets.json")?
+        let all = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+        let ours = built_in()
+        let list = all.field("presets")?
+        let n: u64 = 0
+        while list.next_elem()? is .Some(x) {
+            let want = Edit.new()
+            read_settings(x.field("settings")?, mut want)?
+            if x.opt_field("curve")? is .Some(points) {
+                want.curve = []
+                let c = points
+                while c.next_elem()? is .Some(p) { want.curve.push(CurvePoint { x: p.index(0)?.as_f64()?, y: p.index(1)?.as_f64()? }) }
+            }
+            assert ours[n].name == x.field("name")?.as_str()? && ours[n].folder.title() == x.field("group")?.as_str()?
+            assert ours[n].edit == want
+            n += 1
+        }
+        assert n == 16 && ours.len() == 16 && ours[1].id == GOLDEN_HOUR && ours[1].name == "Golden Hour"
+    }
+}
+
+test "applying at half strength halves settings and curve, not hues, and keeps the crop" {
+    let e = Edit { angle: 3.0, flip: true, ..Edit.new() }
+    e.set(BLACKS, 50.0)
+    let p = Preset { id: 1, name: "P", fold: "p", edit: Edit.new() }
+    p.edit.set(CONTRAST, 15.0)
+    p.edit.set(hue(), 40.0)
+    p.edit.curve = [CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 1.0 }]
+    p.edit.look = .Some(Look { id: "4", name: "teal", amount: 80.0 })
+    let half = e.applied(p, 50.0)
+    assert half.p[CONTRAST] == 7.5 && half.p[hue()] == 40.0 && half.p[BLACKS] == 0.0
+    assert std.f64.abs(half.curve[0].y - 0.1) < 1.0e-9 && half.angle == 3.0 && half.flip
+    assert half.look is .Some(l) && l.amount == 40.0 && half.preset == "P" && half.strength == 50.0
+    // A look alone leaves the settings; a preset without a look leaves the look.
+    let only = e.applied(Preset { folder: .Looks, ..p.clone() }, 100.0)
+    assert only.p[BLACKS] == 50.0 && only.p[CONTRAST] == 0.0 && only.look is .Some(l) && l.amount == 80.0
+    assert half.applied(built_in()[0], 100.0).look is .Some(l) && l.id == "4"
+}
+
+test "trying a preset changes nothing; applying is one step per photo and one undo" {
+    let s = shelf_of(400)
+    let _ = saves(mut s)
+    pre(mut s, .Choose { id: BUILT_IN_ID + 3 })
+    pre(mut s, .Strength { to: 60.0 })
+    assert s.edits.is_empty() && saves(mut s).is_empty() && s.desk.edit.is_plain() && !s.previewed().is_plain()
+    pre(mut s, .Original)
+    assert s.previewed().is_plain()
+    pre(mut s, .AllOrOne)
+    assert s.all_picked()
+    pre(mut s, .Apply)
+    let rows = saves(mut s)
+    assert rows.len() == 400 && rows[0].label == "Deep Greens 60%" && s.edited == 400
+    assert s.toast == "Applied Deep Greens to 400 photos" && s.desk.edit.preset == "Deep Greens"
+    tell(mut s, .UndoBatch)
+    assert s.edited == 0 && s.desk.edit.is_plain()
+    pre(mut s, .AllOrOne)
+    assert s.picked.len() == 1
+}
+
+test "only what is in view gets a tile, and the list ends where it should" {
+    let s = shelf_of(5)
+    assert s.shelf.scroll == 0.0 && s.tiles_seen().len() < 16
+    pre(mut s, .Scroll { dy: 1.0e7 })
+    let seen = s.tiles_seen()
+    assert seen[seen.len() - 1] == 15 && !seen.contains(0)
+    pre(mut s, .Only { ix: 3 })
+    assert s.shelf.only == .Some(Folder.Mono) && s.shelf.scroll == 0.0
+    for ix in s.tiles_seen() { assert s.presets[ix].folder is .Mono }
+    tell(mut s, .Go { to: .Library })
+    assert s.tiles_seen().is_empty() && s.desk.key == 0
+}
+
+test "imports get free names, new numbers, and are chosen" {
+    let s = shelf_of(5)
+    s.last_look = 7
+    teal(mut s, "Teal")
+    teal(mut s, "Teal")
+    s.add_import("Golden Hour", "golden hour", built_in()[1].edit.clone(), ["Texture"], .None)
+    let n = s.presets.len()
+    assert s.presets[n - 2].name == "Teal 2" && s.presets[n - 1].name == "Golden Hour 2" && s.last_look == 9
+    assert s.presets[n - 2].edit.look is .Some(l) && l.id == "9" && l.name == "Teal 2"
+    tell(mut s, .ImportEnd)
+    // Something was left out, so there is a list instead of a message.
+    assert s.dialog is .Imported && s.shelf.chosen == s.presets[n - 3].id && !s.can_import()
+    // The newest look is first among the looks.
+    let looks = s.looks()
+    assert looks.len() == 2 && looks[0].name == "Teal"
+}
+
+test "one LUT brought into Edit goes on the photo, and can be undone and removed" {
+    let s = desk_of(5)
+    s.take_files(["a.cube"])
+    s.intake.waiting = []
+    teal(mut s, "Teal")
+    tell(mut s, .ImportEnd)
+    assert s.desk.edit.look is .Some(l) && l.name == "Teal" && s.toast_show && s.toast == "Imported Teal"
+    edit(mut s, .LookAmount { to: 30.0, last: false })
+    edit(mut s, .LookAmount { to: 60.0, last: true })
+    assert s.desk.steps.len() == 3 && s.desk.steps[2].label == "Teal 60%"
+    // Deleting the look leaves it on this photo, still in its menu.
+    pre(mut s, .Delete { id: s.presets[16].id })
+    assert s.presets.len() == 16 && s.look_ix() == 1 && s.looks().len() == 1
+    edit(mut s, .PickLook { ix: 0 })
+    assert s.desk.edit.look is .None && s.desk.steps[3].label == "Remove look" && s.looks().is_empty()
+    edit(mut s, .Undo)
+    assert s.desk.edit.look is .Some(l) && l.amount == 60.0
+}
+
+test "renaming checks names, built-in presets stay, and deleting the chosen one goes back" {
+    let s = shelf_of(5)
+    teal(mut s, "Teal")
+    tell(mut s, .ImportEnd)
+    let id = s.shelf.chosen
+    pre(mut s, .Rename { id })
+    assert s.dialog is .RenamePreset { .. } && s.album_name == "Teal"
+    s.rename_preset(id, "Film", "matinee")
+    assert s.dialog is .None
+    s.rename_preset(id, "Golden Hour", "golden hour")
+    assert !s.album_error.is_empty() && s.presets[16].name == "Film"
+    assert s.presets[16].edit.look is .Some(l) && l.name == "Film"
+    pre(mut s, .Rename { id: GOLDEN_HOUR })
+    pre(mut s, .Delete { id: GOLDEN_HOUR })
+    assert s.presets.len() == 17
+    pre(mut s, .Delete { id })
+    assert s.presets.len() == 16 && s.shelf.chosen == GOLDEN_HOUR
+}

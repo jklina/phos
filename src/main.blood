@@ -88,11 +88,16 @@ priv fn recall_edits(mut s: State, mut st: Store) needs { Native, std.sys.Fs } f
 }
 
 priv fn recall_presets(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    st.tidy_looks()?
+    s.last_look = st.last_look()?
     for p in st.presets()? {
         try {
             let edit = Edit.from_text(p.edit)?
             let folded = fold(p.name)
-            s.presets.push(Preset { id: p.id, name: p.name.clone(), fold: folded, edit })
+            let folder = Folder.from_kind(p.kind)
+            // A look goes by its preset's name, which may have changed.
+            if folder is .Looks && edit.look is .Some(l) { edit.look = .Some(Look { id: l.id.clone(), name: p.name.clone(), amount: l.amount }) }
+            s.presets.push(Preset { id: p.id, name: p.name.clone(), fold: folded, folder, edit })
         } catch { _ => log("unreadable preset") }
     }
 }
@@ -141,7 +146,9 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             for r in rows { edits.push(SavedEdit { photo: id_of(r.key), at: r.at, label: r.label.clone(), edit: r.text.clone() }) }
             st.set_edits(edits)?
         }
-        .SavePreset { id, name, text } => st.add_preset(id, name, text)?
+        .SavePreset { id, name, kind, text, look, table } => st.add_preset(SavedPreset { id, name: name.clone(), kind, edit: text.clone() }, look, table)?
+        .RenamePreset { id, name } => st.rename_preset(id, name)?
+        .DropPreset { id } => st.drop_preset(id)?
         .SaveAlbum { id, title } => st.add_album(id, title)?
         .SaveMembers { id, keys, inside } => {
             let ids: Vec<str> = []
@@ -223,7 +230,54 @@ priv fn take_names(mut s: State, mut d: Disk, all: bool, mut waiting: Vec<SavedN
     waiting.clear()
 }
 
-priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
+/// Reads the next file to import.
+priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
+    let .Some(path) = try { .Some(s.intake.waiting.pop()?) } catch { std.NotFound { .. } => .None } else { return }
+    let (name, ext) = file_parts(path)
+    let shown = if ext.is_empty() { name.clone() } else { "$name.$ext" }
+    if ext == "lrtemplate" {
+        s.refuse_file(shown, "This is Lightroom’s older preset format. Open it in Lightroom and export it as .xmp first.")
+        return
+    }
+    if ext != "cube" && ext != "xmp" {
+        s.refuse_file(shown, "Only .cube and .xmp files can be imported.")
+        return
+    }
+    try {
+        if std.sys.Fs.stat(path)?.len > FILE_MAX { fail Refused.Because { why: "The file is too large." } }
+        let file = std.sys.Fs.read(path)?
+        if ext == "cube" {
+            let table = read_cube(file)?
+            let folded = fold(name)
+            s.add_import(name, folded, Edit.new(), [], .Some(table))
+        } else {
+            let got = read_xmp(file)?
+            let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
+            let folded = fold(title)
+            s.add_import(title, folded, got.edit.clone(), got.left_out.clone(), .None)
+        }
+    } catch {
+        Refused.Because { why } => s.refuse_file(shown, why)
+        std.sys.IoError { .. } => s.refuse_file(shown, "The file couldn’t be read.")
+    }
+}
+
+/// Asks for files with the Mac's own dialog.
+priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
+    try {
+        let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title: .Some("Import LUTs and presets"), prompt: .Some("Import"), allows_multiple: true
+            // The older format is listed so that choosing one can explain what to do.
+            allowed_extensions: ["cube", "xmp", "lrtemplate"]
+        })?
+        if got is .Some(paths) { s.take_files(paths) }
+    } catch { e => {
+        log("open dialog: $e")
+        s.trouble = "The dialog for choosing files couldn’t be opened. Drop the files on the window instead."
+    } }
+}
+
+priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs, ui.desktop.Host } {
     let todo = std.mem.take(mut s.todo)
     for t in todo {
         match t {
@@ -267,9 +321,14 @@ priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
             .NamePreset => {
                 let name = std.text.trim(s.album_name)
                 let folded = fold(name)
-                let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-                s.create_preset(name, folded, mut cmds)
+                s.named = .Some((name, folded))
             }
+            .NameAgain { id } => {
+                let name = std.text.trim(s.album_name)
+                let folded = fold(name)
+                s.rename_preset(id, name, folded)
+            }
+            .ChooseFiles => choose_files(mut s)
             .OpenPhoto { key } => {
                 Native.photo_open(key, OPEN_EDGE)
                 s.set_steps([])
@@ -286,6 +345,49 @@ priv fn carry_out(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
     }
 }
 
+/// Color tables on the graphics chip, read from the database when first needed.
+priv struct LookSlot { id: str, handle: u32, bytes: u64, turn: u64 }
+priv struct Looks { slots: Vec<LookSlot> = [], turn: u64 = 0 }
+
+priv const LOOK_BYTES_MAX: u64 = 256_000_000
+
+/// The table for `e`'s look, 0 when it has none or the table is missing.
+priv fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, std.sys.Fs } {
+    let .Some(look) = e.look.clone() else { return 0 }
+    l.turn += 1
+    for i in 0..l.slots.len() {
+        if l.slots[i].id == look.id {
+            l.slots[i].turn = l.turn
+            return l.slots[i].handle
+        }
+    }
+    let handle: u32 = 0
+    let bytes: u64 = 0
+    if d.store.take() is .Some(got) {
+        let st = got
+        try {
+            if st.look(std.num.parse_u32(look.id) ?? 0)? is .Some(t) {
+                handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
+                bytes = t.rgb.len() * 8 / 3
+            }
+        } catch { why => log("look: $why") }
+        d.keep(.Some(st))
+    }
+    if handle == 0 { log("no table for a look") }
+    l.slots.push(LookSlot { id: look.id.clone(), handle, bytes, turn: l.turn })
+    let sum: u64 = 0
+    for x in l.slots { sum += x.bytes }
+    while sum > LOOK_BYTES_MAX && l.slots.len() > 1 {
+        let old: u64 = 0
+        for i in 1..l.slots.len() { if l.slots[i].turn < l.slots[old].turn { old = i } }
+        sum -= l.slots[old].bytes
+        Native.look_drop(l.slots[old].handle)
+        let gone = l.slots[old].turn
+        l.slots.retain { x => x.turn != gone }
+    }
+    handle
+}
+
 /// The three pictures of the Edit screen, and what each last showed.
 priv struct Easel {
     after: ui.ExternalSlot, before: ui.ExternalSlot, histogram: ui.ExternalSlot
@@ -293,7 +395,7 @@ priv struct Easel {
 }
 
 /// Draws one side of the stage when it changed. True when it has to be tried again.
-priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: u32, want: Option<Shot>, mut have: Option<Shot>, mut shown: ui.ImageId, a: Asset) -> bool needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: u32, want: Option<Shot>, mut have: Option<Shot>, mut shown: ui.ImageId, a: Asset, look: u32) -> bool needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
     let .Some(shot) = want else {
         have = .None
         shown = ui.ImageId.none()
@@ -302,7 +404,7 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
     if have is .Some(h) && h == shot && !shown.is_none() { return false }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
     let table = curve_table(shot.edit.curve, CURVE_STEPS)
-    let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, 0), table, shot.w, shot.h, shot.part)
+    let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part)
     if surface == 0 { return true }
     let bound = false
     let _ = r.with_window(ui.app.MAIN) { mut w => bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false) }
@@ -314,12 +416,14 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
 }
 
 /// Brings the Edit screen's pictures up to date.
-priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: Easel, scale: f32) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: Easel, mut l: Looks, mut d: Disk, scale: f32) needs { Native, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
     let a = s.asset(s.desk.key) ?? Asset {}
     let shot = s.shot(scale, false)
     let left = s.shot(scale, true)
-    let again = paint(mut r, e.after, 0, shot, mut e.after_of, mut s.desk.after, a)
-    if paint(mut r, e.before, 1, left, mut e.before_of, mut s.desk.before, a) { again = true }
+    let look = if shot is .Some(x) { l.find(mut d, x.edit) } else { 0 }
+    let again = paint(mut r, e.after, 0, shot, mut e.after_of, mut s.desk.after, a, look)
+    // The left side of Compare has no adjustments, so no look either.
+    if paint(mut r, e.before, 1, left, mut e.before_of, mut s.desk.before, a, 0) { again = true }
     if again { r.wake_now() }
     let .Some(now) = shot else {
         if !(e.counted is .None) || !s.desk.histogram.is_none() {
@@ -329,11 +433,12 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
         }
         return
     }
+    if !(s.screen is .Edit) { return }
     if e.counted is .Some(c) && c.0 == now.image && c.1 == now.edit { return }
     let g = now.edit.geometry(a.w, a.h, false)
     let (w, h) = g.fit(220)
     let table = curve_table(now.edit.curve, CURVE_STEPS)
-    let small = develop(now.image, now.edit.recipe(g, 0), table, w, h, Tile { x: 0, y: 0, w, h })
+    let small = develop(now.image, now.edit.recipe(g, look), table, w, h, Tile { x: 0, y: 0, w, h })
     let hw = (s.panel_w() * 2.0).to_u64()
     let hh = (HIST_H * 2.0).to_u64()
     let picture = histogram(small, hw, hh)
@@ -344,8 +449,56 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     r.invalidate(ui.app.MAIN)
 }
 
+/// Tiles of the Presets screen: a picture slot each, which preset has it and what it last showed.
+priv struct TileSlot { slot: ui.ExternalSlot, id: u32 = 0, of: Option<Shot> = .None }
+
+/// Time spent drawing tiles between two frames.
+const TILES_NS: u64 = 6_000_000
+
+/// Draws the tiles in view that are out of date. True when some are left.
+priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut slots: Vec<TileSlot>, mut l: Looks, mut d: Disk, scale: f32) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
+    if !(s.screen is .Presets) || s.desk.image == 0 { return false }
+    let .Some(a) = s.asset(s.desk.key) else { return false }
+    let start = std.perf.now_ns()
+    let seen = s.tiles_seen()
+    let ids: Vec<u32> = [s.presets[ix].id for ix in seen]
+    let any = false
+    let left = false
+    for ix in seen {
+        let id = s.presets[ix].id
+        let at = slots.len()
+        for i in 0..slots.len() { if slots[i].id == id { at = i } }
+        if at == slots.len() {
+            for i in 0..slots.len() { if slots[i].id == 0 || !ids.contains(slots[i].id) { at = i
+                break } }
+            if at == slots.len() { continue }  // more tiles than slots: the rest stay plain
+            let _ = s.shelf.tiles.remove(slots[at].id)
+            slots[at].id = id
+            slots[at].of = .None
+        }
+        let w = (s.tile_w() * scale).to_u32()
+        let h = std.num.max((s.shelf.tile_h * scale).to_u32(), 1)
+        let shot = Shot { image: s.desk.image, edit: s.tile_edit(ix), whole: false, w, h, part: Tile { w, h } }
+        if slots[at].of is .Some(was) && was == shot { continue }
+        if std.perf.now_ns() - start > TILES_NS {
+            left = true
+            break
+        }
+        let g = shot.edit.geometry(a.w, a.h, false)
+        let look = l.find(mut d, shot.edit)
+        let px = develop(shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), w, h, shot.part)
+        let ok = false
+        if !px.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut win => ok = win.upload_external(slots[at].slot, px, w.to_u64(), h.to_u64(), .Rgba8) } }
+        if ok { s.shelf.tiles.insert(id, ui.ImageId.external(slots[at].slot)) }
+        slots[at].of = .Some(shot)
+        any = true
+    }
+    if any { r.invalidate(ui.app.MAIN) }
+    left
+}
+
 /// A thumbnail with the photo's edit applied.
-priv fn edited_thumb(s: State, key: u32, px: [u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> needs { Native } {
+priv fn edited_thumb(s: State, mut l: Looks, mut d: Disk, key: u32, px: [u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> needs { Native, std.sys.Fs } {
     let .Some(a) = s.asset(key) else { return .None }
     let .Some(e) = s.saved(key) else { return .None }
     let image = Native.image_put(px, w, h)
@@ -356,9 +509,19 @@ priv fn edited_thumb(s: State, key: u32, px: [u8], w: u32, h: u32) -> Option<(Ve
     let long = std.f64.clamp(std.f64.ceil(std.f64.max(g.w, g.h) * k), 1.0, 2048.0).to_u32()
     let (tw, th) = g.fit(long)
     let table = curve_table(e.edit.curve, CURVE_STEPS)
-    let out = develop(image, e.edit.recipe(g, 0), table, tw, th, Tile { x: 0, y: 0, w: tw, h: th })
+    let look = l.find(mut d, e.edit)
+    let out = develop(image, e.edit.recipe(g, look), table, tw, th, Tile { x: 0, y: 0, w: tw, h: th })
     Native.image_drop(image)
     if out.is_empty() { .None } else { .Some((out, tw, th)) }
+}
+
+priv fn take_dropped(mut s: State) needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let len: u64 = 0
+    let paths: Vec<str> = []
+    while Native.file_next(mut buf, mut len) == 1 { paths.push(text_of(buf, len)) }
+    s.intake.over = false
+    s.take_files(paths)
 }
 
 priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>) -> bool needs { Native, std.sys.Fs } {
@@ -368,6 +531,7 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>) -> bool ne
         any = true
         if ev.kind == EV_NAMES { take_names(mut s, mut d, ev.status == 1, mut waiting) }
         s.apply(ev)
+        if ev.kind == EV_FILES { take_dropped(mut s) }
         if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
             let n = Native.info_text(0, mut buf)
@@ -380,7 +544,7 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>) -> bool ne
 }
 
 /// Uploads finished thumbnails for a few milliseconds. True when some are left.
-priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut px: Vec<u8>) -> bool needs { Native, ui.WindowHost } {
+priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Looks, mut d: Disk, mut px: Vec<u8>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
     let start = std.perf.now_ns()
     let head = ThumbHead {}
     let any = false
@@ -390,7 +554,7 @@ priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut px: Vec
         if px.len() < bytes { px = Vec.filled<u8>(bytes, 0) }
         let got = Native.thumb_take(mut px)
         if got < bytes || !s.pool.expects(head.key) { continue }
-        let made: Option<(Vec<u8>, u32, u32)> = if s.is_edited(head.key) { edited_thumb(s, head.key, px[0..bytes], head.w, head.h) } else { .None }
+        let made: Option<(Vec<u8>, u32, u32)> = if s.is_edited(head.key) { edited_thumb(s, mut l, mut d, head.key, px[0..bytes], head.w, head.h) } else { .None }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
             let size = bytes
             let image = if made is .Some(m) {
@@ -436,7 +600,7 @@ priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
     "$dir/Safelight.sqlite"
 }
 
-priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, std.sys.Fs, std.sys.Env } {
+priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.Host, std.sys.Fs, std.sys.Env } {
     let wake = Native.init()
     if wake < 0 { return 3 }
     let s = State {}
@@ -465,6 +629,10 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, std.sys.Fs,
     let .Some(two) = ui.ExternalSlot.new(2) else { return 4 }
     let .Some(three) = ui.ExternalSlot.new(3) else { return 4 }
     let easel = Easel { after: one, before: two, histogram: three }
+    let tiles: Vec<TileSlot> = []
+    for n in 4u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
+    let looks = Looks {}
+    let drops: Option<bool> = .None
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -488,12 +656,26 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, std.sys.Fs,
             s.follow()  // the library may have lost the open photo
             r.invalidate(ui.app.MAIN)
         }
+        // As a message, so that what it says goes away again after a while.
+        if s.named is .Some(_) { let _ = r.send(mut s, ui.app.MAIN, .PresetNamed, on) }
+        if !s.intake.waiting.is_empty() {
+            // One file a turn, so the window stays alive.
+            import_next(mut s)
+            let left = s.intake.waiting.len()
+            if left == 0 { let _ = r.send(mut s, ui.app.MAIN, .ImportEnd, on) } else { s.toast = "Importing, $left to go" }
+            r.invalidate(ui.app.MAIN)
+            r.wake_now()
+        }
         if s.query != query {
             query = s.query.clone()
             s.found(fold(std.text.trim(query)))
             r.invalidate(ui.app.MAIN)
         }
         let .Some(win) = r.window(ui.app.MAIN) else { continue }
+        if drops != .Some(s.can_import()) {
+            Native.drops_allow(r.window_handle(ui.app.MAIN), if s.can_import() { 1 } else { 0 })
+            drops = .Some(s.can_import())
+        }
         let size = ui.Size { w: win.w, h: win.h }
         if size != s.win {
             s.resize(size)
@@ -512,8 +694,9 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, std.sys.Fs,
             load(mut r, mut s, wanted)
             last = move wanted
         }
-        paint_edit(mut r, mut s, mut easel, win.scale)
-        if upload(mut r, mut s, mut px) { r.wake_now() }
+        paint_edit(mut r, mut s, mut easel, mut looks, mut d, win.scale)
+        if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
+        if upload(mut r, mut s, mut looks, mut d, mut px) { r.wake_now() }
         if bench && s.open {
             let (a, b) = s.grid.visible(s.scroll, s.grid_h().to_f64(), 0.0)
             let seen: Vec<Want> = []
@@ -562,6 +745,7 @@ priv fn stage_later(mut s: State, scene: str) {
         s.only(s.shown[1])
     }
     if scene.starts_with("edit") { stage_edit(mut s, scene) }
+    if scene.starts_with("preset") { stage_presets(mut s, scene) }
     if scene == "albums" {
         s.pick(s.shown[8], .Range)
         on(mut s, .Ask { dialog: .Albums }, mut cmds)
@@ -599,8 +783,9 @@ priv fn stage_edit(mut s: State, scene: str) {
         step(mut s, .Angle { to: 4.0 })
         return
     }
-    if scene == "editlook" {
+    if scene == "editlook" || scene == "editlut" {
         s.desk.folds = [false, false, true, false, false, true, false, false]
+        if scene == "editlut" { s.take_files(["fixtures/luts/channel-rotate-33.cube"]) }
         return
     }
     if scene == "editcurve" {
@@ -639,6 +824,28 @@ priv fn stage_edit(mut s: State, scene: str) {
     }
 }
 
+/// The Presets screen as in `docs/screens` 11, then with imports and its menus and dialogs.
+priv fn stage_presets(mut s: State, scene: str) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    s.only(s.shown[16])
+    s.pick(s.shown[14], .Range)
+    s.active = s.shown[16]
+    on(mut s, .Go { to: .Presets }, mut cmds)
+    if scene == "presetsimport" || scene == "presetslist" || scene == "presetsmenu" {
+        let files: Vec<str> = ["fixtures/luts/invert-1d.cube", "fixtures/luts/channel-rotate-33.cube", "fixtures/lightroom/mono.xmp"]
+        if scene == "presetslist" { for f in ["luts/bad-row.cube", "lightroom/bad-old-format.lrtemplate", "lightroom/dusk-and-film.xmp", "lightroom/child-elements.xmp", "README.md"] { files.push("fixtures/$f") } }
+        s.take_files(files)
+        if scene == "presetsmenu" { s.menu = .Tile { id: 1 } }
+    } else if scene == "presetsfolders" { s.menu = .Folder }
+    else if scene == "presetsrename" || scene == "presetsdelete" {
+        s.take_files(["fixtures/lightroom/mono.xmp"])
+        s.presets.push(Preset { id: 1, name: "Mine", fold: "mine", edit: Edit.new() })
+        on(mut s, if scene == "presetsrename" { .Preset { do: .Rename { id: 1 } } } else { .Ask { dialog: .DeletePreset { id: 1 } } }, mut cmds)
+    }
+    else if scene == "presetsdrop" { s.intake.over = true }
+    else if scene == "presetsapplied" { on(mut s, .Preset { do: .Apply }, mut cmds) }
+}
+
 /// Developer scenes for `-snapshot`, matching `docs/screens`.
 priv fn stage_scene(mut s: State, scene: str) {
     if scene == "multi" {
@@ -661,4 +868,4 @@ priv fn stage_scene(mut s: State, scene: str) {
     }
 }
 
-pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, Native, std.sys.SystemFs, std.sys.SystemEnv } { run() } }
+pub fn main() -> u8 { provide { ui.WindowHost, ui.MacUnsafeHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Native, std.sys.SystemFs, std.sys.SystemEnv } { run() } }

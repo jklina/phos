@@ -14,6 +14,8 @@ enum {
     SL_EV_PHOTO = 7,     // status: key; count: the image, yours to drop; total 1: a sharper one follows
     SL_EV_PROGRESS = 8,  // status: key; count: percent of the original downloaded from iCloud
     SL_EV_FAILED = 9,    // status: key; the photo couldn't be opened
+    SL_EV_DROP = 10,     // status 1: files are being dragged over the window; 0: they left
+    SL_EV_FILES = 11,    // files were dropped: sl_file_next has their paths
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -73,8 +75,9 @@ typedef struct { uint32_t x, y, w, h; } sl_part;
 
 uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);  // sRGB, upright
 void     sl_image_drop(uint32_t image);
-// n*n*n rows of red, green, blue with red changing fastest; range: 3 minimums, 3 maximums.
-uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t n, const float *range, uint64_t range_len);
+// dims 3: n*n*n rows of red, green, blue with red changing fastest. dims 1: n rows, a curve per
+// channel. range: 3 minimums, 3 maximums.
+uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, const float *range, uint64_t range_len);
 void     sl_look_drop(uint32_t look);
 // Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
@@ -85,6 +88,10 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
                            uint32_t w, uint32_t h, const sl_part *part);
 uint32_t sl_image_adopt(void *cgimage);   // native code only
 double   sl_render_ms(void);   // time the last render took on the graphics chip
+
+// ---- dropped files ----
+void     sl_drops_allow(uint64_t host, uint32_t on);         // Blood's window, or 0 when there is none yet
+uint32_t sl_file_next(uint8_t *out, uint64_t cap, uint64_t *len);  // 1 per path
 
 // ---- developer options ----
 // -stock FILE [-stock-count N] shows stock pictures instead of Photos; -snapshot PNG saves the

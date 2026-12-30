@@ -16,7 +16,8 @@ pub struct SavedName { pub photo: str, pub name: str }
 /// going back or forward leaves it empty.
 pub struct SavedEdit { pub photo: str, pub at: u64, pub label: str = "", pub edit: str }
 pub struct SavedStep { pub at: u64, pub label: str, pub edit: str }
-pub struct SavedPreset { pub id: u32, pub name: str, pub edit: str }
+/// `kind` is 0 for a preset made here, 1 for an imported one, 2 for a look.
+pub struct SavedPreset { pub id: u32, pub name: str, pub kind: u32 = 0, pub edit: str }
 
 /// History steps kept for each photo.
 pub const STEPS_KEPT: u64 = 200
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS name(photo TEXT PRIMARY KEY NOT NULL, name TEXT NOT N
 CREATE TABLE IF NOT EXISTS edit(photo TEXT PRIMARY KEY NOT NULL, at INTEGER NOT NULL, edit TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS step(photo TEXT NOT NULL, at INTEGER NOT NULL, label TEXT NOT NULL, edit TEXT NOT NULL, PRIMARY KEY(photo, at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS preset(id INTEGER PRIMARY KEY, name TEXT NOT NULL, edit TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS look(id INTEGER PRIMARY KEY, dims INTEGER NOT NULL, n INTEGER NOT NULL, range BLOB NOT NULL, rgb BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
 
@@ -38,6 +40,10 @@ pub fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error
     let db = bsqlite.Database.open_rw(path)?
     errdefer bsqlite.Database.close(move db)
     let _ = db.exec(SCHEMA)?
+    // Databases from before there were imports.
+    if db.query("SELECT 1 FROM sqlite_schema WHERE name = 'preset' AND instr(sql, 'kind') > 0")?.is_empty() {
+        let _ = db.exec("ALTER TABLE preset ADD COLUMN kind INTEGER NOT NULL DEFAULT 0")?
+    }
     Store { db }
 }
 
@@ -46,6 +52,7 @@ pub fn Store.in_memory() -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_memory([], .Exclusive)?
     errdefer bsqlite.Database.close(move db)
     let _ = db.exec(SCHEMA)?
+    let _ = db.exec("ALTER TABLE preset ADD COLUMN kind INTEGER NOT NULL DEFAULT 0")?
     Store { db }
 }
 
@@ -151,10 +158,74 @@ pub fn Store.set_edits(mut s: Store, edits: [SavedEdit]) needs { std.sys.Fs } fa
 }
 
 pub fn Store.presets(mut s: Store) -> Vec<SavedPreset> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = s.db.query("SELECT id, name, edit FROM preset ORDER BY id")?
-    [SavedPreset { id: int_at(r, 0).to_u32(), name: text_at(r, 1), edit: text_at(r, 2) } for r in rows.rows]
+    let rows = s.db.query("SELECT id, name, kind, edit FROM preset ORDER BY id")?
+    [SavedPreset { id: int_at(r, 0).to_u32(), name: text_at(r, 1), kind: std.num.clamp(int_at(r, 2), 0, 2).to_u32(), edit: text_at(r, 3) } for r in rows.rows]
 }
 
-pub fn Store.add_preset(mut s: Store, id: u32, name: str, edit: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = s.db.exec_params("INSERT INTO preset(id, name, edit) VALUES(?, ?, ?)", [.Int(id.to_i64()), bsqlite.OwnedVal.text(name), bsqlite.OwnedVal.text(edit)])?
+/// Saves a preset, and with it the color table of a new look, `look` being its number.
+pub fn Store.add_preset(mut s: Store, p: SavedPreset, look: u32, table: Option<Table>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        if table is .Some(t) {
+            let _ = tx.exec_params("INSERT INTO look(id, dims, n, range, rgb) VALUES(?, ?, ?, ?, ?)",
+                [.Int(look.to_i64()), .Int(t.dims.to_i64()), .Int(t.n.to_i64()), .Blob(packed(t.range)), .Blob(packed(t.rgb))])?
+        }
+        let _ = tx.exec_params("INSERT INTO preset(id, name, kind, edit) VALUES(?, ?, ?, ?)",
+            [.Int(p.id.to_i64()), bsqlite.OwnedVal.text(p.name), .Int(p.kind.to_i64()), bsqlite.OwnedVal.text(p.edit)])?
+    })?
+}
+
+pub fn Store.rename_preset(mut s: Store, id: u32, name: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("UPDATE preset SET name = ? WHERE id = ?", [bsqlite.OwnedVal.text(name), .Int(id.to_i64())])?
+}
+
+/// Forgets the preset. Photos may still use its look, so that stays until `tidy_looks`.
+pub fn Store.drop_preset(mut s: Store, id: u32) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("DELETE FROM preset WHERE id = ?", [.Int(id.to_i64())])?
+}
+
+// ---- looks ----
+
+priv fn packed(v: [f32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(v.len() * 4)
+    for x in v { out.push_u32_le(std.f32.to_bits(x)) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn unpacked(v: bsqlite.OwnedVal) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if v is .Blob(b) {
+        let i: u64 = 0
+        while i + 3 < b.len() {
+            out.push(std.f32.from_bits(b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)))
+            i += 4
+        }
+    }
+    out
+}
+
+pub fn Store.look(mut s: Store, id: u32) -> Option<Table> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query_params("SELECT dims, n, range, rgb FROM look WHERE id = ?", [.Int(id.to_i64())])?
+    if rows.is_empty() { return .None }
+    let r = rows.rows[0]
+    .Some(Table { dims: int_at(r, 0).to_u32(), n: int_at(r, 1).to_u32(), range: unpacked(r.vals[2]), rgb: unpacked(r.vals[3]) })
+}
+
+/// The highest number a look has, so that new ones never take over an old one's photos.
+pub fn Store.last_look(mut s: Store) -> u32 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT id FROM look ORDER BY id DESC LIMIT 1")?
+    if rows.is_empty() { 0 } else { int_at(rows.rows[0], 0).to_u32() }
+}
+
+/// Removes looks that no preset, photo or history step uses any more.
+pub fn Store.tidy_looks(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let ids = s.db.query("SELECT id FROM look")?
+    for r in ids.rows {
+        let id = int_at(r, 0)
+        let mark = "\"look\":{\"id\":\"$id\""
+        let used = false
+        for table in ["preset", "edit", "step"] {
+            if !used && !s.db.query_params("SELECT 1 FROM $table WHERE instr(edit, ?) > 0 LIMIT 1", [bsqlite.OwnedVal.text(mark)])?.is_empty() { used = true }
+        }
+        if !used { let _ = s.db.exec_params("DELETE FROM look WHERE id = ?", [.Int(id)])? }
+    }
 }

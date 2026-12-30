@@ -1,0 +1,427 @@
+/// Presets: the built-in ones, how one is applied, and the state of the Presets screen. Pure, like
+/// `app.blood`.
+namespace safelight
+
+@derive(Copy, Eq, Show)
+pub enum Folder { Mine, Imported, Looks, Color, Film, Mono, Mood }
+
+pub const FOLDERS: [Folder; 7] = [.Mine, .Imported, .Looks, .Color, .Film, .Mono, .Mood]
+
+pub fn Folder.title(f: Folder) -> str {
+    match f {
+        .Mine => "My presets", .Imported => "Imported presets", .Looks => "Looks", .Color => "Color"
+        .Film => "Film", .Mono => "Black and white", .Mood => "Mood"
+    }
+}
+
+/// How a preset's folder is saved, and read back.
+pub fn Folder.kind(f: Folder) -> u32 { match f { .Imported => 1, .Looks => 2, _ => 0 } }
+pub fn Folder.from_kind(kind: u32) -> Folder { match kind { 1 => .Imported, 2 => .Looks, _ => .Mine } }
+
+/// Settings and a curve, a look, or both. One in Looks has only its look: a photo's settings stay.
+pub struct Preset { pub id: u32, pub name: str, pub fold: str, pub folder: Folder = .Mine, pub edit: Edit }
+
+/// The built-in presets' ids start here; the user's own are below.
+pub const BUILT_IN_ID: u32 = 1_000_000
+/// What the preview starts with; a test checks the name.
+pub const GOLDEN_HOUR: u32 = 1_000_001
+
+pub fn Preset.is_built_in(p: Preset) -> bool { p.id >= BUILT_IN_ID }
+
+/// Name, folder, settings, and the points of the curve when it isn't straight. A test compares
+/// these with `fixtures/presets.json`.
+priv const BUILT_IN: [(str, Folder, str, str); 16] = [
+    ("Clean Daylight", .Color, "exposure 0.2 contrast 12 highlights -25 shadows 22 vibrance 18 clarity 8", "")
+    ("Golden Hour", .Color, "exposure 0.15 temp 32 tint 6 contrast 14 highlights -20 vibrance 22 hiHue 40 hiAmt 30 vignette -14", "")
+    ("Coastal Cool", .Color, "temp -26 contrast 16 shadows 14 vibrance 14 m4s 25 m5s 20 clarity 18 dehaze 14", "")
+    ("Deep Greens", .Color, "contrast 18 exposure -0.1 m2h 45 m3h 18 m3s -18 m3l -28 m2s -20 shHue 160 shAmt 22", "")
+    ("Soft Pastel", .Color, "exposure 0.35 contrast -28 highlights -20 blacks 40 saturation -18 tint 10", "0 0.08 0.5 0.56 1 0.96")
+    ("Warm Negative", .Film, "temp 14 contrast 10 saturation -8 shHue 170 shAmt 28 hiHue 38 hiAmt 42 grain 28", "0 0.05 0.25 0.22 0.75 0.8 1 0.97")
+    ("Faded Slide", .Film, "contrast 8 saturation -22 temp 8 grain 22 shHue 240 shAmt 26", "0 0.14 0.3 0.3 0.75 0.78 1 0.93")
+    ("Cross Blue", .Film, "contrast 28 saturation 8 shHue 215 shAmt 62 hiHue 58 hiAmt 48 vignette -20", "")
+    ("Expired Roll", .Film, "exposure 0.1 contrast -8 saturation -14 tint 24 shHue 300 shAmt 36 hiHue 70 hiAmt 36 grain 52", "0 0.1 0.5 0.52 1 0.94")
+    ("Silver", .Mono, "saturation -100 contrast 22 clarity 22 grain 16", "")
+    ("High Contrast", .Mono, "saturation -100 contrast 72 blacks -40 whites 26 clarity 34", "")
+    ("Soft Gray", .Mono, "saturation -100 contrast -30 shadows 30 highlights -25", "0 0.09 0.5 0.54 1 0.95")
+    ("Red Filter", .Mono, "saturation -100 contrast 30 m0l 45 m1l 35 m5l -65 m4l -45 dehaze 22", "")
+    ("Rain City", .Mood, "exposure -0.15 temp -18 contrast 24 clarity 26 shHue 195 shAmt 48 hiHue 28 hiAmt 34 vignette -26", "")
+    ("Low Key", .Mood, "exposure -0.55 contrast 32 highlights -18 blacks -18 saturation -14 vignette -52", "")
+    ("Matte Evening", .Mood, "exposure -0.1 contrast -6 temp 12 saturation -16 hiHue 20 hiAmt 30 shHue 250 shAmt 30", "0 0.12 0.3 0.29 1 0.92")
+]
+
+pub fn built_in() -> Vec<Preset> {
+    let out: Vec<Preset> = []
+    for i in 0..BUILT_IN.len() {
+        let e = Edit.new()
+        let words = std.text.split(BUILT_IN[i].2, " ")
+        for k in 0..words.len() / 2 { if setting_named(words[k * 2]) is .Some(ix) { e.set(ix, std.num.parse_f64(words[k * 2 + 1]) ?? 0.0) } }
+        let points = std.text.split(BUILT_IN[i].3, " ")
+        if points.len() >= 4 {
+            e.curve = [CurvePoint { x: std.num.parse_f64(points[k * 2]) ?? 0.0, y: std.num.parse_f64(points[k * 2 + 1]) ?? 0.0 } for k in 0..points.len() / 2]
+        }
+        out.push(Preset { id: BUILT_IN_ID + i.to_u32(), name: BUILT_IN[i].0.clone(), fold: std.text.lower(BUILT_IN[i].0), folder: BUILT_IN[i].1, edit: e })
+    }
+    out
+}
+
+/// `e` with `p` on it at `strength` percent. Crop, straighten, rotate and flip stay.
+pub fn Edit.applied(e: Edit, p: Preset, strength: f64) -> Edit {
+    let s = strength / 100.0
+    let out = e.clone()
+    if p.edit.look is .Some(l) { out.look = .Some(Look { id: l.id.clone(), name: l.name.clone(), amount: std.f64.round(l.amount * s) }) }
+    if p.folder is .Looks { return out }
+    for ix in 0..SETTINGS { out.set(ix, if is_hue(ix) { p.edit.p[ix] } else { p.edit.p[ix] * s }) }
+    out.curve = [CurvePoint { x: c.x, y: c.x + (c.y - c.x) * s } for c in p.edit.curve]
+    out.preset = p.name.clone()
+    out.strength = strength
+    out
+}
+
+// ---- the Presets screen ----
+
+pub const TILE_GAP: f32 = 12.0
+/// Under a tile: its name, and the space to the next row.
+priv const TILE_UNDER: f32 = 27.5
+const TITLE_H: f32 = 33.0
+
+/// One row of the list, `y` down from its top: a folder's title, or one or two presets by their
+/// place in `State.presets`.
+@derive(Copy, Eq)
+pub enum ShelfRow { Title { folder: Folder, y: f64 }, Tiles { a: u64, b: Option<u64>, y: f64 } }
+
+pub fn ShelfRow.y(r: ShelfRow) -> f64 { match r { .Title { y, .. } => y, .Tiles { y, .. } => y } }
+
+pub struct Shelf {
+    /// The preset in the large preview, by id. It starts at Golden Hour.
+    pub chosen: u32 = GOLDEN_HOUR
+    pub strength: f64 = 100.0
+    pub original: bool = false
+    /// The only folder to show, or none for all.
+    pub only: Option<Folder> = .None
+    pub rows: Vec<ShelfRow> = []
+    pub height: f64 = 0.0
+    pub tile_h: f32 = 0.0
+    pub scroll: f64 = 0.0
+    /// The drawn tiles, by preset id.
+    pub tiles: Map<u32, ui.ImageId> = Map.new()
+}
+
+fn Shelf.new() -> Shelf { Shelf {} }
+
+@derive(Copy)
+pub enum PresetMsg {
+    Choose { id: u32 }
+    Strength { to: f64 }
+    Original
+    /// Shows one folder, by its place in the menu.
+    Only { ix: u64 }
+    Scroll { dy: f32 }
+    ScrollTo { y: f64 }
+    Page { down: bool }
+    Apply
+    /// Selects everything shown, or only the active photo when everything is.
+    AllOrOne
+    Rename { id: u32 }
+    Delete { id: u32 }
+}
+
+pub fn State.preset_ix(s: State, id: u32) -> Option<u64> {
+    for i in 0..s.presets.len() { if s.presets[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The folders that have something in them.
+pub fn State.folders(s: State) -> Vec<Folder> {
+    let out: Vec<Folder> = []
+    for f in FOLDERS { for p in s.presets { if p.folder == f { out.push(f)
+        break } } }
+    out
+}
+
+pub fn State.tile_w(s: State) -> f32 { std.f32.floor((s.panel_w() - 32.0 - TILE_GAP) / 2.0) }
+pub fn State.shelf_h(s: State) -> f32 { std.num.max(0.0, s.win.h - TOP_H - SHELF_TOP) }
+/// Above the list: its title, Import and the menu.
+pub const SHELF_TOP: f32 = 112.0
+
+/// Lays the list out for the open photo's shape. The user's own come newest first.
+fn State.lay_shelf(mut s: State) {
+    let ratio: f32 = 1.5
+    if s.asset(s.active) is .Some(a) {
+        let (w, h) = s.size_of(a)
+        ratio = ratio_of(w, h)
+    }
+    s.shelf.tile_h = std.f32.round(s.tile_w() / ratio)
+    let rows: Vec<ShelfRow> = []
+    let y: f64 = 0.0
+    for f in FOLDERS {
+        if s.shelf.only is .Some(o) && o != f { continue }
+        let ixs: Vec<u64> = []
+        for i in 0..s.presets.len() { if s.presets[i].folder == f { ixs.push(i) } }
+        if ixs.is_empty() { continue }
+        if f.kind() != 0 || f is .Mine { ixs.reverse() }
+        rows.push(.Title { folder: f, y })
+        y += TITLE_H.to_f64()
+        let k: u64 = 0
+        while k < ixs.len() {
+            rows.push(.Tiles { a: ixs[k], b: if k + 1 < ixs.len() { .Some(ixs[k + 1]) } else { .None }, y })
+            y += s.tiles_row_h().to_f64()
+            k += 2
+        }
+    }
+    s.shelf.rows = move rows
+    s.shelf.height = y + 16.0
+    s.shelf_to(s.shelf.scroll)
+}
+
+/// A row of tiles: 4 around each picture for its outline, the name, and a gap.
+pub fn State.tiles_row_h(s: State) -> f32 { s.shelf.tile_h + 2.0 * EDGE + TILE_UNDER }
+
+priv fn State.shelf_to(mut s: State, y: f64) {
+    s.shelf.scroll = std.num.clamp(y, 0.0, std.num.max(0.0, s.shelf.height - s.shelf_h().to_f64()))
+}
+
+/// Rows `first..end` that are in view.
+pub fn State.shelf_seen(s: State) -> (u64, u64) {
+    let to = s.shelf.scroll + s.shelf_h().to_f64()
+    let first: u64 = 0
+    let end: u64 = 0
+    for i in 0..s.shelf.rows.len() {
+        if s.shelf.rows[i].y() <= s.shelf.scroll { first = i }
+        if s.shelf.rows[i].y() < to { end = i + 1 }
+    }
+    (first, end)
+}
+
+/// The presets whose tiles are in view.
+pub fn State.tiles_seen(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !(s.screen is .Presets) { return out }
+    let (first, end) = s.shelf_seen()
+    for i in first..end {
+        if s.shelf.rows[i] is .Tiles { a, b, .. } {
+            out.push(a)
+            if b is .Some(x) { out.push(x) }
+        }
+    }
+    out
+}
+
+/// Scrolls just enough to show the chosen preset.
+fn State.shelf_reveal(mut s: State) {
+    s.lay_shelf()
+    let .Some(ix) = s.preset_ix(s.shelf.chosen) else { return }
+    for r in s.shelf.rows.clone() {
+        if r is .Tiles { a, b, y } && (a == ix || b == .Some(ix)) {
+            let low = y + s.tiles_row_h().to_f64() - s.shelf_h().to_f64()
+            // The first row brings its title along.
+            let high = if y <= TITLE_H.to_f64() { 0.0 } else { y - 8.0 }
+            s.shelf_to(if s.shelf.scroll > high { high } else { std.num.max(s.shelf.scroll, low) })
+        }
+    }
+}
+
+/// What the preview shows: the open photo with the chosen preset, or without any adjustments.
+pub fn State.previewed(s: State) -> Edit {
+    if s.shelf.original { return s.desk.edit.shape_only() }
+    if s.preset_ix(s.shelf.chosen) is .Some(i) { s.desk.edit.applied(s.presets[i], s.shelf.strength) } else { s.desk.edit.clone() }
+}
+
+/// What tile `ix` shows.
+pub fn State.tile_edit(s: State, ix: u64) -> Edit { s.desk.edit.applied(s.presets[ix], 100.0) }
+
+priv fn State.choose(mut s: State, id: u32) {
+    s.shelf.chosen = id
+    s.shelf.original = false
+}
+
+pub fn State.all_picked(s: State) -> bool {
+    if s.shown.is_empty() || s.picked.len() < s.shown.len() { return false }
+    for k in s.shown { if !s.picked.contains(k) { return false } }
+    true
+}
+
+priv fn State.apply_preset(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(ix) = s.preset_ix(s.shelf.chosen) else { return }
+    let keys = s.chosen()
+    if keys.is_empty() { return }
+    let name = s.presets[ix].name.clone()
+    let edits: Vec<Edit> = Vec.with_capacity<Edit>(keys.len())
+    for k in keys {
+        edits.push(if s.edits.get_view(k) is .Some(e) { e.edit.applied(s.presets[ix], s.shelf.strength) } else { Edit.new().applied(s.presets[ix], s.shelf.strength) })
+    }
+    s.shelf.original = false
+    s.batch(keys, "$name ${number(s.shelf.strength)}%", edits, "Applied $name to ${photos_text(keys.len())}", mut cmds)
+}
+
+pub fn State.on_preset(mut s: State, m: PresetMsg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Choose { id } => {
+            s.menu = .None
+            s.choose(id)
+        }
+        .Strength { to } => {
+            s.shelf.strength = std.f64.clamp(std.f64.round(to), 0.0, 100.0)
+            s.shelf.original = false
+        }
+        .Original => s.shelf.original = !s.shelf.original
+        .Only { ix } => {
+            let all = s.folders()
+            s.menu = .None
+            s.shelf.only = if ix > 0 && ix <= all.len() { .Some(all[ix - 1]) } else { .None }
+            s.shelf.scroll = 0.0
+        }
+        .Scroll { dy } => {
+            s.menu = .None
+            s.shelf_to(s.shelf.scroll + dy.to_f64())
+        }
+        .ScrollTo { y } => s.shelf_to(y)
+        .Page { down } => {
+            let by = s.shelf_h().to_f64() * 0.9
+            s.shelf_to(s.shelf.scroll + if down { by } else { -by })
+        }
+        .Apply => s.apply_preset(mut cmds)
+        .AllOrOne => if s.all_picked() { if s.active != 0 { s.only(s.active) } } else { for k in s.shown { let _ = s.picked.insert(k) } }
+        .Rename { id } => {
+            let .Some(ix) = s.preset_ix(id) else { return }
+            if s.presets[ix].is_built_in() { return }
+            s.open_dialog(.RenamePreset { id }, mut cmds)
+            s.album_name = s.presets[ix].name.clone()
+        }
+        .Delete { id } => s.delete_preset(id)
+    }
+}
+
+// ---- the user's own ----
+
+/// The next free id for one of the user's presets.
+priv fn State.next_preset(s: State) -> u32 {
+    let id: u32 = 1
+    for p in s.presets { if !p.is_built_in() { id = std.num.max(id, p.id + 1) } }
+    id
+}
+
+/// Whether another preset than `but` has this name.
+priv fn State.preset_named(s: State, fold: str, but: u32) -> bool {
+    for p in s.presets { if p.fold == fold && p.id != but { return true } }
+    false
+}
+
+/// Saves the open photo's settings, curve and look under the typed name.
+pub fn State.create_preset(mut s: State, move name: str, move fold: str, mut cmds: ui.Cmds<Msg>) {
+    s.album_error = if name.is_empty() { "Enter a name to save it." } else if s.preset_named(fold, 0) { "That name is taken. Try another." } else { "" }
+    if !s.album_error.is_empty() { return }
+    let id = s.next_preset()
+    let edit = Edit { preset: "", strength: 100.0, ..Edit.new().with_looks(s.desk.edit) }
+    s.todo.push(.SavePreset { id, name: name.clone(), kind: 0, text: edit.to_text(), look: 0, table: .None })
+    s.say("Saved $name", mut cmds)
+    s.presets.push(Preset { id, name: move name, fold: move fold, edit: move edit })
+    s.dialog = .None
+}
+
+pub fn State.rename_preset(mut s: State, id: u32, move name: str, move fold: str) {
+    let .Some(ix) = s.preset_ix(id) else { return }
+    s.album_error = if name.is_empty() { "Enter a name to save it." } else if s.preset_named(fold, id) { "That name is taken. Try another." } else { "" }
+    if !s.album_error.is_empty() { return }
+    s.todo.push(.RenamePreset { id, name: name.clone() })
+    if s.presets[ix].folder is .Looks && s.presets[ix].edit.look is .Some(l) { s.presets[ix].edit.look = .Some(Look { name: name.clone(), ..l.clone() }) }
+    s.presets[ix].name = move name
+    s.presets[ix].fold = move fold
+    s.dialog = .None
+}
+
+/// Photos it was applied to keep their edits, and a look its table.
+priv fn State.delete_preset(mut s: State, id: u32) {
+    s.dialog = .None
+    let .Some(ix) = s.preset_ix(id) else { return }
+    if s.presets[ix].is_built_in() { return }
+    s.presets.retain { p => p.id != id }
+    if s.shelf.chosen == id { s.choose(GOLDEN_HOUR) }
+    if s.shelf.only is .Some(f) && !s.folders().contains(f) { s.shelf.only = .None }
+    s.todo.push(.DropPreset { id })
+}
+
+// ---- importing ----
+
+/// What became of one file: where it went, or why it was refused.
+pub struct Outcome { pub name: str, pub error: str = "", pub folder: Folder = .Mine, pub left_out: Vec<str> = [] }
+
+pub struct Intake {
+    /// Files still to read, last one first.
+    pub waiting: Vec<str> = []
+    pub results: Vec<Outcome> = []
+    pub added: Vec<u32> = []
+    /// Files are being dragged over the window.
+    pub over: bool = false
+}
+
+fn Intake.new() -> Intake { Intake {} }
+
+pub fn State.can_import(s: State) -> bool { s.open && s.dialog is .None }
+
+pub fn State.take_files(mut s: State, paths: [str]) {
+    if !s.can_import() || paths.is_empty() { return }
+    s.menu = .None
+    if s.intake.waiting.is_empty() {
+        s.intake.results = []
+        s.intake.added = []
+    }
+    let all: Vec<str> = []
+    for i in 0..paths.len() { all.push(paths[paths.len() - 1 - i].clone()) }
+    for p in s.intake.waiting { all.push(p.clone()) }
+    s.intake.waiting = move all
+}
+
+pub fn State.refuse_file(mut s: State, name: str, why: str) { s.intake.results.push(Outcome { name: name.clone(), error: why.clone() }) }
+
+/// Adds an imported preset, or a look when there is a table. A name in use gets a number.
+pub fn State.add_import(mut s: State, wanted: str, fold: str, move edit: Edit, move left_out: Vec<str>, move table: Option<Table>) {
+    let name = wanted.clone()
+    let folded = fold.clone()
+    let n: u64 = 2
+    while s.preset_named(folded, 0) {
+        name = "$wanted $n"
+        folded = "$fold $n"
+        n += 1
+    }
+    let id = s.next_preset()
+    let look: u32 = 0
+    let folder: Folder = .Imported
+    if table is .Some(_) {
+        s.last_look += 1
+        look = s.last_look
+        folder = .Looks
+        edit.look = .Some(Look { id: "$look", name: name.clone() })
+    }
+    s.todo.push(.SavePreset { id, name: name.clone(), kind: folder.kind(), text: edit.to_text(), look, table: move table })
+    s.intake.added.push(id)
+    s.intake.results.push(Outcome { name: name.clone(), folder, left_out: move left_out })
+    s.presets.push(Preset { id, name: move name, fold: move folded, folder, edit: move edit })
+}
+
+/// Says what came in once every file has been read.
+pub fn State.end_import(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let added = std.mem.take(mut s.intake.added)
+    let notes = false
+    for r in s.intake.results { if !r.error.is_empty() || !r.left_out.is_empty() { notes = true } }
+    if !added.is_empty() {
+        let first = added[0]
+        s.choose(first)
+        s.shelf.strength = 100.0
+        s.shelf.only = .None
+        s.shelf_reveal()
+        if s.screen is .Edit && !s.cropping() && added.len() == 1 && s.preset_ix(first) is .Some(ix) && s.presets[ix].folder is .Looks {
+            s.desk.original = false
+            let edit = s.desk.edit.applied(s.presets[ix], 100.0)
+            let _ = s.record([s.desk.key], s.presets[ix].name.clone(), [edit])
+        }
+        if !notes {
+            s.say(if added.len() == 1 { "Imported ${s.intake.results[0].name}" } else { "Imported ${added.len()} files" }, mut cmds)
+            s.toast_show = !(s.screen is .Presets)
+        }
+    }
+    if notes {
+        s.toast = ""
+        s.intake.added = move added  // the dialog counts them
+        s.open_dialog(.Imported, mut cmds)
+    } else { s.intake.results = [] }
+}

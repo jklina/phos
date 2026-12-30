@@ -1,0 +1,146 @@
+/// The Presets screen: the list of tiles, the large preview, and applying to the chosen photos.
+namespace safelight
+
+fn presets_screen(s: State, mut v: ui.View<Msg>) {
+    v.row("presets", ui.Box.fill()) { mut v =>
+        shelf(s, mut v)
+        v.col("right", ui.Box { w: pt(s.film_w()), h: .Fill }) { mut v =>
+            stage_view(s, mut v)
+            apply_bar(s, mut v)
+            film(s, mut v)
+        }
+    }
+    for (key, way) in [(ui.KeyIn.Left, Way.Left), (ui.KeyIn.Right, Way.Right)] {
+        v.key(key, ui.Mods {}, .Move { way, extend: false })
+        v.key(key, ui.Mods { shift: true }, .Move { way, extend: true })
+    }
+    v.key(.Char { ch: 92 }, ui.Mods {}, tell_shelf(.Original))
+    v.key(.Char { ch: 'r' }, ui.Mods {}, .Edit { do: .Crop })
+    v.key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .All)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    if !s.undo.is_empty() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .UndoBatch) }
+    if s.picked.len() == 1 { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Edit { do: .Copy }) }
+}
+
+priv fn tell_shelf(move m: PresetMsg) -> Msg { .Preset { do: move m } }
+
+// ---- the list ----
+
+priv fn shelf(s: State, mut v: ui.View<Msg>) {
+    let w = s.panel_w()
+    v.col("shelf", ui.Box { w: pt(w), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
+        v.col("head", ui.Box { h: pt(SHELF_TOP), pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            v.row("title", ui.Box { h: pt(32.0), align: .Center }) { mut v =>
+                words(mut v, "Presets", 15.0, ui.FACE_SEMIBOLD, TEXT)
+                v.describe_heading()
+                v.space()
+                button(mut v, "import", "Import", ButtonLook {}, .Import)
+            }
+            v.row("show", ui.Box { h: pt(29.5), align: .End, pad: ui.Insets { bottom: 2.0, specified: true } }) { mut v => words(mut v, "Show", 13.0, ui.FACE_REGULAR, MUTED) }
+            let names: Vec<str> = ["All presets"]
+            let at: u64 = 0
+            for f in s.folders() {
+                if s.shelf.only == .Some(f) { at = names.len() }
+                names.push(f.title())
+            }
+            choice(mut v, "folder", "Show", w - 32.0, names, at, if s.menu is .Folder { .Open } else { .Closed }, .Open { menu: .Folder }, false) { i => tell_shelf(.Only { ix: i }) }
+        }
+        let view = s.shelf_h()
+        v.stack("tiles", ui.Box { style: v.style(ui.Style { clip_children: true }), ..fixed(w, view) }) { mut v =>
+            let (first, end) = s.shelf_seen()
+            if first < end {
+                let top = (s.shelf.rows[first].y() - s.shelf.scroll).to_f32()
+                let at = ui.ListAt { first, end, anchor: first, top, sticky: .None, count: s.shelf.rows.len() }
+                v.list("rows", ui.Box { pad: ui.Insets { left: 16.0 - EDGE, specified: true }, ..ui.Box.fill() }, at) { mut v =>
+                    for r in first..end { shelf_row(s, mut v, r) }
+                }
+            }
+            scroll_bar(mut v, view, s.shelf.height, s.shelf.scroll, tell_shelf(.Page { down: true })) { y => tell_shelf(.ScrollTo { y }) }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(tell_shelf(.Scroll { dy })) }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn shelf_row(s: State, mut v: ui.View<Msg>, r: u64) {
+    match s.shelf.rows[r] {
+        .Title { folder, .. } => {
+            v.row_ix(r, ui.Box { h: pt(TITLE_H), pad: ui.Insets { left: EDGE, top: 9.5, specified: true } }) { mut v => words(mut v, folder.title(), 13.0, ui.FACE_SEMIBOLD, TEXT) }
+            v.describe_heading()
+        }
+        .Tiles { a, b, .. } => {
+            v.row_ix(r, ui.Box { h: pt(s.tiles_row_h()), gap: TILE_GAP - 2.0 * EDGE }) { mut v =>
+                preset_tile(s, mut v, a)
+                if b is .Some(x) { preset_tile(s, mut v, x) }
+            }
+        }
+    }
+}
+
+priv fn preset_tile(s: State, mut v: ui.View<Msg>, ix: u64) {
+    let id = s.presets[ix].id
+    let name = s.presets[ix].name.clone()
+    let on = id == s.shelf.chosen
+    let w = s.tile_w()
+    let h = s.shelf.tile_h
+    v.col_at("preset", id.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Fill }) { mut v =>
+        v.on_click(tell_shelf(.Choose { id }))
+        if !s.presets[ix].is_built_in() { v.on_right_click(.Open { menu: .Tile { id } }) }
+        v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
+            if on {
+                v.col("ring", ui.Box { pad: ui.Insets.all(1.0), ..ui.Box.fill() }) { mut v =>
+                    v.rect("ring", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 6.0 }), ..ui.Box.fill() })
+                }
+            }
+            v.col("in", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
+                if s.shelf.tiles.get_view(id) is .Some(image) {
+                    v.image_styled("image", ui.Size { w, h }, image, v.style(ui.Style { radius: 3.0 }))
+                } else {
+                    v.rect("wait", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x2c2c2c)), radius: 3.0 }), ..fixed(w, h) })
+                }
+                v.decorative()
+            }
+        }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("name", ui.Box { h: pt(19.5), align: .Center, pad: ui.Insets.xy(EDGE, 0.0), style: clip }) { mut v => words(mut v, name, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT) }
+        if s.menu is .Tile { id: open } && open == id { tile_menu(mut v, id) }
+    }
+    v.describe_label(name)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn tile_menu(mut v: ui.View<Msg>, id: u32) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: 8.0, border_w: 1.0, bg: .Some(rgb(RAISE)), border: .Some(rgb(FIELD)), shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4, overlay: true })
+    v.col("menu", ui.Box { h: .Hug, style: st }) { mut v =>
+        menu_item(mut v, "rename", "Rename", tell_shelf(.Rename { id }))
+        menu_item(mut v, "delete", "Delete", .Ask { dialog: .DeletePreset { id } })
+    }
+}
+
+priv fn menu_item(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE2)), radius: 5.0 })
+    v.row(key, ui.Box { h: pt(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+        v.on_click(msg.clone())
+        words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT)
+    }
+    v.describe_label(label)
+}
+
+// ---- under the preview ----
+
+priv fn apply_bar(s: State, mut v: ui.View<Msg>) {
+    v.row("bar", bar(mut v)) { mut v =>
+        words(mut v, "Strength", 13.0, ui.FACE_REGULAR, TEXT)
+        let room = std.num.clamp(s.film_w() - 500.0, 80.0, 255.0)
+        slider(mut v, "strength", "Strength", s.shelf.strength.to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w: room, zero: 0.0 }) { x, _last => tell_shelf(.Strength { to: x.to_f64() }) }
+        v.row("percent", ui.Box { w: pt(38.0), justify: .End }) { mut v => words(mut v, "${number(s.shelf.strength)}%", 13.0, ui.FACE_REGULAR, TEXT) }
+        button(mut v, "original", "Show original", ButtonLook { lit: s.shelf.original }, tell_shelf(.Original))
+        v.space()
+        button(mut v, "all", if s.all_picked() { "Select one" } else { "Select all" }, ButtonLook { plain: true }, tell_shelf(.AllOrOne))
+        button(mut v, "apply", "Apply to ${photos_text(s.picked.len())}", ButtonLook { primary: true, off: s.picked.is_empty() }, tell_shelf(.Apply))
+    }
+}

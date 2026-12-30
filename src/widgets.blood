@@ -44,6 +44,8 @@ pub struct ButtonLook {
     pub off: bool = false
     /// Only the symbol, for narrow windows.
     pub bare: bool = false
+    /// No background until the pointer is over it.
+    pub plain: bool = false
     pub h: f32 = 32.0
     pub size: f32 = 13.0
     pub side: f32 = 12.0
@@ -54,7 +56,7 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg)
     let over = rgb(if look.lit { 0xffffff } else if look.primary { ACCENT_HOVER } else { RAISE2 })
     let ink = if look.lit { BG } else if look.primary { ON_ACCENT } else { TEXT }
     let face = if look.primary { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-    let bg = rgb(if look.lit { TEXT } else if look.primary { ACCENT } else { RAISE })
+    let bg = if look.plain { ui.Color.clear() } else { rgb(if look.lit { TEXT } else if look.primary { ACCENT } else { RAISE }) }
     let st = if look.off {
         v.style(ui.Style { bg: .Some(bg), radius: 6.0, opacity: OFF })
     } else {
@@ -98,14 +100,25 @@ priv fn options_list(mut v: ui.View<Msg>, options: [str], at: u64, pick: u64 -> 
         shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4, overlay: true
     })
     v.col("list", ui.Box { h: .Hug, style: list }) { mut v =>
-        for i in 0..options.len() {
-            let item = v.style(ui.Style { bg: .Some(if i == at { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(RAISE2)), radius: 5.0 })
-            v.row_ix(i, ui.Box { h: pt(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: item }) { mut v =>
-                v.on_click(pick(i))
-                words(mut v, options[i], 13.0, if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT)
-            }
-            v.describe(if i == at { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        if options.len() <= LIST_MAX { options_rows(mut v, options, at, pick) } else {
+            v.scroll("more", ui.Box { w: .Fill, h: pt(28.0 * LIST_LONG) }) { mut v => options_rows(mut v, options, at, pick) }
         }
+    }
+}
+
+/// A menu with more entries than this scrolls, and is then short enough for Edit's panel in the
+/// smallest window.
+const LIST_MAX: u64 = 9
+const LIST_LONG: f32 = 6.0
+
+priv fn options_rows(mut v: ui.View<Msg>, options: [str], at: u64, pick: u64 -> Msg) {
+    for i in 0..options.len() {
+        let item = v.style(ui.Style { bg: .Some(if i == at { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(RAISE2)), radius: 5.0 })
+        v.row_ix(i, ui.Box { h: pt(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: item }) { mut v =>
+            v.on_click(pick(i))
+            words(mut v, options[i], 13.0, if i == at { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT)
+        }
+        v.describe(if i == at { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     }
 }
 
