@@ -481,7 +481,7 @@ priv fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, st
 /// The three pictures of the Edit screen, and what each last showed.
 priv struct Easel {
     after: ui.ExternalSlot, before: ui.ExternalSlot, histogram: ui.ExternalSlot
-    after_of: Option<Shot> = .None, before_of: Option<Shot> = .None, counted: Option<(u32, Edit)> = .None
+    after_of: Option<Shot> = .None, before_of: Option<Shot> = .None, counted: Option<(u32, Edit, bool)> = .None
 }
 
 /// Draws one side of the stage when it changed. True when it has to be tried again.
@@ -491,7 +491,11 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
         shown = ui.ImageId.none()
         return false
     }
-    if have is .Some(h) && h == shot && !shown.is_none() { return false }
+    if have is .Some(h) && !shown.is_none() {
+        if h == shot { return false }
+        // A sharper version of the photo waits for its own depth map, or the light would blink.
+        if h.depth && !shot.depth && h.image != shot.image && h.edit == shot.edit && Native.depth_want(shot.image, 1) != DEPTH_NONE { return false }
+    }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
     let table = curve_table(shot.edit.curve, CURVE_STEPS)
     let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part)
@@ -505,11 +509,32 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
     false
 }
 
+/// Whether the depth map `e` needs is there; asks for it when it isn't.
+priv fn deep(image: u32, e: Edit, soon: bool) -> bool needs { Native } {
+    e.wants_depth() && Native.depth_want(image, if soon { 1 } else { 0 }) == DEPTH_READY
+}
+
 /// Brings the Edit screen's pictures up to date.
 priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: Easel, mut l: Looks, mut d: Disk, scale: f32) needs { Native, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
     let a = s.asset(s.desk.key) ?? Asset {}
     let shot = s.shot(scale, false)
     let left = s.shot(scale, true)
+    let depth = DEPTH_READY
+    if shot is .Some(x) {
+        // Opening the section already asks for the map, so the first drag finds it there.
+        let wants = x.edit.wants_depth()
+        if wants || (s.screen is .Edit && s.desk.folds[6]) {
+            let is = Native.depth_want(x.image, 1)
+            if wants {
+                depth = is
+                shot = .Some(Shot { depth: is == DEPTH_READY, ..x.clone() })
+            }
+        }
+    }
+    if depth != s.desk.depth {
+        s.desk.depth = depth
+        r.invalidate(ui.app.MAIN)
+    }
     let look = if shot is .Some(x) { l.find(mut d, x.edit) } else { 0 }
     let again = paint(mut r, e.after, 0, shot, mut e.after_of, mut s.desk.after, a, look)
     // The left side of Compare has no adjustments, so no look either.
@@ -524,7 +549,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
         return
     }
     if !(s.screen is .Edit) { return }
-    if e.counted is .Some(c) && c.0 == now.image && c.1 == now.edit { return }
+    if e.counted is .Some(c) && c.0 == now.image && c.1 == now.edit && c.2 == now.depth { return }
     let g = now.edit.geometry(a.w, a.h, false)
     let (w, h) = g.fit(220)
     let table = curve_table(now.edit.curve, CURVE_STEPS)
@@ -535,7 +560,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     let ok = false
     let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.upload_external(e.histogram, picture, hw, hh, .Rgba8) }
     if ok { s.desk.histogram = ui.ImageId.external(e.histogram) }
-    e.counted = .Some((now.image, now.edit.clone()))
+    e.counted = .Some((now.image, now.edit.clone(), now.depth))
     r.invalidate(ui.app.MAIN)
 }
 
@@ -568,7 +593,9 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
         }
         let w = (s.tile_w() * scale).to_u32()
         let h = std.num.max((s.shelf.tile_h * scale).to_u32(), 1)
-        let shot = Shot { image: s.desk.image, edit: s.tile_edit(ix), whole: false, w, h, part: Tile { w, h } }
+        let edit = s.tile_edit(ix)
+        let depth = deep(s.desk.image, edit, true)
+        let shot = Shot { image: s.desk.image, edit, whole: false, w, h, part: Tile { w, h }, depth }
         if slots[at].of is .Some(was) && was == shot { continue }
         if std.perf.now_ns() - start > TILES_NS {
             left = true
@@ -587,12 +614,49 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
     left
 }
 
-/// A thumbnail with the photo's edit applied.
-priv fn edited_thumb(s: State, mut l: Looks, mut d: Disk, key: u32, px: [u8], w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> needs { Native, std.sys.Fs } {
+/// A thumbnail waiting for its depth map: shown without its depth light, then drawn again.
+@derive(Copy)
+priv struct Late { key: u32, image: u32, w: u32, h: u32 }
+
+/// A thumbnail with the photo's edit applied. One that needs a depth map is added to `late`.
+priv fn edited_thumb(s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, head: ThumbHead, px: [u8]) -> Option<(Vec<u8>, u32, u32)> needs { Native, std.sys.Fs } {
+    let .Some(e) = s.saved(head.key) else { return .None }
+    let image = Native.image_put(px, head.w, head.h)
+    if image == 0 { return .None }
+    let out = draw_thumb(s, mut l, mut d, head.key, image, head.w, head.h)
+    if head.rough == 0 && e.edit.wants_depth() && Native.depth_want(image, 0) != DEPTH_NONE {
+        late.push(Late { key: head.key, image, w: head.w, h: head.h })
+    } else { Native.image_drop(image) }
+    out
+}
+
+/// Draws the waiting thumbnails whose maps are done, a few milliseconds' worth. True when some are left.
+priv fn redraw_late(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, mut deep: Vec<u32>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
+    let start = std.perf.now_ns()
+    while !deep.is_empty() {
+        if std.perf.now_ns() - start > UPLOAD_NS { return true }
+        let image = deep[0]
+        deep.retain { x => x != image }
+        for t in late {
+            if t.image != image { continue }
+            // It may have scrolled away since, or been edited: then a new one is on its way.
+            if !s.pool.image(t.key).is_none() && draw_thumb(s, mut l, mut d, t.key, image, t.w, t.h) is .Some(m) {
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    let id = w.upload_image(m.0, m.1.to_u64(), m.2.to_u64())
+                    if !id.is_none() { w.release_image(s.pool.replace(t.key, id, m.0.len())) }
+                }
+                r.invalidate(ui.app.MAIN)
+            }
+            Native.image_drop(image)
+        }
+        late.retain { t => t.image != image }
+    }
+    false
+}
+
+priv fn draw_thumb(s: State, mut l: Looks, mut d: Disk, key: u32, image: u32, w: u32, h: u32) -> Option<(Vec<u8>, u32, u32)> needs { Native, std.sys.Fs } {
     let .Some(a) = s.asset(key) else { return .None }
     let .Some(e) = s.saved(key) else { return .None }
-    let image = Native.image_put(px, w, h)
-    if image == 0 { return .None }
     let g = e.edit.geometry(a.w, a.h, false)
     // As sharp as the part of the thumbnail it is made from.
     let k = std.num.max(w, h).to_f64() / std.num.max(std.num.max(a.w, a.h), 1).to_f64()
@@ -601,7 +665,6 @@ priv fn edited_thumb(s: State, mut l: Looks, mut d: Disk, key: u32, px: [u8], w:
     let table = curve_table(e.edit.curve, CURVE_STEPS)
     let look = l.find(mut d, e.edit)
     let out = develop(image, e.edit.recipe(g, look), table, tw, th, Tile { x: 0, y: 0, w: tw, h: th })
-    Native.image_drop(image)
     if out.is_empty() { .None } else { .Some((out, tw, th)) }
 }
 
@@ -614,7 +677,7 @@ priv fn take_dropped(mut s: State) needs { Native } {
     s.take_files(paths)
 }
 
-priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>) -> bool needs { Native, std.sys.Fs } {
+priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
     while Native.next_event(mut ev) == 1 {
@@ -622,6 +685,7 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_NAMES { take_names(mut s, mut d, ev.status == 1, mut waiting) }
         s.apply(ev)
         if ev.kind == EV_MENU { chosen.push(ev.status) }
+        if ev.kind == EV_DEPTH { deep.push(ev.count.to_u32()) }
         if ev.kind == EV_FILES { take_dropped(mut s) }
         if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
@@ -644,7 +708,7 @@ priv fn follow(mut r: ui.app.Runner<ui.app.Main, Msg>, s: State, mut reach: Reac
 }
 
 /// Uploads finished thumbnails for a few milliseconds. True when some are left.
-priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Looks, mut d: Disk, mut px: Vec<u8>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
+priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, mut px: Vec<u8>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
     let start = std.perf.now_ns()
     let head = ThumbHead {}
     let any = false
@@ -654,7 +718,7 @@ priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Look
         if px.len() < bytes { px = Vec.filled<u8>(bytes, 0) }
         let got = Native.thumb_take(mut px)
         if got < bytes || !s.pool.expects(head.key) { continue }
-        let made: Option<(Vec<u8>, u32, u32)> = if s.is_edited(head.key) { edited_thumb(s, mut l, mut d, head.key, px[0..bytes], head.w, head.h) } else { .None }
+        let made: Option<(Vec<u8>, u32, u32)> = if s.is_edited(head.key) { edited_thumb(s, mut l, mut d, mut late, head, px[0..bytes]) } else { .None }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
             let size = bytes
             let image = if made is .Some(m) {
@@ -739,6 +803,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let px: Vec<u8> = []
     let last: Vec<Want> = []
     let chosen: Vec<u32> = []
+    let late: Vec<Late> = []
+    let deep: Vec<u32> = []
     let bits: (u64, u64) = (0, 0)
     let reach = Reach {}
     let calm = Native.reduce_motion() == 1
@@ -755,7 +821,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         |_w, s, mut v| draw(s, mut v),
         |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
     ) {
-        if drain(mut s, mut d, mut waiting, mut chosen) { r.invalidate(ui.app.MAIN) }
+        if drain(mut s, mut d, mut waiting, mut chosen, mut deep) { r.invalidate(ui.app.MAIN) }
         for item in chosen { if s.menu_msg(item) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, m.clone(), on) } }
         chosen.clear()
         while !s.todo.is_empty() {
@@ -822,7 +888,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         }
         paint_edit(mut r, mut s, mut easel, mut looks, mut d, win.scale)
         if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
-        if upload(mut r, mut s, mut looks, mut d, mut px) { r.wake_now() }
+        if redraw_late(mut r, mut s, mut looks, mut d, mut late, mut deep) { r.wake_now() }
+        if upload(mut r, mut s, mut looks, mut d, mut late, mut px) { r.wake_now() }
         if bench && s.open {
             let (a, b) = s.grid.visible(s.scroll, s.grid_h().to_f64(), 0.0)
             let seen: Vec<Want> = []
@@ -836,7 +903,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             r.wake_now()
             if settled == 5 { stage_later(mut s, scene) }
             if settled == 30 { log("scene ready") }
-            if settled == 90 {
+            // The depth scenes also wait for the model.
+            if settled == if scene.starts_with("editdepth") { 480 } else { 90 } {
                 let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(shot) }
                 return 0
             }
@@ -901,24 +969,39 @@ priv fn stage_edit(mut s: State, scene: str) {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     on(mut s, .Go { to: .Edit }, mut cmds)
     if scene == "edit" || scene == "editagain" {
-        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, true] }
+        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, true] }
         return
     }
     if scene == "editcrop" {
-        s.desk.folds = [false, false, true, false, false, true, false, false]
+        s.desk.folds = [false, false, true, false, false, true, false, false, false]
         step(mut s, .Crop)
         step(mut s, .Shape { ix: 3 })
         step(mut s, .Angle { to: 4.0 })
         return
     }
     if scene == "editlook" || scene == "editlut" {
-        s.desk.folds = [false, false, true, false, false, true, false, false]
+        s.desk.folds = [false, false, true, false, false, true, false, false, false]
         if scene == "editlut" { s.take_files(["fixtures/luts/channel-rotate-33.cube"]) }
         return
     }
     if scene == "editcurve" {
-        s.desk.folds = [false, false, false, true, true, false, false, false]
+        s.desk.folds = [false, false, false, true, true, false, false, false, false]
         step(mut s, .Compare)
+        return
+    }
+    if scene == "editdepth" || scene == "editdepthlibrary" {
+        s.desk.folds = [false, false, false, false, false, false, true, false, false]
+        step(mut s, .Settle { ix: NEAR_LIGHT, to: 40.0 })
+        step(mut s, .Settle { ix: NEAR_WARMTH, to: 40.0 })
+        step(mut s, .Settle { ix: FAR_LIGHT, to: -70.0 })
+        step(mut s, .Settle { ix: FAR_WARMTH, to: -30.0 })
+        if scene == "editdepth" { step(mut s, .Compare) } else {
+            step(mut s, .Copy)
+            on(mut s, .Go { to: .Library }, mut cmds)
+            s.pick(s.shown[0], .Range)
+            step(mut s, .Paste)
+            s.only(s.shown[16])
+        }
         return
     }
     // "editall", "editzoom", "editlibrary": cropped, turned and adjusted.
@@ -937,7 +1020,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     step(mut s, .Undo)
     step(mut s, .Redo)
     step(mut s, .Compare)
-    s.desk.folds = [false, false, false, true, false, false, false, true]
+    s.desk.folds = [false, false, false, true, false, false, false, false, true]
     if scene == "editzoom" {
         step(mut s, .Zoom)
         step(mut s, .Pan { dx: 120.0, dy: -300.0 })

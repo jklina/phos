@@ -21,6 +21,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp build/safelight-bin "$app/Contents/MacOS/Safelight"
 cp native/Info.plist "$app/Contents/Info.plist"
 cp native/Safelight.icns "$app/Contents/Resources/Safelight.icns"
+cp -R native/depth-model/ "$app/Contents/Resources/"
 
 id=${SAFELIGHT_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/^ *1\)/ {print $2}')}
 [ -n "$id" ] || { echo "run.sh: no code signing certificate found" >&2; exit 1; }

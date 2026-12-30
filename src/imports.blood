@@ -256,7 +256,7 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
     if s.plain.is_empty() && s.lists.is_empty() { fail .Because { why: "It has no Lightroom settings in it." } }
     let e = Edit.new()
     let used = false
-    for ix in 0..SETTINGS {
+    for ix in 0..NEAR_LIGHT {  // Lightroom has no depth light
         let x = s.number(lightroom_key(ix))
         if !std.f64.is_finite(x) { continue }
         used = true

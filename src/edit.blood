@@ -25,7 +25,14 @@ pub const HIGHLIGHT_HUE: u64 = 18
 pub const HIGHLIGHT_AMOUNT: u64 = 19
 /// The mixer follows: hue, saturation and brightness for each of eight colors.
 pub const MIXER: u64 = 20
-pub const SETTINGS: u64 = 44
+/// Depth light: brightness and warmth for what is near and far, and where one becomes the other.
+pub const NEAR_LIGHT: u64 = 44
+pub const FAR_LIGHT: u64 = 45
+pub const NEAR_WARMTH: u64 = 46
+pub const FAR_WARMTH: u64 = 47
+pub const REACH: u64 = 48
+pub const SOFTNESS: u64 = 49
+pub const SETTINGS: u64 = 50
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -36,6 +43,7 @@ pub fn setting_key(ix: u64) -> str {
         6 => "temp", 7 => "tint", 8 => "vibrance", 9 => "saturation", 10 => "clarity", 11 => "dehaze"
         12 => "sharpen", 13 => "noise", 14 => "vignette", 15 => "grain"
         16 => "shHue", 17 => "shAmt", 18 => "hiHue", 19 => "hiAmt"
+        44 => "nearLight", 45 => "farLight", 46 => "nearWarm", 47 => "farWarm", 48 => "reach", 49 => "softness"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -53,13 +61,16 @@ pub fn setting_named(key: str) -> Option<u64> {
 
 pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE }
 
+/// Settings that say where or which, not how much: a preset's strength leaves them alone.
+pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS }
+
 pub fn setting_default(ix: u64) -> f64 {
-    if ix == SHADOW_HUE { 220.0 } else if ix == HIGHLIGHT_HUE { 45.0 } else { 0.0 }
+    if ix == REACH || ix == SOFTNESS { 50.0 } else if ix == SHADOW_HUE { 220.0 } else if ix == HIGHLIGHT_HUE { 45.0 } else { 0.0 }
 }
 
 pub fn setting_min(ix: u64) -> f64 {
     if ix == EXPOSURE { return -4.0 }
-    if ix == SHARPEN || ix == NOISE || (ix >= GRAIN && ix < MIXER) { 0.0 } else { -100.0 }
+    if ix == SHARPEN || ix == NOISE || (ix >= GRAIN && ix < MIXER) || ix >= REACH { 0.0 } else { -100.0 }
 }
 
 pub fn setting_max(ix: u64) -> f64 {
@@ -110,6 +121,12 @@ pub fn Edit.is_plain(e: Edit) -> bool {
     let plain = Edit.new()
     e.p == plain.p && e.curve == plain.curve && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip
         && e.look is .None
+}
+
+/// Whether drawing it takes a depth map.
+pub fn Edit.wants_depth(e: Edit) -> bool {
+    for ix in NEAR_LIGHT..=FAR_WARMTH { if e.p[ix] != 0.0 { return true } }
+    false
 }
 
 /// Where the edited picture comes from: position `(vx, vy)` in it, 0-1, shows the photo at
@@ -226,13 +243,14 @@ pub fn setting_label(ix: u64) -> str {
         6 => "Temperature", 7 => "Tint", 8 => "Vibrance", 9 => "Saturation", 10 => "Clarity", 11 => "Dehaze"
         12 => "Sharpening", 13 => "Noise reduction", 14 => "Vignette", 15 => "Grain"
         16 => "Shadow color", 17 => "Shadow amount", 18 => "Highlight color", 19 => "Highlight amount"
+        44 => "Near brightness", 45 => "Far brightness", 46 => "Near warmth", 47 => "Far warmth", 48 => "Reach", 49 => "Softness"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }
 
 /// What a setting is called in History, such as "Blue saturation".
 pub fn setting_title(ix: u64) -> str {
-    if ix < MIXER { return setting_label(ix) }
+    if ix < MIXER || ix >= NEAR_LIGHT { return setting_label(ix) }
     let part = match (ix - MIXER) % 3 { 0 => "hue", 1 => "saturation", _ => "brightness" }
     "${COLORS[(ix - MIXER) / 3]} $part"
 }

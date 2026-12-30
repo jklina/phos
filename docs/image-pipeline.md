@@ -44,6 +44,7 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 6. **Dehaze.** `k = 0.22·dehaze`; `c = max(0, (c−k)/(1−k))`; `c = mix(lum(c), c, 1 + 0.25·dehaze)`
 7. **Exposure and white balance**, in linear light, using plain gamma 2.2: `L = c^2.2 · 2^exposure`, then
    R × `(1 + .38·temp)(1 + .1·tint)`, G × `(1 + .03·temp − .2·tint)`, B × `(1 − .42·temp)(1 + .1·tint)`. Back with `^(1/2.2)`.
+   - **7b. Depth light** (not in the mockup), only when a near or far slider isn't 0. See "Depth light" below.
 8. **Local brightness.** `wl = (lum(wide^2.2) · 2^exposure)^(1/2.2)`
 9. **Shadows, highlights.** `c *= 2^(1.15·shadows·(1 − ss(0, .62, wl)))`, then `c *= 2^(.85·highlights·ss(.35, 1, wl))`
 10. **Whites, blacks.** `c += .28·whites·c²`, then `c += .18·blacks·(1 − clip(c))³`
@@ -56,6 +57,23 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 17. **Look.** Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
 19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.
+
+## Depth light
+
+Brightness and warmth for what is near and far. Settings `nearLight`, `farLight`, `nearWarm`, `farWarm` (−100 to 100) and `reach`, `softness` (0 to 100, default 50; a preset's strength leaves these two alone).
+
+**The map** (`native/depth.m`), made once per opened photo, thumbnail and export:
+1. The whole photo is squeezed to 518 × 392, whatever its shape, and goes through Depth Anything V2 Small with Core ML. Squeezing worked better on portrait photos than borders, which gave bright strips at the edges.
+2. The result is stretched so that its 1st and 99th percentiles become 0 (far) and 1 (near).
+3. A guided filter with the photo's colors as guide, on a copy at most 1024 px long: radius long edge ÷ 100, epsilon 0.0004. What is kept is the filter's four factors per spot, not the depth. The shader applies them to the photo's own pixels, so edges are sharp at every size.
+
+**In the shader**, on step 7's linear `L`:
+- `d = clip(a.rgb · source + a.a)`; `half = .02 + .48·softness`; `mid = 1 + half − reach·(1 + 2·half)`; `n = ss(mid − half, mid + half, d)`
+- `ev = 2·mix(farLight, nearLight, n)`; `w = mix(farWarm, nearWarm, n)`
+- Blown-out parts are held back: `keep = 1 − .85·ss(.7, 1, lum(source))`; `w *= keep`, and `ev *= keep` when negative. Without it white skies turn flat gray and suns get a green rim.
+- `L *= 2^ev · (1 + .38w, 1 + .03w, 1 − .42w)`. Where the largest channel then passes `knee = max(.7, what it was)`, all three are scaled so that it nears 1 without reaching it.
+
+The model file is in `native/depth-model/`, with its source and license.
 
 ## Differences to handle in the app
 

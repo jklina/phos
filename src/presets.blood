@@ -70,7 +70,7 @@ pub fn Edit.applied(e: Edit, p: Preset, strength: f64) -> Edit {
     let out = e.clone()
     if p.edit.look is .Some(l) { out.look = .Some(Look { id: l.id.clone(), name: l.name.clone(), amount: std.f64.round(l.amount * s) }) }
     if p.folder is .Looks { return out }
-    for ix in 0..SETTINGS { out.set(ix, if is_hue(ix) { p.edit.p[ix] } else { p.edit.p[ix] * s }) }
+    for ix in 0..SETTINGS { out.set(ix, if is_choice(ix) { p.edit.p[ix] } else { p.edit.p[ix] * s }) }
     out.curve = [CurvePoint { x: c.x, y: c.x + (c.y - c.x) * s } for c in p.edit.curve]
     out.preset = p.name.clone()
     out.strength = strength

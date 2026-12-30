@@ -150,7 +150,7 @@ enum { CMD = NSEventModifierFlagCommand, SHIFT = NSEventModifierFlagShift, OPT =
 - (void)about:(id)sender {
     NSDictionary *font = @{NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize], NSForegroundColorAttributeName: NSColor.labelColor};
     [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits:
-        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Safelight. It never changes your Photos library." attributes:font]}];
+        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Safelight. It never changes your Photos library.\n\nDepth light uses Depth Anything V2 Small by Lihe Yang et al., in Apple’s Core ML version, under the Apache License 2.0." attributes:font]}];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
     if (!i.tag) return YES;

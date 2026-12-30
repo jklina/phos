@@ -95,6 +95,10 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             v.row("loading", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", "The original couldn’t be downloaded. This is a smaller version.")
             }
+        } else if s.desk.depth == DEPTH_FIRST || s.desk.depth == DEPTH_NONE {
+            v.row("loading", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
+                tag(mut v, "t", if s.desk.depth == DEPTH_FIRST { "Getting depth light ready. This can take a few seconds." } else { "Depth light doesn’t work on this photo." })
+            }
         }
     }
 }
@@ -294,7 +298,7 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-const SECTIONS: [str; 8] = ["Light", "Color", "Look", "Curve", "Color mixer", "Toning", "Detail and effects", "History"]
+const SECTIONS: [str; 9] = ["Light", "Color", "Look", "Curve", "Color mixer", "Toning", "Depth light", "Detail and effects", "History"]
 
 priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
     for i in 0..SECTIONS.len() {
@@ -315,7 +319,8 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                     3 => curve(s, mut v, w)
                     4 => mixer(s, mut v, w)
                     5 => for ix in SHADOW_HUE..=HIGHLIGHT_AMOUNT { adjust(s, mut v, ix, w) }
-                    6 => for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
+                    6 => for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
+                    7 => for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
                     _ => history(s, mut v)
                 }
             }
@@ -354,7 +359,7 @@ priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
 }
 
 priv fn stops_of(ix: u64) -> Vec<u32> {
-    if ix == TEMP { [0x4f86d8, 0x8a8a8a, 0xe0b040] } else if ix == TINT { [0x54a854, 0x8a8a8a, 0xc45ec0] }
+    if ix == TEMP || ix == NEAR_WARMTH || ix == FAR_WARMTH { [0x4f86d8, 0x8a8a8a, 0xe0b040] } else if ix == TINT { [0x54a854, 0x8a8a8a, 0xc45ec0] }
         else if is_hue(ix) { [0xe05050, 0xd8c840, 0x4cc060, 0x44b8c8, 0x5068e0, 0xc850c8, 0xe05050] } else { [] }
 }
 

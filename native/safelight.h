@@ -19,9 +19,10 @@ enum {
     // For all of these, status is the number sl_export_open gave.
     SL_EV_EXPORT_READY = 12,     // count: the image, yours to pass on or drop; total: its size, sl_export_open
     SL_EV_EXPORT_PROGRESS = 13,  // count: percent of the original downloaded from iCloud
-    SL_EV_EXPORT_SAVED = 14,     // sl_export_path has the new file
+    SL_EV_EXPORT_SAVED = 14,     // sl_export_path has the new file; total 1: without its depth light
     SL_EV_EXPORT_FAILED = 15,    // total: why, one of SL_NO_*
     SL_EV_MENU = 16,     // status: the menu item chosen
+    SL_EV_DEPTH = 17,    // count: the image whose depth map is done; status 0: it couldn't be made
 };
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
@@ -77,7 +78,7 @@ void     sl_photo_close(void);
 
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
-    float v[44];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float v[50];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
 } sl_recipe;
@@ -89,6 +90,11 @@ void     sl_image_drop(uint32_t image);
 // channel. range: 3 minimums, 3 maximums.
 uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, const float *range, uint64_t range_len);
 void     sl_look_drop(uint32_t look);
+// Depth light (settings 44 to 47) needs a map of how near things are. Asks for one, which is made on
+// another thread, ending with SL_EV_DEPTH; until then renders leave the depth light out. soon 1: for
+// the photo on screen; 0: for thumbnails. Exports make their own.
+enum { SL_DEPTH_NONE = 0, SL_DEPTH_COMING = 1, SL_DEPTH_READY = 2, SL_DEPTH_FIRST = 3 };  // NONE: can't be made
+uint32_t sl_depth_want(uint32_t image, uint32_t soon);      // FIRST: coming, but macOS has to get the model ready
 // Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);

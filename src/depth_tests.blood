@@ -1,0 +1,121 @@
+namespace safelight
+
+/// A field under a sky: rows of tufts that get smaller towards the horizon.
+priv fn field_scene(w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u8> = []
+    let horizon = h * 2 / 5
+    for y in 0..h {
+        for x in 0..w {
+            let c: [f64; 3] = [150.0, 185.0, 225.0]
+            if y >= horizon {
+                let z = h.to_f64() / (y - horizon + 1).to_f64()
+                let across = (x.to_f64() / w.to_f64() - 0.5) * z * 14.0
+                let tuft = std.f64.sin(across * 3.0) * std.f64.sin(z * 9.0)
+                c = [90.0 + 35.0 * tuft, 110.0 + 40.0 * tuft, 50.0 + 20.0 * tuft]
+            }
+            for v in c { px.push(v.to_u8()) }
+            px.push(255)
+        }
+    }
+    px
+}
+
+priv fn draw_at(image: u32, e: Edit, w: u32, h: u32) -> Vec<u8> needs { Native } {
+    develop(image, e.recipe(e.geometry(480, 360, false), 0), curve_table(e.curve, CURVE_STEPS), w, h, Tile { x: 0, y: 0, w, h })
+}
+
+/// The average change of the rows from `y0` to `y1`, in steps of 255.
+priv fn change(a: [u8], b: [u8], w: u64, y0: u64, y1: u64) -> f64 {
+    let sum: f64 = 0.0
+    for i in y0 * w * 4..y1 * w * 4 { sum += b[i].to_f64() - a[i].to_f64() }
+    sum / ((y1 - y0) * w * 3).to_f64()
+}
+
+/// Waits for the next result of this kind.
+priv fn wait_event(kind: u32) -> NativeEvent needs { Native, std.sys.Clock } {
+    let ev = NativeEvent {}
+    for _ in 0u32..6000u32 {
+        while Native.next_event(mut ev) == 1 { if ev.kind == kind { return ev } }
+        std.time.sleep(std.time.millis(5))
+    }
+    NativeEvent { total: 99 }
+}
+
+test "depth light brightens what is near, darkens what is far, and matches at any size" {
+    provide { std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let image = Native.image_put(field_scene(480, 360), 480, 360)
+        assert image != 0
+        let plain = draw_at(image, Edit.new(), 480, 360)
+        let e = Edit.new()
+        e.set(NEAR_LIGHT, 50.0)
+        // Until the map is there the light is left out.
+        assert draw_at(image, e, 480, 360) == plain
+        assert Native.depth_want(image, 1) != DEPTH_NONE
+        let done = wait_event(EV_DEPTH)
+        assert done.status == 1 && done.count == image.to_u64()
+        assert Native.depth_want(image, 1) == DEPTH_READY
+        // The map by itself changes nothing.
+        assert draw_at(image, Edit.new(), 480, 360) == plain
+        let near = draw_at(image, e, 480, 360)
+        assert change(plain, near, 480, 320, 360) > 12.0
+        assert std.f64.abs(change(plain, near, 480, 0, 100)) < 1.0
+        let f = Edit.new()
+        f.set(FAR_LIGHT, -50.0)
+        let far = draw_at(image, f, 480, 360)
+        assert change(plain, far, 480, 0, 100) < -25.0
+        assert std.f64.abs(change(plain, far, 480, 340, 360)) < 3.0
+        // Reach at its ends: nothing counts as near, or everything.
+        e.set(REACH, 0.0)
+        assert std.f64.abs(change(plain, draw_at(image, e, 480, 360), 480, 0, 360)) < 1.0
+        e.set(REACH, 100.0)
+        assert change(plain, draw_at(image, e, 480, 360), 480, 0, 100) > 8.0
+        // An export is the same picture at another size.
+        let small = draw_at(image, f, 240, 180)
+        let small_plain = draw_at(image, Edit.new(), 240, 180)
+        assert std.f64.abs(change(small_plain, small, 240, 0, 180) - change(plain, far, 480, 0, 360)) < 1.0
+        Native.image_drop(image)
+        assert Native.depth_want(image, 1) == DEPTH_NONE
+    }
+}
+
+test "an export makes its own depth map" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(999)
+        let e = Edit.new()
+        for name in ["plain", "dark"] {
+            let image = Native.image_put(field_scene(480, 360), 480, 360)
+            Native.export_save(run, image, e.recipe(e.geometry(480, 360, false), 0), curve_table(e.curve, CURVE_STEPS), 480, 360,
+                std.bytes.of_str(dir), std.bytes.of_str(name), 1, 1.0)
+            assert wait_event(EV_EXPORT_SAVED).total == 0
+            e.set(FAR_LIGHT, -100.0)
+        }
+        assert std.sys.Fs.read("$dir/plain.png")? != std.sys.Fs.read("$dir/dark.png")?
+        Native.export_stop(1)
+    }
+}
+
+test "depth settings are saved, and a preset's strength leaves reach and softness alone" {
+    let e = Edit.new()
+    assert !e.wants_depth() && e.is_plain()
+    e.set(REACH, 80.0)
+    assert !e.wants_depth()
+    e.set(FAR_WARMTH, -40.0)
+    assert e.wants_depth() && !e.shape_only().wants_depth()
+    assert Edit.from_text(e.to_text())? == e
+    let half = Edit.new().applied(Preset { id: 1, name: "P", fold: "p", edit: e.clone() }, 50.0)
+    assert half.p[FAR_WARMTH] == -20.0 && half.p[REACH] == 80.0 && half.p[SOFTNESS] == 50.0
+    // Edits from before depth light have none.
+    let old = Edit.from_text("{\"v\":1,\"p\":{\"contrast\":20},\"curve\":[[0,0],[1,1]],\"crop\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}}")?
+    assert old.p[REACH] == 50.0 && old.p[SOFTNESS] == 50.0 && !old.wants_depth()
+}
+
+test "an export without its depth light says so" {
+    let s = export_of(1)
+    hear(mut s, EV_EXPORT_SAVED, 7, 0, 1)
+    assert s.out.done == 1 && s.out.snags.len() == 1 && s.out.snags[0].note.contains("depth light")
+}

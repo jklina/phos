@@ -8,6 +8,7 @@
 #include <os/lock.h>
 #include "safelight.h"
 #import "render.h"
+#import "depth.h"
 
 #define CURVE_STEPS 1024
 
@@ -17,6 +18,7 @@ typedef struct {
     float look_min[3], look_max[3];
     float look_n;   // steps; below 0 for a table of three curves
     uint32_t w, h, x, y;
+    uint32_t depth;  // 1 when there is a depth map to use
 } job;
 
 static NSString *const SHADER = @R"MSL(
@@ -28,11 +30,13 @@ struct Job {
     float exposure, contrast, highlights, shadows, whites, blacks, temp, tint, vibrance, saturation,
           clarity, dehaze, sharpen, noise, vignette, grain, sh_hue, sh_amt, hi_hue, hi_amt;
     float mix[24];
+    float near_light, far_light, near_warm, far_warm, reach, softness;
     float look_amount;
     uint look;
     float look_min[3], look_max[3];
     float look_n;
     uint w, h, x, y;
+    uint depth;
 };
 
 constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
@@ -76,6 +80,7 @@ static float curve_at(constant float *curve, float x) {
 kernel void develop(texture2d<float> img [[texture(0)]],
                     texture3d<float> look [[texture(1)]],
                     texture2d<float, access::write> out [[texture(2)]],
+                    texture2d<float> depth [[texture(3)]],
                     constant Job &j [[buffer(0)]],
                     constant float *curve [[buffer(1)]],
                     device const packed_float3 *line [[buffer(2)]],
@@ -138,6 +143,22 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     float3 L = pow(max(c, 0.), 2.2) * gain;  // dehaze can leave a channel just below 0
     L *= float3(1 + j.temp * .38, 1 + j.temp * .03 - j.tint * .2, 1 - j.temp * .42)
        * float3(1 + j.tint * .1, 1, 1 + j.tint * .1);
+    // 7b. Depth light: brightness and warmth by how near things are
+    if (j.depth) {
+        float4 a = depth.sample(smp, uv);
+        float half_w = .02 + .48 * j.softness, mid = 1 + half_w - j.reach * (1 + 2 * half_w);
+        float near = smoothstep(mid - half_w, mid + half_w, clamp(dot(a.rgb, source) + a.a, 0., 1.));
+        float ev = mix(j.far_light, j.near_light, near) * 2, warm = mix(j.far_warm, j.near_warm, near);
+        // Blown-out parts have nothing to darken or tint: they would turn flat gray, or green.
+        float keep = 1 - .85 * smoothstep(.7, 1., lum(source));
+        ev *= ev < 0 ? keep : 1;
+        warm *= keep;
+        float was = max3(L.r, L.g, L.b);
+        L *= exp2(ev) * float3(1 + warm * .38, 1 + warm * .03, 1 - warm * .42);
+        // What gets brighter nears white without reaching it, and keeps its color.
+        float top = max3(L.r, L.g, L.b), knee = max(.7, was);
+        if (top > knee && knee < 1) L *= (knee + (1 - knee) * (1 - exp((knee - top) / (1 - knee)))) / top;
+    }
     c = pow(max(L, 0.), 1 / 2.2);
     // 8, 9. Shadows and highlights, by how bright the surroundings are
     float wl = pow(lum(pow(max(wide, 0.), 2.2)) * gain, 1 / 2.2);
@@ -199,6 +220,19 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     }
     out.write(float4(clamp(c, 0., 1.), 1), gid);
 }
+
+// The whole photo at the size of out, whatever its shape.
+kernel void shrink(texture2d<float> img [[texture(0)]],
+                   texture2d<float, access::write> out [[texture(1)]],
+                   uint2 gid [[thread_position_in_grid]]) {
+    float2 to = float2(out.get_width(), out.get_height());
+    float2 step = float2(img.get_width(), img.get_height()) / to / 4;
+    float lod = max(0., log2(max(min(step.x, step.y), 1e-3)));
+    float3 sum = 0;
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++)
+        sum += img.sample(smp, (float2(gid) + (float2(x, y) + .5) / 4) / to, level(lod)).rgb;
+    out.write(float4(sum / 16, 1), gid);
+}
 )MSL";
 
 // ---- the device, photos and looks ----
@@ -209,13 +243,20 @@ kernel void develop(texture2d<float> img [[texture(0)]],
 @implementation SLLook
 @end
 
+// A photo, and the map from sl_depth_fit once something needed it.
+enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
+@interface SLPhoto : NSObject { @public id<MTLTexture> tex, map; int depth; }
+@end
+@implementation SLPhoto
+@end
+
 static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_queue;
-static id<MTLComputePipelineState> g_pso;
+static id<MTLComputePipelineState> g_pso, g_shrink;
 static id<MTLTexture> g_no_look;
 static id<MTLBuffer> g_no_line;
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
-static NSMutableDictionary<NSNumber *, id> *g_held;  // photos (MTLTexture) and looks (SLLook)
+static NSMutableDictionary<NSNumber *, id> *g_held;  // photos (SLPhoto) and looks (SLLook)
 static uint32_t g_last;
 static _Atomic double g_ms;
 
@@ -237,6 +278,8 @@ static BOOL ready(void) {
         id<MTLLibrary> lib = [g_dev newLibraryWithSource:SHADER options:nil error:&e];
         id<MTLFunction> fn = [lib newFunctionWithName:@"develop"];
         if (fn) g_pso = [g_dev newComputePipelineStateWithFunction:fn error:&e];
+        id<MTLFunction> small = [lib newFunctionWithName:@"shrink"];
+        if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
         if (!g_pso) { fprintf(stderr, "image engine: %s\n", e.localizedDescription.UTF8String ?: "no Metal device"); return; }
         g_queue = [g_dev newCommandQueue];
         g_no_look = cube_texture(1);
@@ -257,7 +300,7 @@ static id held(uint32_t n, Class kind) {
     os_unfair_lock_lock(&g_mu);
     id thing = g_held[@(n)];
     os_unfair_lock_unlock(&g_mu);
-    return [thing isKindOfClass:SLLook.class] == (kind == SLLook.class) ? thing : nil;
+    return [thing isKindOfClass:kind] ? thing : nil;
 }
 
 static void drop(uint32_t n) {
@@ -286,7 +329,9 @@ static uint32_t finish(id<MTLTexture> t) {
         [cb waitUntilCompleted];
         if (cb.status != MTLCommandBufferStatusCompleted) return 0;
     }
-    return hold(t);
+    SLPhoto *p = [SLPhoto new];
+    p->tex = t;
+    return hold(p);
 }
 
 uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
@@ -387,12 +432,92 @@ uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, 
 
 void sl_look_drop(uint32_t look) { if (g_held) drop(look); }
 
+// ---- depth ----
+
+static BOOL wants_depth(const sl_recipe *r) { return r->v[44] != 0 || r->v[45] != 0 || r->v[46] != 0 || r->v[47] != 0; }
+
+static float *shrunk(id<MTLTexture> img, uint32_t w, uint32_t h) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+                                                                                 width:w height:h mipmapped:NO];
+    d.usage = MTLTextureUsageShaderWrite;
+    id<MTLTexture> to = g_shrink ? [g_dev newTextureWithDescriptor:d] : nil;
+    float *px = to ? malloc((size_t)w * h * 16) : NULL;
+    if (!px) return NULL;
+    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e setComputePipelineState:g_shrink];
+    [e setTexture:img atIndex:0];
+    [e setTexture:to atIndex:1];
+    NSUInteger tw = g_shrink.threadExecutionWidth;
+    [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(tw, g_shrink.maxTotalThreadsPerThreadgroup / tw, 1)];
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) { free(px); return NULL; }
+    [to getBytes:px bytesPerRow:(NSUInteger)w * 16 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    return px;
+}
+
+// The depth map of a photo. 1024 pixels are enough at any size, as it only holds formulas.
+static id<MTLTexture> depth_map(id<MTLTexture> img) {
+    double k = MIN(1, 1024. / MAX(img.width, img.height));
+    uint32_t w = MAX(1, lround(img.width * k)), h = MAX(1, lround(img.height * k));
+    float *small = shrunk(img, DEPTH_W, DEPTH_H), *guide = shrunk(img, w, h);
+    __fp16 *px = malloc((size_t)w * h * 8);
+    id<MTLTexture> map = nil;
+    if (small && guide && px && sl_depth_fit(small, guide, w, h, px)) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                     width:w height:h mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead;
+        map = [g_dev newTextureWithDescriptor:d];
+        [map replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:(NSUInteger)w * 8];
+    }
+    free(small); free(guide); free(px);
+    return map;
+}
+
+static id<MTLTexture> map_of(SLPhoto *p) {
+    os_unfair_lock_lock(&g_mu);
+    id<MTLTexture> map = p->map;
+    os_unfair_lock_unlock(&g_mu);
+    return map;
+}
+
+uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
+    static dispatch_once_t once;
+    static dispatch_queue_t first, later;
+    dispatch_once(&once, ^{
+        first = dispatch_queue_create("safelight.depth", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+        later = dispatch_queue_create("safelight.depth.thumbs", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    });
+    SLPhoto *p = ready() ? held(image, SLPhoto.class) : nil;
+    if (!p) return SL_DEPTH_NONE;
+    os_unfair_lock_lock(&g_mu);
+    int was = p->depth;
+    if (was == DEPTH_NONE) p->depth = DEPTH_COMING;
+    os_unfair_lock_unlock(&g_mu);
+    if (was == DEPTH_READY) return SL_DEPTH_READY;
+    if (was == DEPTH_FAILED) return SL_DEPTH_NONE;
+    if (was == DEPTH_NONE) dispatch_async(soon ? first : later, ^{
+        @autoreleasepool {
+            if (!held(image, SLPhoto.class)) return;  // dropped while it waited
+            id<MTLTexture> map = depth_map(p->tex);
+            os_unfair_lock_lock(&g_mu);
+            p->map = map;
+            p->depth = map ? DEPTH_READY : DEPTH_FAILED;
+            os_unfair_lock_unlock(&g_mu);
+            sl_push_event((sl_event){.kind = SL_EV_DEPTH, .status = map != nil, .count = image});
+        }
+    });
+    return sl_depth_model() == 1 ? SL_DEPTH_FIRST : SL_DEPTH_COMING;
+}
+
 // ---- rendering ----
 
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
 // Adds the drawing of one part of a w by h picture to cb. `to` is the size of the part.
-static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, SLLook *l, const sl_recipe *r, const float *curve,
+static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, id<MTLTexture> map, SLLook *l, const sl_recipe *r, const float *curve,
                    uint32_t w, uint32_t h, uint32_t x, uint32_t y, id<MTLTexture> to) {
     job j = { .r = *r, .w = w, .h = h, .x = x, .y = y };
     if (l) {
@@ -402,11 +527,13 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, SLLook *l, const
     } else {
         j.r.look_amount = 0;
     }
+    j.depth = map && wants_depth(r);
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
     [e setComputePipelineState:g_pso];
     [e setTexture:img atIndex:0];
     [e setTexture:l && l->tex ? l->tex : g_no_look atIndex:1];
     [e setTexture:to atIndex:2];
+    [e setTexture:map ?: img atIndex:3];
     [e setBytes:&j length:sizeof j atIndex:0];
     [e setBytes:curve length:CURVE_STEPS * sizeof(float) atIndex:1];
     [e setBuffer:l && l->line ? l->line : g_no_line offset:0 atIndex:2];
@@ -422,14 +549,14 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         || (uint64_t)part->x + part->w > w || (uint64_t)part->y + part->h > h
         || cap < (uint64_t)part->w * part->h * 4 || !ready()) return 0;
     @autoreleasepool {
-        id<MTLTexture> img = held(image, Nil);
+        SLPhoto *img = held(image, SLPhoto.class);
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                      width:part->w height:part->h mipmapped:NO];
         d.usage = MTLTextureUsageShaderWrite;
         id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:d] : nil;
         if (!to) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img, look_of(r), r, curve, w, h, part->x, part->y, to);
+        encode(cb, img->tex, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, to);
         [cb commit];
         [cb waitUntilCompleted];
         if (cb.status != MTLCommandBufferStatusCompleted) return 0;
@@ -468,14 +595,14 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
     if (slot > 1 || curve_len != CURVE_STEPS || !w || !h || !part->w || !part->h || part->w > MAX_SIDE
         || part->h > MAX_SIDE || !ready()) return 0;
     @autoreleasepool {
-        id<MTLTexture> img = held(image, Nil);
+        SLPhoto *img = held(image, SLPhoto.class);
         swap_set *s = &g_swaps[slot];
         if (!img || !size_set(s, part->w, part->h)) return 0;
         int ix = -1;
         for (int k = 1; k <= 3 && ix < 0; k++) if (!IOSurfaceIsInUse(s->surf[(s->last + k) % 3])) ix = (s->last + k) % 3;
         if (ix < 0) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img, look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
+        encode(cb, img->tex, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
         [cb commit];
         [cb waitUntilCompleted];  // the window reads this from another queue
         if (cb.status != MTLCommandBufferStatusCompleted) return 0;
@@ -489,7 +616,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
 
 static void free_pixels(void *info, const void *data, size_t size) { free((void *)data); }
 
-static CGImageRef draw_strips(id<MTLTexture> img, SLLook *l, const sl_recipe *r, const float *curve,
+static CGImageRef draw_strips(id<MTLTexture> img, id<MTLTexture> map, SLLook *l, const sl_recipe *r, const float *curve,
                               uint32_t w, uint32_t h, BOOL (^stopped)(void)) {
     size_t row = (size_t)w * 4;
     uint8_t *px = malloc(row * h);
@@ -500,7 +627,7 @@ static CGImageRef draw_strips(id<MTLTexture> img, SLLook *l, const sl_recipe *r,
     BOOL ok = to != nil;
     for (uint32_t y = 0; ok && y < h; y += STRIP) {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img, l, r, curve, w, h, 0, y, to);
+        encode(cb, img, map, l, r, curve, w, h, 0, y, to);
         [cb commit];
         [cb waitUntilCompleted];
         ok = cb.status == MTLCommandBufferStatusCompleted && !stopped();
@@ -517,13 +644,13 @@ static CGImageRef draw_strips(id<MTLTexture> img, SLLook *l, const sl_recipe *r,
 }
 
 void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
-                   BOOL (^stopped)(void), void (^done)(CGImageRef)) {
+                   BOOL (^stopped)(void), void (^done)(CGImageRef, BOOL)) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
     dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.export", dispatch_queue_attr_make_with_qos_class(
         DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0)); });
     // Taken now, as the window may let go of either while this one waits.
-    __block id<MTLTexture> img = ready() ? held(image, Nil) : nil;
+    __block SLPhoto *img = ready() ? held(image, SLPhoto.class) : nil;
     SLLook *l = img ? look_of(r) : nil;
     drop(image);
     BOOL fits = curve_len == CURVE_STEPS && w && h && w <= MAX_SIDE && h <= MAX_SIDE;
@@ -531,9 +658,10 @@ void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint6
     NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
     dispatch_async(q, ^{
         @autoreleasepool {
-            CGImageRef out = img && fits ? draw_strips(img, l, &recipe, steps.bytes, w, h, stopped) : NULL;
+            id<MTLTexture> map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: depth_map(img->tex) : nil;
+            CGImageRef out = img && fits ? draw_strips(img->tex, map, l, &recipe, steps.bytes, w, h, stopped) : NULL;
             img = nil;  // hundreds of megabytes, not needed while the file is made
-            done(out);
+            done(out, !map && wants_depth(&recipe));
             if (out) CGImageRelease(out);
         }
     });

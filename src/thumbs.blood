@@ -100,6 +100,9 @@ pub fn Pool.store(mut p: Pool, key: u32, image: ui.ImageId, bytes: u64, rough: b
     was
 }
 
+/// Swaps a loaded picture for a better drawing of it, and returns the old one.
+pub fn Pool.replace(mut p: Pool, key: u32, image: ui.ImageId, bytes: u64) -> ui.ImageId { p.store(key, image, bytes, true) }
+
 /// Photos wanted on screen that have no picture yet.
 pub fn Pool.missing(p: Pool, wanted: [Want]) -> u32 {
     let n: u32 = 0

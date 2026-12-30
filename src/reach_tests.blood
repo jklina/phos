@@ -90,7 +90,7 @@ priv fn at_screen(to: Screen) -> State {
 
 test "every control has a name" {
     let open = at_screen(.Edit)
-    open.desk.folds = [true; 8]
+    open.desk.folds = [true; 9]
     let all: Vec<State> = [State { access: .NotAsked }, State { access: .Denied }, some_photos(30), at_screen(.Presets), move open]
     let bad = ""
     for s in move all {
@@ -104,8 +104,8 @@ test "every control has a name" {
 
 test "Tab reaches the whole Edit panel, scrolling it along" {
     let s = at_screen(.Edit)
-    s.desk.folds = [true; 8]
-    s.desk.folds[7] = false
+    s.desk.folds = [true; 9]
+    s.desk.folds[8] = false
     let k = Keys.new(move s)
     for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue brightness, button", "Highlight amount", "Grain, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
 }
@@ -153,7 +153,7 @@ test "a menu in the export dialog by keyboard" {
 
 test "the curve and the crop by keyboard" {
     let s = at_screen(.Edit)
-    s.desk.folds = [false, false, false, true, false, false, false, false]
+    s.desk.folds = [false, false, false, true, false, false, false, false, false]
     let k = Keys.new(move s)
     assert k.to("Tone curve")
     k.key(.Space, ui.Mods {})

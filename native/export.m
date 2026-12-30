@@ -135,7 +135,7 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
     @autoreleasepool {
         NSString *folder = [[NSString alloc] initWithBytes:dir length:dir_len encoding:NSUTF8StringEncoding];
         NSString *name = [[NSString alloc] initWithBytes:stem length:stem_len encoding:NSUTF8StringEncoding];
-        sl_draw_whole(image, r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture) {
+        sl_draw_whole(image, r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
             if (!live(run)) return;
             pthread_mutex_lock(&g_writing);
             NSDictionary *date = g_taken;
@@ -149,7 +149,7 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
             if (go && !wrong) g_path = path;
             pthread_mutex_unlock(&g_writing);
             if (!go) return;
-            if (!wrong) { if (live(run)) sl_push_event((sl_event){.kind = SL_EV_EXPORT_SAVED, .status = run}); return; }
+            if (!wrong) { if (live(run)) sl_push_event((sl_event){.kind = SL_EV_EXPORT_SAVED, .status = run, .total = flat}); return; }
             fprintf(stderr, "export: %s\n", strerror(wrong));
             failed(run, wrong == ENOSPC || wrong == EDQUOT ? SL_NO_SPACE : wrong == EACCES || wrong == EPERM || wrong == EROFS
                 ? SL_NO_PERMISSION : wrong == ENOENT || wrong == ENOTDIR ? SL_NO_FOLDER : SL_NO_WRITE);

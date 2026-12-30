@@ -13,6 +13,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | 6 | Presets and imports | Built; needs the user's checks below |
 | 7 | Export | Built; needs the user's checks below |
 | 8 | Finish | Built; needs the user's checks below |
+| 9 | Depth light | Built; needs the user's checks below |
 
 ## 0. Setup
 
@@ -254,6 +255,23 @@ Open checks, for the user:
 - Turn Photos access off in System Settings while Safelight is open, then on again.
 - Open and export an iCloud-only photo with Wi-Fi off.
 
+## 9. Depth light
+
+Added at the user's request after milestone 8: light the near and far parts of a photo separately. The model, and shipping it in the app, were agreed with the user.
+
+**Done when:** six sliders in Edit work like the others (undo, presets, copy and paste, thumbnails, export), the photo never leaves the Mac, and the window doesn't freeze while a map is made.
+
+### Results, 29 December 2026
+
+- 124 tests pass, four of them new. One runs the real model on a drawn field and sky: near and far change separately, Reach works at both ends, and half size gives the same picture.
+- Close-ups of six stock photos were compared by eye, three of them also enlarged to 6,000 pixels: no bright outlines, and white skies stay white. Those three have no real fine detail at that size.
+- A map takes about 30 to 40 ms on an M5 Pro, on another thread; up to 180 ms was seen. macOS prepares the model the first time a new build uses it, about 4 seconds; after that it loads in under a second, once per launch. The photo is shown without the light until then, with a message. Snapshots of the real app show the message, the light in Edit, and thumbnails with it. A 2,000-pixel drawing takes under 1 ms.
+- The 18 MB version of the model replaces the 48 MB one: finished pictures differed by 0.1 to 1.6 steps of 255 on average. The app is now 26 MB.
+
+Open checks, for the user: a few real photos, full-size and with people; an export next to the screen.
+
+Not done: using the depth map saved in iPhone Portrait photos, fog, a lamp that can be moved, correcting the map by hand.
+
 ### Known gaps
 
 From Blood 0.0.26:
@@ -262,6 +280,7 @@ From Blood 0.0.26:
 - Reduce Motion is read when the app starts, not while it runs.
 
 In Safelight:
+- Depth is an estimate. Glass, mirrors, and thin branches or hair against a bright sky can be lit wrongly at strong settings.
 - Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
 - Place names aren't shown. Looking them up would send locations off the Mac.

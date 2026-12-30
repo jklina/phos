@@ -41,6 +41,8 @@ pub struct Desk {
     /// Percent of the original downloaded from iCloud.
     pub percent: Option<u64> = .None
     pub failed: bool = false
+    /// How far the depth map is that the picture needs: what `Native.depth_want` said.
+    pub depth: u32 = DEPTH_READY
     /// What the window shows: the edited photo, the photo before, and the histogram.
     pub after: ui.ImageId = ui.ImageId.none()
     pub before: ui.ImageId = ui.ImageId.none()
@@ -59,8 +61,8 @@ pub struct Desk {
     pub shape: Shape = .Free
     pub grab: Grab = .None
 
-    /// Which sections are open: Light, Color, Look, Curve, Color mixer, Toning, Detail and effects, History.
-    pub folds: [bool; 8] = [true, true, false, false, false, false, false, false]
+    /// Which sections are open: Light, Color, Look, Curve, Color mixer, Toning, Depth light, Detail and effects, History.
+    pub folds: [bool; 9] = [true, true, false, false, false, false, false, false, false]
     /// The mixer's chosen color.
     pub mix: u64 = 5
     /// The setting being typed, and the text so far.
@@ -268,6 +270,7 @@ pub fn State.follow(mut s: State) {
     s.desk.steps = []
     s.desk.percent = .None
     s.desk.failed = false
+    s.desk.depth = DEPTH_READY
     s.desk.original = false
     s.desk.point = .None
     s.desk.grab = .None
@@ -391,7 +394,11 @@ pub fn State.stage(s: State) -> Stage {
 
 /// One picture for the engine to draw: `part` of the edited photo at `w` by `h` pixels.
 @derive(Eq)
-pub struct Shot { pub image: u32, pub edit: Edit, pub whole: bool, pub w: u32, pub h: u32, pub part: Tile }
+pub struct Shot {
+    pub image: u32, pub edit: Edit, pub whole: bool, pub w: u32, pub h: u32, pub part: Tile
+    /// Drawn with a depth map; without one the depth light is missing.
+    pub depth: bool = false
+}
 
 priv fn px(v: f32) -> u32 { std.num.max(std.f32.round(v).to_u32(), 1) }
 
