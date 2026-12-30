@@ -30,6 +30,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
         Native.test_image(PREVIEW_EDGE)
     } else {
         s.set_access(Native.photos_status())
+        if mode == 3 && s.loading { s.load(true) }
     }
     let .Some(slot) = ui.ExternalSlot.new(1) else { return 4 }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()

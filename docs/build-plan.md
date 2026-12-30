@@ -5,7 +5,7 @@ Work in order. A milestone is finished when everything in its "done when" list h
 | # | Milestone | Status |
 |---|---|---|
 | 0 | Setup | Done |
-| 1 | Two experiments, then a decision | In progress |
+| 1 | Two experiments, then a decision | Both work; two checks open; waiting for the user's decision |
 | 2 | Browse the real library | Not started |
 | 3 | Organize, and remember it | Not started |
 | 4 | Image engine | Not started |
@@ -47,6 +47,24 @@ Throwaway code is fine. The goal is to find out, not to build.
 | D. Report it to the Blood project and wait | The original goal | No date |
 
 Try A before proposing the others.
+
+### Results, 29 December 2026
+
+Blood 0.0.26, macOS 27.2.1, 120 Hz display, on battery. A real iPhone HEIC at 2500 x 1876, dragged for 30 seconds with 120 mouse events a second (`scripts/run.sh -- --bench-photo`; keep the window in front).
+
+| Measure | Typical | 95% | 99% | Worst |
+|---|---|---|---|---|
+| Input to finished frame | 5.0 ms | 7.0 ms | 13.8 ms | 22.3 ms |
+| Exposure pass alone | 1.3 ms | 1.7 ms | 1.9 ms | 5.5 ms |
+| Time between new frames | 8.3 ms | 9.9 ms | 10.9 ms | 26.1 ms |
+
+- "Finished" means the GPU is done. The display adds up to one refresh.
+- Memory was 344 MB at 2.5 s and 343 MB at 30 s.
+- Photos access works from the signed bundle and survived a rebuild. The user reported that everything looked right.
+- Binding an IOSurface works. There are 64 external slots. `Shell.fd` with a pipe wakes the window from other threads.
+- Blood stops drawing while its window is covered.
+
+Still open: choosing "Don't Allow" (the log shows access going straight to allowed), and a photo whose file has a rotation tag (both loads had orientation 1).
 
 ## 2. Browse the real library
 
