@@ -29,6 +29,7 @@ In Safelight:
 - Other models were tried on the same photos in December 2026. MI-GAN (small) was worse than LaMa. Stable Diffusion XL took about 15 seconds and now and then put the thing back; RORem smeared. FLUX.2 klein at 1,536 pixels, or with a second pass at full size, drifted out of line with the photo.
 - Changing a photo in Apple Photos after repairing it in Safelight leaves the patches where they were.
 - Dropping a photo that is already in the library adds it again; Duplicates finds it. A Live Photo's video isn't added with it. Photos dragged straight out of an app that has no file for them yet, such as some browsers, can't be dropped.
+- Apps can't add to iCloud shared albums. Asked on macOS 27 on 30 December 2026 (`canPerformEditOperation`), Photos said no for shared albums and yes for normal ones.
 - Never tried: deleting archived photos for real, adding dropped photos to a real library, photos that are only in iCloud, and a Mac that is really hot.
 
 The model that removes things, LaMa, is under the Apache License 2.0 (`native/Repair-LICENSE.txt`), which allows any use.
