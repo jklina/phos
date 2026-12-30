@@ -1,0 +1,28 @@
+SAFELIGHT
+
+A photo editor for the photos in your Apple Photos library.
+It needs a Mac with Apple silicon (M1 or later) and macOS 15 or later.
+
+Opening it the first time
+
+1. Drag Safelight into your Applications folder.
+2. Open it. macOS says it can't check the app, because it wasn't sent to Apple
+   for approval. Close that message with Done, not Move to Trash.
+3. Open System Settings > Privacy & Security, scroll down to the message about
+   Safelight, and click Open Anyway.
+4. Safelight asks for access to your photos. Choose to allow all of them, or
+   only the ones you pick.
+
+After that it opens like any other app.
+
+Good to know
+
+- Everything happens on your Mac. Your photos aren't sent anywhere, unless you
+  connect an AI app to Safelight yourself.
+- Edits, ratings, albums and names stay in Safelight. Your Apple Photos library
+  changes only if you drop new photos on the window, or delete photos you
+  archived; macOS asks before it deletes any.
+- At first it looks through all photos in the background, for search, people and
+  pets. With a large library that takes a while. You can pause it in the sidebar.
+- In Repair, Generate isn't part of this copy. Quick repairs work.
+- It's an early version, and it doesn't update itself.

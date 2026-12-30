@@ -21,6 +21,7 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `native/pet-model/`, `scripts/pet-model/` | The model that tells pets apart, in git, and how it was made: `get_cats.py`, `get_dogs.py`, `crop.m`, `train.py`, `convert.py`; `Pet-LICENSE.txt` has the sources | When changing how pets work |
 | `native/fill/`, `scripts/build-fill.sh`, `scripts/get-fill-model.sh` | `safelight-fill`, a Swift program that runs the Repair tool's large model (Generate) with MLX. `run.sh` builds it; its 7.9 GB model goes to Safelight's folder in Application Support with the last script, run once | When changing how Generate works, or building on another Mac |
 | `native/depth-model/` | The model behind depth light, fog and lamp, in git | When changing how depth works |
+| `scripts/package.sh`, `native/share-note.txt` | Makes `build/share/Safelight.zip` to give to someone, without Generate and not notarized, and the note in it | When sharing the app |
 | `scripts/check-mcp.py` | Checks AI access with the built app and stock photos; its first lines say how | After changing `src/ai.blood`, `src/link.blood` or `src/helper.blood` |
 | `mockups/js/` | What is left of the clickable mockup the app was made from: its image math and its file import. The page itself is in the git history before 30 December 2026 | With `image-pipeline.md` or `import.md` |
 | `mockups/assets/` | Stock photos, for trying things without the user's own, and `stock.tsv`, which lists them | When running with `-stock` |
