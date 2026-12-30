@@ -1,0 +1,496 @@
+/// Who is in the photos. Faces are found and turned into numbers in native/faces.m; here the ones that point
+/// the same way are put together as one person, whom the user can name. AI apps have no way here.
+namespace safelight
+
+pub const FACE_N: u64 = 512
+pub const FACE_SIZE: u64 = 522
+pub const FACE_MODEL: str = "auraface-1"
+
+/// How alike a face and the middle of a person's faces have to be, and the middles of two groups. Tried on
+/// 13,000 pictures of 5,700 people (LFW): 1 in 170 faces ends up with the wrong person, and people with 10
+/// or more pictures have 97.5% of them in one group. Lower numbers mix people up more, which is harder to put
+/// right than two groups of one person.
+priv const JOIN: f32 = 0.5
+priv const MERGE: f32 = 0.55
+/// A face worse than this doesn't start a person of its own: the picture has to be this good, of 255, and
+/// the face this wide, in pixels.
+priv const GOOD_LEAST: u8 = 50
+priv const WIDE_LEAST: u32 = 40
+/// Someone without a name shows with this many photos.
+priv const PHOTOS_LEAST: u64 = 3
+/// Photos looked at at once, and when to add more.
+priv const FACES_MOST: u64 = 48
+priv const FACES_LOW: u64 = 24
+
+/// Pictures of people have keys from here on in the grid and among the thumbnails; photos' stay below.
+pub const PERSON_KEY: u32 = 0x4000_0000
+/// How large those pictures are at least, in points.
+priv const PERSON_W: f32 = 136.0
+
+/// One face in photo `photo`, the `nth` there. `who` is the person, 0 for nobody. `sure`: the user said so.
+@derive(Copy)
+pub struct Face { pub photo: u32, pub nth: u32, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub good: u8, pub wide: u32, pub who: u32 = 0, pub sure: bool = false }
+
+pub struct Person {
+    pub id: u32
+    /// Empty until the user gives one.
+    pub name: str = ""
+    pub fold: str = ""
+    pub hidden: bool = false
+    /// Photos, without archived ones, and the face to show.
+    pub photos: u64 = 0
+    pub cover: u64 = 0
+    /// Faces, and the sum of their numbers, each at length 1.
+    pub n: u64 = 0
+    /// Whom this one turned out to be, 0 when still someone.
+    pub now: u32 = 0
+    sum: Vec<f32> = []
+}
+
+pub struct People {
+    pub broken: bool = false
+    pub faces: Vec<Face> = []
+    /// `FACE_N` bytes for each face, 128 being zero.
+    rows: Vec<u8> = []
+    /// Where each photo's faces start, plus 1, and how many it has, by key; looked at when `seen`.
+    at: Vec<u32> = []
+    many: Vec<u8> = []
+    seen: Vec<bool> = []
+    pub list: Vec<Person> = []
+    /// Where each id is in `list`, plus 1, and for each in `list` the middle of its faces and how long that is.
+    ix: Vec<u32> = []
+    mids: Vec<u8> = []
+    long: Vec<f32> = []
+    /// Pairs the user said are different people, the smaller id first.
+    apart: Set<(u32, u32)> = Set.new()
+    /// Faces to give a person, and people that changed, who may turn out to be the same as another.
+    fresh: Vec<u64> = []
+    moved: Vec<u32> = []
+    /// What has to be saved: faces, and ids of people.
+    pub owed: Vec<u64> = []
+    pub owed_people: Vec<u32> = []
+    /// Counts are out of date.
+    pub old: bool = false
+    /// Those shown on the People page, in order.
+    pub shown: Vec<u32> = []
+    pub hidden: u64 = 0
+    /// Show the hidden ones instead.
+    pub hiding: bool = false
+    next: u64 = 0
+    pub flying: u64 = 0
+    pub left: u64 = 0
+}
+
+// ---- numbers ----
+
+/// How far two rows point the same way: the sum of their products, each number taken from 128.
+priv fn along(a: [u8], b: [u8]) -> i32 {
+    let zero = std.simd.i8x16.splat(-128)
+    let sum = std.simd.i32x4.splat(0)
+    for i in 0..FACE_N / 16 {
+        let x = std.simd.i8x16.wrapping_sub(std.simd.i8x16.load(a, i * 16), zero)
+        let y = std.simd.i8x16.wrapping_sub(std.simd.i8x16.load(b, i * 16), zero)
+        sum = std.simd.i8x16.sdot(sum, x, y)
+    }
+    std.simd.i32x4.reduce_add(sum)
+}
+
+priv fn length(row: [u8]) -> f32 { std.f32.sqrt(along(row, row).to_f32()) }
+
+priv fn People.row(p: People, face: u64) -> [u8] { p.rows[face * FACE_N..(face + 1) * FACE_N] }
+
+pub fn People.person(p: People, id: u32) -> Option<u64> {
+    if id.to_u64() >= p.ix.len() || p.ix[id.to_u64()] == 0 { .None } else { .Some(p.ix[id.to_u64()].to_u64() - 1) }
+}
+
+/// The faces in a photo.
+pub fn People.faces_of(p: People, key: u32) -> Vec<u64> {
+    let k = key.to_u64()
+    if k >= p.at.len() || p.at[k] == 0 { return [] }
+    let from = p.at[k].to_u64() - 1
+    [i for i in from..from + p.many[k].to_u64()]
+}
+
+priv fn People.is_in(p: People, id: u32, key: u32) -> bool {
+    for i in p.faces_of(key) { if p.faces[i].who == id { return true } }
+    false
+}
+
+fn pair(a: u32, b: u32) -> (u32, u32) { if a < b { (a, b) } else { (b, a) } }
+
+// ---- people ----
+
+/// Someone new, with this id.
+fn People.add_person(mut p: People, id: u32) -> u64 {
+    if p.person(id) is .Some(i) { return i }
+    while p.ix.len() <= id.to_u64() { p.ix.push(0) }
+    p.list.push(Person { id, sum: Vec.filled<f32>(FACE_N, 0.0) })
+    p.ix[id.to_u64()] = p.list.len().to_u32()
+    for _i in 0..FACE_N { p.mids.push(128) }
+    p.long.push(0.0)
+    p.list.len() - 1
+}
+
+/// Ids aren't used again: a saved face may still have an old one.
+priv fn People.next_id(p: People) -> u32 { std.num.max(p.ix.len(), 1).to_u32() }
+
+/// Works out the middle of a person's faces again after `sum` changed.
+priv fn People.settle(mut p: People, i: u64) {
+    let v = pack_seen(p.list[i].sum)
+    p.long[i] = length(v)
+    for k in 0..FACE_N { p.mids[i * FACE_N + k] = v[k] }
+}
+
+/// Adds a face to the sum of a person's, or with `by` -1 takes it off.
+priv fn People.weigh(mut p: People, face: u64, i: u64, by: f32) {
+    let row = p.row(face).to_vec()
+    let long = length(row)
+    if long <= 0.0 { return }
+    for k in 0..FACE_N { p.list[i].sum[k] += (row[k].to_f32() - 128.0) * by / long }
+    if by > 0.0 { p.list[i].n += 1 } else { p.list[i].n -= 1 }
+}
+
+/// Gives a face to person `id`, 0 for nobody.
+priv fn People.give(mut p: People, face: u64, id: u32, sure: bool) {
+    let was = p.faces[face].who
+    p.old = true
+    p.faces[face].sure = sure
+    p.owed.push(face)
+    if was == id { return }
+    if p.person(was) is .Some(i) {
+        p.weigh(face, i, -1.0)
+        p.settle(i)
+    }
+    p.faces[face].who = id
+    if id == 0 { return }
+    let i = p.add_person(id)
+    p.weigh(face, i, 1.0)
+    p.settle(i)
+    if p.list[i].n > 1 && !p.moved.contains(id) { p.moved.push(id) }
+}
+
+/// The person `row` is most like, and how much. `skip` says who can't be it.
+priv fn People.nearest(p: People, row: [u8], skip: u32 -> bool) -> (u32, f32) {
+    let long = length(row)
+    let best: f32 = -1.0
+    let id: u32 = 0
+    for i in 0..p.list.len() {
+        if p.list[i].n == 0 { continue }
+        let fit = along(row, p.mids[i * FACE_N..(i + 1) * FACE_N]).to_f32() / (long * p.long[i])
+        if fit > best && !skip(p.list[i].id) {
+            best = fit
+            id = p.list[i].id
+        }
+    }
+    (id, best)
+}
+
+/// Finds out whose face it is. `not` is someone it isn't.
+priv fn People.place(mut p: People, face: u64, not: u32, sure: bool) {
+    let f = p.faces[face]
+    // Nobody is in a photo twice.
+    let there: Vec<u32> = [p.faces[i].who for i in p.faces_of(f.photo) if i != face]
+    let (id, fit) = p.nearest(p.row(face)) { x => x == not || there.contains(x) }
+    if fit >= JOIN { p.give(face, id, sure) }
+        else if sure || (f.good >= GOOD_LEAST && f.wide >= WIDE_LEAST) {
+            let new = p.next_id()
+            p.give(face, new, sure)
+            if not != 0 {
+                let _ = p.apart.insert(pair(not, new))
+                p.owed_people.push(new)
+            }
+        }
+}
+
+/// Photos both are in. Two groups of the same person hardly ever are.
+priv fn People.together(p: People, a: u32, b: u32) -> u64 {
+    let n: u64 = 0
+    for f in p.faces { if f.who == a && p.is_in(b, f.photo) { n += 1 } }
+    n
+}
+
+/// Looks for another group that is the same person as `id`. True when there was one.
+priv fn People.join_up(mut p: People, id: u32) -> bool {
+    let .Some(i) = p.person(id) else { return false }
+    if p.list[i].n == 0 { return false }
+    let named = !p.list[i].name.is_empty()
+    let (other, fit) = p.nearest(p.mids[i * FACE_N..(i + 1) * FACE_N]) { x =>
+        x == id || p.apart.contains(pair(x, id)) || (named && (if p.person(x) is .Some(k) { !p.list[k].name.is_empty() } else { true }))
+    }
+    let .Some(k) = p.person(other) else { return false }
+    let few = std.num.min(p.list[i].n, p.list[k].n)
+    if fit < MERGE || p.together(other, id) * 10 > few { return false }
+    let stays = if named { id } else if !p.list[k].name.is_empty() { other } else if p.list[i].n >= p.list[k].n { id } else { other }
+    p.merge(stays, if stays == id { other } else { id })
+    true
+}
+
+/// Makes everyone in `from` part of `to`.
+fn People.merge(mut p: People, to: u32, from: u32) {
+    let .Some(i) = p.person(to) else { return }
+    let .Some(k) = p.person(from) else { return }
+    if i == k { return }
+    for f in 0..p.faces.len() {
+        if p.faces[f].who != from { continue }
+        p.faces[f].who = to
+        p.owed.push(f)
+    }
+    for x in 0..FACE_N { p.list[i].sum[x] += p.list[k].sum[x] }
+    p.list[i].n += p.list[k].n
+    p.list[k] = Person { id: from, now: to, sum: Vec.filled<f32>(FACE_N, 0.0) }
+    p.settle(i)
+    p.settle(k)
+    // Whoever wasn't one of them isn't the other either.
+    for (a, b) in p.apart.items_view().to_vec() {
+        let other = if a == from { b } else if b == from { a } else { 0 }
+        if other != 0 && other != to { let _ = p.apart.insert(pair(other, to)) }
+    }
+    p.moved.retain { x => x != from }
+    if !p.moved.contains(to) { p.moved.push(to) }
+    p.owed_people.push(to)
+    p.owed_people.push(from)
+    p.old = true
+}
+
+/// Goes on finding out who is who, for `ns` nanoseconds at most. True when there is more to do.
+pub fn People.work(mut p: People, ns: u64) -> bool {
+    let start = std.perf.now_ns()
+    while !p.fresh.is_empty() || !p.moved.is_empty() {
+        if std.perf.now_ns() - start > ns { return true }
+        if !p.fresh.is_empty() {
+            let face = p.fresh.pop() ?? 0
+            if p.faces[face].who == 0 { p.place(face, 0, false) }
+        } else {
+            let id = p.moved.pop() ?? 0
+            let _ = p.join_up(id)
+        }
+    }
+    false
+}
+
+// ---- the photos ----
+
+priv fn part(d: [u8], at: u64) -> f32 { (d[at].to_u32() + d[at + 1].to_u32() * 256).to_f32() / 65535.0 }
+
+/// Takes in what native/faces.m found in a photo.
+pub fn People.learn(mut p: People, key: u32, data: [u8]) {
+    let k = key.to_u64()
+    while p.at.len() <= k {
+        p.at.push(0)
+        p.many.push(0)
+        p.seen.push(false)
+    }
+    if p.at[k] != 0 || data.len() % FACE_SIZE != 0 { return }
+    p.seen[k] = true
+    let n = data.len() / FACE_SIZE
+    if n == 0 { return }
+    p.at[k] = p.faces.len().to_u32() + 1
+    p.many[k] = n.to_u8()
+    for i in 0..n {
+        let d = data[i * FACE_SIZE..(i + 1) * FACE_SIZE]
+        p.fresh.push(p.faces.len())
+        p.faces.push(Face { photo: key, nth: i.to_u32(), x: part(d, 0), y: part(d, 2), w: part(d, 4), h: part(d, 6), good: d[8], wide: d[9].to_u32() * 2 })
+        for b in d[10..FACE_SIZE] { p.rows.push(b) }
+    }
+}
+
+/// Whose face it was in an earlier run.
+pub fn People.recall(mut p: People, key: u32, nth: u32, id: u32, sure: bool) {
+    let k = key.to_u64()
+    if k >= p.at.len() || p.at[k] == 0 || nth >= p.many[k].to_u32() || id == 0 { return }
+    let face = p.at[k].to_u64() - 1 + nth.to_u64()
+    if p.faces[face].who != 0 { return }
+    p.faces[face].who = id
+    p.faces[face].sure = sure
+    let i = p.add_person(id)
+    p.weigh(face, i, 1.0)
+}
+
+/// After the last `recall`.
+pub fn People.recalled(mut p: People) {
+    for i in 0..p.list.len() { p.settle(i) }
+    p.fresh.retain { f => p.faces[f].who == 0 }
+    p.old = true
+}
+
+pub fn People.recount(mut p: People, assets: [Asset]) {
+    p.next = 0
+    p.left = p.flying
+    for a in assets { if a.shared == 0 && !p.has_seen(a.key) { p.left += 1 } }
+    p.old = true
+}
+
+priv fn People.has_seen(p: People, key: u32) -> bool { key.to_u64() < p.seen.len() && p.seen[key.to_u64()] }
+
+/// Which photos to look for faces in now, newest first.
+pub fn People.more(mut p: People, assets: [Asset]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if p.broken || p.flying > FACES_LOW { return out }
+    while p.next < assets.len() && p.flying < FACES_MOST {
+        let a = assets[assets.len() - 1 - p.next]
+        p.next += 1
+        if a.shared == 1 || p.has_seen(a.key) { continue }
+        while p.seen.len() <= a.key.to_u64() {
+            p.at.push(0)
+            p.many.push(0)
+            p.seen.push(false)
+        }
+        // Also when there is no picture of it: then it's asked for again at the next launch.
+        p.seen[a.key.to_u64()] = true
+        p.flying += 1
+        out.push(a.key)
+    }
+    out
+}
+
+pub fn People.landed(mut p: People) {
+    if p.flying > 0 { p.flying -= 1 }
+    if p.left > 0 { p.left -= 1 }
+}
+
+// ---- in the library ----
+
+/// Counts everyone's photos again, and puts the People page in order: those with a name first, then by photos.
+pub fn State.count_people(mut s: State) {
+    s.people.old = false
+    while s.source is .Person { id } && s.people.person(id) is .Some(i) && s.people.list[i].now != 0 { s.source = .Person { id: s.people.list[i].now } }
+    let n = s.people.list.len()
+    let was: Vec<u64> = [x.cover for x in s.people.list]
+    let best = Vec.filled<f32>(n, -1.0)
+    let last = Vec.filled<u32>(n, 0)
+    for i in 0..n { s.people.list[i].photos = 0 }
+    for f in 0..s.people.faces.len() {
+        let x = s.people.faces[f]
+        let .Some(i) = s.people.person(x.who) else { continue }
+        if s.asset(x.photo) is .None || s.archived(x.photo) { continue }
+        // A photo's faces are next to each other, but someone else's may be between.
+        if last[i] != x.photo { s.people.list[i].photos += 1 }
+        last[i] = x.photo
+        let score = x.good.to_f32() * std.num.min(x.wide, 160).to_f32()
+        if score > best[i] {
+            best[i] = score
+            s.people.list[i].cover = f
+        }
+    }
+    for i in 0..n { if s.people.list[i].cover != was[i] { s.pool.renew(PERSON_KEY + s.people.list[i].id) } }
+    let ids: Vec<u64> = [i for i in 0..n if s.people.list[i].photos > 0 && (!s.people.list[i].name.is_empty() || s.people.list[i].photos >= PHOTOS_LEAST)]
+    s.people.hidden = 0
+    for i in ids { if s.people.list[i].hidden { s.people.hidden += 1 } }
+    if s.people.hidden == 0 { s.people.hiding = false }
+    let shown: Vec<u64> = [i for i in ids if s.people.list[i].hidden == s.people.hiding]
+    shown.sort_by { (a: u64, b: u64) -> std.Ordering =>
+        let x = s.people.list[a]
+        let y = s.people.list[b]
+        if x.name.is_empty() != y.name.is_empty() { if y.name.is_empty() { .Less } else { .Greater } }
+            else if x.photos != y.photos { y.photos.cmp(x.photos) } else { x.id.cmp(y.id) }
+    }
+    s.people.shown = [s.people.list[i].id for i in shown]
+}
+
+/// What to call someone.
+pub fn People.name(p: People, id: u32) -> str {
+    if p.person(id) is .Some(i) && !p.list[i].name.is_empty() { p.list[i].name.clone() } else { "Unnamed person" }
+}
+
+/// The named people in a photo.
+pub fn People.names_in(p: People, key: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in p.faces_of(key) { if p.person(p.faces[f].who) is .Some(i) && !p.list[i].name.is_empty() && !p.list[i].hidden && !out.contains(p.list[i].name) { out.push(p.list[i].name.clone()) } }
+    out
+}
+
+/// Marks the photos someone is in, by key.
+fn People.mark(p: People, id: u32, mut out: Vec<bool>) {
+    for f in p.faces { if f.who == id && f.photo.to_u64() < out.len() { out[f.photo.to_u64()] = true } }
+}
+
+/// Marks the photos of everyone with the search text in their name.
+fn People.search(p: People, text: str, mut out: Vec<bool>) {
+    for x in p.list { if !x.name.is_empty() && !x.hidden && std.text.contains(x.fold, text) { p.mark(x.id, mut out) } }
+}
+
+/// Who is looked at now, 0 for nobody.
+pub fn State.who(s: State) -> u32 { if s.source is .Person { id } { id } else { 0 } }
+
+priv fn State.people_changed(mut s: State) {
+    s.todo.push(.SavePeople)
+    s.count_people()
+    s.refresh()
+}
+
+/// Gives the person looked at the typed name. When someone has that name already, says so first, and the
+/// second time makes them one.
+pub fn State.name_person(mut s: State, move name: str, move fold: str) {
+    let id = s.who()
+    let .Some(i) = s.people.person(id) else { s.dialog = .None
+        return }
+    let same: u32 = 0
+    if !name.is_empty() { for x in s.people.list { if x.id != id && x.fold == fold && x.n > 0 { same = x.id } } }
+    if same != 0 {
+        if s.album_error.is_empty() {
+            s.album_error = "You already have ${s.people.name(same)}. Save again to make them one."
+            return
+        }
+        s.people.merge(same, id)
+        s.source = .Person { id: same }
+        s.to_say = "Added to ${s.people.name(same)}"
+    } else {
+        s.people.list[i].name = move name
+        s.people.list[i].fold = move fold
+        s.people.owed_people.push(id)
+    }
+    s.dialog = .None
+    s.people_changed()
+}
+
+/// Hides the person looked at from the People page, or shows them again.
+pub fn State.hide_person(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let id = s.who()
+    let .Some(i) = s.people.person(id) else { return }
+    let now = !s.people.list[i].hidden
+    s.people.list[i].hidden = now
+    s.people.owed_people.push(id)
+    s.say("${s.people.name(id)} is ${if now { "hidden" } else { "shown again" }}", mut cmds)
+    s.people.hiding = false
+    s.todo.push(.SavePeople)
+    s.count_people()
+    s.visit(.People)
+}
+
+/// The selected photos don't show the person looked at: their faces go to whoever else they are like.
+pub fn State.not_person(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let id = s.who()
+    let keys: Vec<u32> = [k for k in s.chosen() if !(s.index(k) is .None) && s.people.is_in(id, k)]
+    if id == 0 || keys.is_empty() { return }
+    let next = std.u64.MAX
+    for k in keys { next = std.num.min(next, s.index(k) ?? std.u64.MAX) }
+    let faces: Vec<u64> = []
+    for k in keys { for f in s.people.faces_of(k) { if s.people.faces[f].who == id { faces.push(f) } } }
+    // All of them first, or they would find each other there.
+    for f in faces { s.people.give(f, 0, true) }
+    for f in faces { s.people.place(f, id, true) }
+    s.people_changed()
+    s.say("Took ${photos_text(keys.len())} away from ${s.people.name(id)}", mut cmds)
+    if s.shown.is_empty() { s.visit(.People) } else { s.select_near(next) }
+}
+
+// ---- the page ----
+
+/// Where the picture of the person with this key in the grid is: the photo, and the face in it.
+pub fn State.person_face(s: State, key: u32) -> Option<Face> {
+    if key < PERSON_KEY { return .None }
+    let .Some(i) = s.people.person(key - PERSON_KEY) else { return .None }
+    if s.people.list[i].cover < s.people.faces.len() && s.people.list[i].n > 0 { .Some(s.people.faces[s.people.list[i].cover]) } else { .None }
+}
+
+/// How large they are when as many as fit fill a row `w` wide, also in the last row.
+fn person_w(w: f32) -> f32 {
+    let n = std.num.max(1.0, std.f32.floor((w + PHOTO_GAP) / (PERSON_W + PHOTO_GAP)))
+    // A little less, or rounding could move the last one to the next row.
+    std.num.max(1.0, (w + PHOTO_GAP) / n - PHOTO_GAP - 0.01)
+}
+
+fn State.people_text(s: State) -> str {
+    let n = s.people.shown.len()
+    if n == 1 { "1 person" } else { "${grouped(n)} people" }
+}

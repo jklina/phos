@@ -231,6 +231,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         source(s, mut v, "duplicates", .Duplicates, "square.on.square", "Duplicates", s.extras)
         source(s, mut v, "similar", .Similar, "photo.stack", "Similar shots", s.similar)
         source(s, mut v, "screenshots", .Screenshots, "camera.viewfinder", "Screenshots", s.screenshots)
+        if !s.people.broken { source(s, mut v, "people", .People, "person.2", "People", s.people.shown.len()) }
         source(s, mut v, "archived", .Archived, "archivebox", "Archived", s.archive)
         looking(s, mut v)
         for (shared, name) in [(false, "Albums in Photos"), (true, "Shared albums in Photos")] {
@@ -264,12 +265,15 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
 
 /// How far looking at the photos for search has come. A few new photos aren't worth a line.
 priv fn looking(s: State, mut v: ui.View<Msg>) {
-    if s.sight.broken || s.sight.left == 0 || (s.sight.left < 50 && !s.sight.off) { return }
+    // First what is in them, then who.
+    let faces = (s.sight.broken || s.sight.left < 50) && !s.people.broken
+    let left = if faces { s.people.left } else if s.sight.broken { 0 } else { s.sight.left }
+    if left == 0 || (left < 50 && !s.sight.off) { return }
     let n = s.mine
     v.row("looking", ui.Box { h: pt(44.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            words(mut v, if s.sight.off { "Search is paused" } else { "Preparing search" }, 12.0, ui.FACE_REGULAR, MUTED)
-            words(mut v, "${grouped(n - std.num.min(s.sight.left, n))} of ${grouped(n)}", 12.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, if s.sight.off { if faces { "Finding people is paused" } else { "Search is paused" } } else if faces { "Finding people" } else { "Preparing search" }, 12.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, "${grouped(n - std.num.min(left, n))} of ${grouped(n)}", 12.0, ui.FACE_REGULAR, MUTED)
         }
         button(mut v, "pause", if s.sight.off { "Resume" } else { "Pause" }, ButtonLook { h: 26.0 }, .SeeSwitch)
     }
@@ -281,7 +285,7 @@ priv fn heading(mut v: ui.View<Msg>, text: str) {
 }
 
 priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str, name: str, count: u64) {
-    let on = s.source == at
+    let on = s.source == at || (at is .People && s.source is .Person { .. })
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(if on { RAISE2 } else { RAISE }))
@@ -306,8 +310,9 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
             words(mut v, s.title(), 20.0, ui.FACE_SEMIBOLD, TEXT)
             v.describe_heading()
             let busy = s.sort is .Name && s.names_busy
-            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else if s.source is .People { s.people_text() } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
         }
+        if s.source is .People { return }
         if s.main_w() > 700.0 {
             v.row("stars", ui.Box { w: .Hug, h: pt(24.0), align: .Center }) { mut v =>
                 for n in 1u8..6u8 { star(mut v, n, n <= s.min_stars, 18.0, 11.0, if n == 1 { "At least 1 star" } else { "At least $n stars" }, .MinStars { n }) }
@@ -329,6 +334,15 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
             if s.source is .Duplicates { button(mut v, "extras", "Select extras", ButtonLook { h: 28.0 }, .PickExtras) }
             else if s.source is .Similar { button(mut v, "others", "Archive the others", ButtonLook { h: 28.0, off: s.others().is_empty() }, .KeepPicked) }
             else if s.source is .Screenshots { if s.strays > 0 { button(mut v, "strays", "Select accidental", ButtonLook { h: 28.0 }, .PickStrays) } }
+            else if s.source is .People { button(mut v, "hidden", if s.people.hiding { "Show the others" } else { "Show hidden" }, ButtonLook { h: 28.0 }, .HiddenPeople) }
+            else if s.source is .Person { id } {
+                v.space()
+                let known = s.people.person(id) is .Some(i) && !s.people.list[i].name.is_empty()
+                let off = s.people.person(id) is .Some(i) && s.people.list[i].hidden
+                button(mut v, "not", "Not this person", ButtonLook { h: 28.0, off: s.picked.is_empty() }, .NotPerson)
+                button(mut v, "hide", if off { "Show again" } else { "Hide" }, ButtonLook { h: 28.0 }, .HidePerson)
+                button(mut v, "name", if known { "Rename" } else { "Add name" }, ButtonLook { h: 28.0, primary: !known }, .Ask { dialog: .NamePerson })
+            }
             else if !(s.source is .Archived) { button(mut v, "more", "Open System Settings", ButtonLook { h: 28.0 }, .Settings) }
         }
     }
@@ -366,6 +380,8 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
                 .Duplicates => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No picture is in your library more than once." }
                 .Similar => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No shots of the same scene were taken within a minute of each other." }
                 .Screenshots => "Screenshots in Apple Photos show up here."
+                .People => if s.people.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.people.left)} to go." } else { "Someone shows up here once they are in 3 photos." }
+                .Person { .. } => "No photo shows this person now."
                 .Archived => "Select photos and press A to archive them."
                 .Tag { .. } => "No photo has this tag now."
                 _ => "Photos show up here as you flag, favorite or edit them."
@@ -398,14 +414,31 @@ priv fn photos(s: State, mut v: ui.View<Msg>) {
             _ => .Pass
         }
     }
-    v.describe_label("Photos. The arrow keys move between them.")
+    v.describe_label(if s.source is .People { "People" } else { "Photos. The arrow keys move between them." })
 }
 
 priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
     v.row_ix(r, ui.Box { h: pt(row.h + UNDER_H + ROW_GAP) }) { mut v =>
-        for i in row.first..row.end { tile(s, mut v, i, s.grid.ratios[i] * row.h, row.h) }
+        for i in row.first..row.end { if s.shown[i] >= PERSON_KEY { person_tile(s, mut v, s.shown[i], row.h) } else { tile(s, mut v, i, s.grid.ratios[i] * row.h, row.h) } }
     }
+}
+
+/// Someone on the People page.
+priv fn person_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
+    let id = key - PERSON_KEY
+    let n = if s.people.person(id) is .Some(i) { s.people.list[i].photos } else { 0 }
+    let at = v.id_at("person", id.to_u64())
+    v.col_at("person", id.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, style: ring(mut v, at) }) { mut v =>
+        v.on_click(.Show { source: .Person { id } })
+        v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..fixed(w + 2.0 * EDGE, w + 2.0 * EDGE) }) { mut v => picture(s, mut v, key, w, w) }
+        v.row("under", ui.Box { w: pt(w + 2.0 * EDGE), h: pt(UNDER_H - 2.0 * EDGE), align: .Center, gap: 6.0, pad: ui.Insets.xy(EDGE, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let known = s.people.person(id) is .Some(i) && !s.people.list[i].name.is_empty()
+            if known { v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => words(mut v, s.people.name(id), 13.0, ui.FACE_REGULAR, TEXT) } }
+            words(mut v, if known { grouped(n) } else { photos_text(n) }, 13.0, ui.FACE_REGULAR, MUTED)
+        }
+    }
+    v.describe_label("${s.people.name(id)}, ${photos_text(n)}")
 }
 
 /// Accent next to the photo; the active one among several also gets a white ring.
@@ -584,6 +617,8 @@ priv fn facts(s: State, mut v: ui.View<Msg>, a: Asset, room: f32) {
     fact(mut v, "Size", "${std.f64.round(w).to_u64()} × ${std.f64.round(h).to_u64()}")
     let albums = s.albums_of(a.key)
     fact(mut v, "Albums", if albums.is_empty() { "None" } else { joined(albums) })
+    let who = s.people.names_in(a.key)
+    if !who.is_empty() { fact(mut v, "People", joined(who)) }
     let tags = s.shared_tags([a.key])
     if !tags.is_empty() { fact(mut v, "Tags", joined(tags)) }
     fact(mut v, "Edits", if s.saved(a.key) is .Some(e) { e.edit.summary() } else { "None" })

@@ -73,6 +73,8 @@ static void setup(void) {
     });
 }
 
+NSOperationQueue *sl_seen_work(void) { setup(); return g_work; }
+
 // One prediction at a time for each copy of a model, so every worker gets its own.
 static MLModel *borrow(NSMutableArray<MLModel *> *free, NSString *name) {
     MLModel *m;
@@ -99,32 +101,6 @@ static uint32_t run(NSMutableArray<MLModel *> *free, NSString *name, NSString *i
     if (!isfinite(sum) || sum <= 0) return SL_SEEN_NO_PICTURE;
     for (int i = 0; i < SL_SEEN_N; i++) out[i] /= sqrt(sum);
     return SL_SEEN_OK;
-}
-
-static CGImageRef picture(SLItem *it) CF_RETURNS_RETAINED {
-    if (it->path) {
-        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL);
-        CGImageRef img = src ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
-            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (id)kCGImageSourceThumbnailMaxPixelSize: @EDGE,
-        }) : NULL;
-        if (src) CFRelease(src);
-        return img;
-    }
-    PHImageRequestOptions *ro = [PHImageRequestOptions new];
-    ro.synchronous = YES;
-    ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
-    ro.resizeMode = PHImageRequestOptionsResizeModeFast;
-    ro.networkAccessAllowed = NO;
-    double f = MIN(1, (double)EDGE / MAX(1, MAX(it->w, it->h)));
-    __block CGImageRef out = NULL;
-    [PHImageManager.defaultManager requestImageForAsset:it->asset targetSize:CGSizeMake(ceil(it->w * f), ceil(it->h * f))
-        contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
-        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
-        if (cg && !out) out = CGImageRetain(cg);
-    }];
-    return out;
 }
 
 // The picture squeezed into a square, so that nothing is cut off. MLFeatureValue can do this too, but
@@ -169,7 +145,7 @@ static void shrink(CVPixelBufferRef in, uint8_t *out) {
 static uint32_t look_at(uint32_t key, float *out, uint8_t *small) {
     SLItem *it = sl_item(key);
     if (!it) return SL_SEEN_NO_PICTURE;
-    CGImageRef img = picture(it);
+    CGImageRef img = sl_item_picture(it, EDGE);
     if (!img) return SL_SEEN_NO_PICTURE;
     CVPixelBufferRef in = square(img);
     CGImageRelease(img);

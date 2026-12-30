@@ -19,4 +19,6 @@ CVPixelBufferRef sl_buffer(int w, int h, OSType kind) CF_RETURNS_RETAINED;
 static inline uint8_t sl_byte(float v) { return (uint8_t)(MIN(MAX(v, 0), 1) * 255 + .5f); }
 // RGBA floats, 0-1, into a locked BGRA buffer.
 void sl_buffer_fill(CVPixelBufferRef to, const float *rgba, int w, int h);
+// Where photos are looked at in the background, as many at once as suits this Mac right now.
+NSOperationQueue *sl_seen_work(void);
 int sl_by_size(const void *a, const void *b);  // for qsort: floats, smallest first

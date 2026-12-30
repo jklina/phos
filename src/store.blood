@@ -28,6 +28,11 @@ pub struct SavedChange { pub what: u32, pub photo: str, pub id: u32, pub was: st
 /// What a model made of a photo; see `Sight`. Each model has its own.
 pub struct SavedSeen { pub photo: str, pub data: Vec<u8> }
 
+/// Who the `nth` face of a photo is, and whether the user said so; see `People`.
+pub struct SavedFace { pub photo: str, pub nth: u32, pub person: u32, pub sure: bool }
+/// Someone with a name or hidden.
+pub struct SavedPerson { pub id: u32, pub name: str, pub hidden: bool }
+
 /// History steps kept for each photo.
 pub const STEPS_KEPT: u64 = 200
 
@@ -44,6 +49,9 @@ CREATE TABLE IF NOT EXISTS title(photo TEXT PRIMARY KEY NOT NULL, title TEXT NOT
 CREATE TABLE IF NOT EXISTS act(n INTEGER PRIMARY KEY, at INTEGER NOT NULL, app TEXT NOT NULL, text TEXT NOT NULL, undone INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS act_change(act INTEGER NOT NULL, seq INTEGER NOT NULL, what INTEGER NOT NULL, photo TEXT NOT NULL, id INTEGER NOT NULL, was TEXT NOT NULL, now TEXT NOT NULL, PRIMARY KEY(act, seq)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS seen(photo TEXT NOT NULL, model TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(photo, model)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS face(photo TEXT NOT NULL, nth INTEGER NOT NULL, person INTEGER NOT NULL, sure INTEGER NOT NULL, PRIMARY KEY(photo, nth)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS person(id INTEGER PRIMARY KEY, name TEXT NOT NULL, hidden INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS apart(a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY(a, b)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS patch(id INTEGER PRIMARY KEY, photo TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
@@ -220,6 +228,37 @@ pub fn Store.add_seen(mut s: Store, model: str, seen: [SavedSeen]) needs { std.s
         for x in seen {
             let _ = tx.exec_params("INSERT OR REPLACE INTO seen(photo, model, data) VALUES(?, ?, ?)", [bsqlite.OwnedVal.text(x.photo), bsqlite.OwnedVal.text(model), .Blob(x.data.clone())])?
         }
+    })?
+}
+
+pub fn Store.faces(mut s: Store) -> Vec<SavedFace> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT photo, nth, person, sure FROM face")?
+    [SavedFace { photo: text_at(r, 0), nth: int_at(r, 1).to_u32(), person: int_at(r, 2).to_u32(), sure: int_at(r, 3) == 1 } for r in rows.rows]
+}
+
+pub fn Store.people(mut s: Store) -> Vec<SavedPerson> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT id, name, hidden FROM person ORDER BY id")?
+    [SavedPerson { id: int_at(r, 0).to_u32(), name: text_at(r, 1), hidden: int_at(r, 2) == 1 } for r in rows.rows]
+}
+
+/// Pairs of people who aren't the same.
+pub fn Store.apart(mut s: Store) -> Vec<(u32, u32)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT a, b FROM apart")?
+    [(int_at(r, 0).to_u32(), int_at(r, 1).to_u32()) for r in rows.rows]
+}
+
+/// Saves all of it or nothing. People without a name who aren't hidden need no line of their own.
+pub fn Store.set_people(mut s: Store, faces: [SavedFace], people: [SavedPerson], apart: [(u32, u32)]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        for f in faces {
+            let _ = tx.exec_params("INSERT OR REPLACE INTO face(photo, nth, person, sure) VALUES(?, ?, ?, ?)",
+                [bsqlite.OwnedVal.text(f.photo), .Int(f.nth.to_i64()), .Int(f.person.to_i64()), .Int(if f.sure { 1 } else { 0 })])?
+        }
+        for x in people {
+            if x.name.is_empty() && !x.hidden { let _ = tx.exec_params("DELETE FROM person WHERE id = ?", [.Int(x.id.to_i64())])? }
+            else { let _ = tx.exec_params("INSERT OR REPLACE INTO person(id, name, hidden) VALUES(?, ?, ?)", [.Int(x.id.to_i64()), bsqlite.OwnedVal.text(x.name), .Int(if x.hidden { 1 } else { 0 })])? }
+        }
+        for (a, b) in apart { let _ = tx.exec_params("INSERT OR IGNORE INTO apart(a, b) VALUES(?, ?)", [.Int(a.to_i64()), .Int(b.to_i64())])? }
     })?
 }
 

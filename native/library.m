@@ -525,11 +525,11 @@ uint64_t sl_names_order(uint32_t *out, uint64_t cap) {
 
 // One request for a thumbnail. A photo may be asked for again, larger, before the first one is done; only
 // the latest, the one in g_requests, still counts.
-@interface SLAsk : NSObject { @public uint32_t key; PHImageRequestID rid; } @end
+@interface SLAsk : NSObject { @public uint32_t key; PHImageRequestID rid; CGRect cut; uint32_t side; } @end  // cut: the part wanted, 0-1, `side` pixels wide; empty for all
 @implementation SLAsk
 @end
 
-static void deliver(SLAsk *ask, CGImageRef img, size_t maxw, size_t maxh, BOOL rough) {
+static void deliver_all(SLAsk *ask, CGImageRef img, size_t maxw, size_t maxh, BOOL rough) {
     uint32_t key = ask->key;
     size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
     if (!w || !h) return;
@@ -560,12 +560,20 @@ static void deliver(SLAsk *ask, CGImageRef img, size_t maxw, size_t maxh, BOOL r
     if (live && first) sl_push_event((sl_event){.kind = SL_EV_THUMBS});
 }
 
+static void deliver(SLAsk *ask, CGImageRef img, size_t maxw, size_t maxh, BOOL rough) {
+    if (CGRectIsEmpty(ask->cut)) { deliver_all(ask, img, maxw, maxh, rough); return; }
+    double w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    CGImageRef part = CGImageCreateWithImageInRect(img, CGRectIntegral(CGRectMake(ask->cut.origin.x * w, ask->cut.origin.y * h, ask->cut.size.width * w, ask->cut.size.height * h)));
+    if (part) deliver_all(ask, part, ask->side, ask->side, rough);
+    CGImageRelease(part);
+}
+
 // Photos kept only in iCloud often have no local picture above these long edges, in pixels. In a
 // sample of 600 every one had 360. Asking for more gives a 64-pixel blur and then nothing.
 static const double kSmaller[] = {480, 360};
 
 static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int smaller) {
-    uint32_t key = it->key;
+    uint32_t key = ask->key;
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
     ro.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
     ro.resizeMode = PHImageRequestOptionsResizeModeFast;
@@ -600,11 +608,11 @@ static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int small
     LOCKED(ask->rid = rid);
 }
 
-static void request(uint32_t key, uint32_t w, uint32_t h) {
-    setup();
-    SLItem *it = sl_item(key);
+static void request(uint32_t key, SLItem *it, uint32_t w, uint32_t h, CGRect cut, uint32_t side) {
     if (!it) return;
     SLAsk *ask = [SLAsk new], *old;
+    ask->cut = cut;
+    ask->side = side;
     ask->key = key;
     ask->rid = PHInvalidImageRequestID;
     LOCKED(
@@ -626,7 +634,23 @@ static void request(uint32_t key, uint32_t w, uint32_t h) {
 }
 
 // Blood's run loop doesn't drain an autorelease pool every turn, so the calls that make objects do.
-void sl_thumb_request(uint32_t key, uint32_t w, uint32_t h) { @autoreleasepool { request(key, w, h); } }
+void sl_thumb_request(uint32_t key, uint32_t w, uint32_t h) {
+    setup();
+    @autoreleasepool { request(key, sl_item(key), w, h, CGRectZero, 0); }
+}
+
+void sl_face_thumb(uint32_t as, uint32_t key, float x, float y, float w, float h, uint32_t side) {
+    setup();
+    @autoreleasepool {
+        SLItem *it = sl_item(key);
+        if (!it || !it->w || !it->h || w <= 0 || h <= 0) return;
+        // A square with some room around the face, moved to stay inside the photo.
+        double edge = MIN(MIN(it->w, it->h), MAX(w * it->w, h * it->h) * 1.5);
+        double left = MIN(MAX(0, (x + w / 2) * it->w - edge / 2), it->w - edge), top = MIN(MAX(0, (y + h / 2) * it->h - edge * .54), it->h - edge);
+        double k = MIN(1, MIN(side / edge, 2048. / MAX(it->w, it->h)));
+        request(as, it, (uint32_t)ceil(it->w * k), (uint32_t)ceil(it->h * k), CGRectMake(left / it->w, top / it->h, edge / it->w, edge / it->h), side);
+    }
+}
 
 static void cancel(uint32_t key) {
     SLAsk *ask;
@@ -653,6 +677,40 @@ uint64_t sl_thumb_take(uint8_t *out, uint64_t cap) {
     uint64_t n = MIN(t->px.length, cap);
     memcpy(out, t->px.bytes, n);
     return n;
+}
+
+// ---- one picture, waited for ----
+
+static CGImageRef picture_now(SLItem *it, double edge) CF_RETURNS_RETAINED {
+    PHImageRequestOptions *ro = [PHImageRequestOptions new];
+    ro.synchronous = YES;
+    ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    ro.resizeMode = PHImageRequestOptionsResizeModeFast;
+    ro.networkAccessAllowed = NO;
+    double f = MIN(1, edge / MAX(1, MAX(it->w, it->h)));
+    __block CGImageRef out = NULL;
+    [PHImageManager.defaultManager requestImageForAsset:it->asset targetSize:CGSizeMake(ceil(it->w * f), ceil(it->h * f))
+        contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
+        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+        if (cg && !out) out = CGImageRetain(cg);
+    }];
+    return out;
+}
+
+CGImageRef sl_item_picture(SLItem *it, uint32_t edge) {
+    if (it->path) {
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL);
+        CGImageRef img = src ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @(edge),
+        }) : NULL;
+        if (src) CFRelease(src);
+        return img;
+    }
+    CGImageRef img = picture_now(it, edge);
+    for (int k = 0; k < 2 && !img; k++) if (edge > kSmaller[k]) img = picture_now(it, kSmaller[k]);
+    return img;
 }
 
 // ---- one photo for editing ----

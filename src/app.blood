@@ -46,6 +46,9 @@ pub enum Source {
     /// An album made in Safelight.
     Own { id: u32 }
     Tag { id: u32 }
+    /// Everyone in the photos, and the photos of one of them.
+    People
+    Person { id: u32 }
 }
 
 @derive(Copy, Eq, Show)
@@ -72,7 +75,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -118,6 +121,11 @@ pub enum Todo {
     SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
     /// Turns a description into numbers for `State.sight`.
     ReadText { text: str }
+    /// Folds the typed name, then calls `State.name_person`.
+    NamePerson
+    /// Saves what `State.people` owes, as `KeepPeople`.
+    SavePeople
+    KeepPeople { faces: Vec<u64>, ids: Vec<u32> }
     SavePrefs
     /// Loads the photo for editing, and its history.
     OpenPhoto { key: u32 }
@@ -190,6 +198,12 @@ pub enum Msg {
     Say
     TitleSave
     TagsSave
+    PersonName
+    HidePerson
+    /// Shows the hidden people, or the others again.
+    HiddenPeople
+    /// Takes the selected photos away from the person looked at.
+    NotPerson
     /// Lets AI apps in, or keeps them out.
     AiSwitch
     AiCopy
@@ -291,6 +305,7 @@ pub struct State {
     /// Safelight's own albums, in the order they were made.
     pub own: Vec<Album> = []
     pub tags: Vec<Album> = []
+    pub people: People = People {}
     /// Titles by key, and folded.
     pub titles: Vec<str> = []
     pub title_folds: Vec<str> = []
@@ -393,6 +408,8 @@ pub fn State.note(s: State) -> str {
         else if s.source is .Duplicates { if s.shown.is_empty() { "" } else { "The same picture more than once. The one to keep comes first." } }
         else if s.source is .Similar { if s.shown.is_empty() { "" } else { "Taken close together. Select the ones to keep in a row." } }
         else if s.source is .Screenshots { s.stray_note() }
+        else if s.source is .Person { .. } { "Someone else in a photo? Select it, then choose Not this person." }
+        else if s.source is .People && s.people.hidden > 0 { if s.people.hiding { "These are hidden." } else if s.people.hidden == 1 { "1 person is hidden." } else { "${grouped(s.people.hidden)} people are hidden." } }
         else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
 }
 
@@ -448,6 +465,8 @@ pub fn State.title(s: State) -> str {
         .Duplicates => "Duplicates"
         .Similar => "Similar shots"
         .Screenshots => "Screenshots"
+        .People => "People"
+        .Person { id } => s.people.name(id)
         .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
         .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
@@ -484,6 +503,17 @@ fn State.by_rating(s: State, keys: [u32]) -> Vec<u32> {
 
 /// Works out which photos the grid shows and in what order.
 fn State.refilter(mut s: State) {
+    if s.source is .People {
+        s.starts.clear()
+        s.place = []
+        s.shown = [PERSON_KEY + id for id in s.people.shown if s.query_fold.is_empty() || std.text.contains(s.people.list[s.people.person(id) ?? 0].fold, s.query_fold)]
+        return
+    }
+    let with: Vec<bool> = []
+    if s.source is .Person { id } {
+        with = Vec.filled<bool>(s.at.len(), false)
+        s.people.mark(id, mut with)
+    }
     let keys: Vec<u32> = []
     let n = s.assets.len()
     let member: Vec<u32> = match s.source {
@@ -504,6 +534,8 @@ fn State.refilter(mut s: State) {
         let keep = match s.source {
             .All | .Archived | .Duplicates | .Similar => a.shared == 0
             .Screenshots => a.shot == 1 && a.shared == 0
+            .People => false
+            .Person { .. } => with[key.to_u64()]
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
@@ -549,7 +581,7 @@ fn State.refilter(mut s: State) {
     s.shown = move keys
 }
 
-/// Which keys the search matches, by name or by the title of an album they are in.
+/// Which keys the search matches, by name or by the title of an album or the name of someone they show.
 priv fn State.search(s: State) -> Vec<bool> {
     if s.query_fold.is_empty() { return [] }
     let out = Vec.filled<bool>(s.at.len(), false)
@@ -558,6 +590,7 @@ priv fn State.search(s: State) -> Vec<bool> {
     s.search_albums(s.albums, mut out)
     s.search_albums(s.tags, mut out)
     s.search_albums(s.own, mut out)
+    s.people.search(s.query_fold, mut out)
     out
 }
 
@@ -600,6 +633,7 @@ fn State.recount(mut s: State) {
     let edited: u64 = 0
     for key in s.edits.keys_view() { if s.is_edited(key) && s.asset(key) is .Some(_) && !s.archived(key) { edited += 1 } }
     s.edited = edited
+    s.count_people()
 }
 
 priv fn State.hidden_in(s: State, keys: [u32]) -> u64 {
@@ -639,14 +673,27 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         }
         ratios.push(r)
     }
-    s.grid = Grid.sets(move ratios, s.grid_w(), s.target, s.starts)
+    s.grid = Grid.sets(move ratios, s.grid_w(), if s.source is .People { person_w(s.grid_w()) } else { s.target }, s.starts)
     s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
         let row = s.grid.rows[s.grid.row_of(i)]
         to = row.y + part * (row.h + UNDER_H + ROW_GAP).to_f64()
-    }
+    } else if hold >= PERSON_KEY && s.source is .People { to = s.scroll }
     s.scroll = std.num.clamp(to, 0.0, s.grid.max_scroll(s.grid_h().to_f64()))
+}
+
+/// Goes to another list. On the People page no photo is selected, so that no key changes one unseen.
+fn State.visit(mut s: State, source: Source) {
+    s.source = source
+    s.menu = .None
+    if source is .People {
+        s.picked.clear()
+        s.active = 0
+        s.people.hiding = false
+        s.count_people()
+    }
+    s.start_over()
 }
 
 /// Shows a different list from its top.
@@ -687,6 +734,7 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
     s.refilter()
     s.relayout_at(top, part)
     s.sight.recount(s.assets)
+    s.people.recount(s.assets)
     s.twins_old = true
     s.open = true
     s.reading = 0
@@ -696,7 +744,7 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
     s.picked = move kept
     if s.asset(s.active) is .None {
         s.active = 0
-        if !s.shown.is_empty() {
+        if !s.shown.is_empty() && !(s.source is .People) {
             s.active = s.shown[std.num.min(was, s.shown.len() - 1)]
             let _ = s.picked.insert(s.active)
         }
@@ -764,7 +812,7 @@ priv fn State.reveal(mut s: State, i: u64) {
 
 priv fn State.move_to(mut s: State, way: Way, extend: bool) {
     let n = s.shown.len()
-    if n == 0 { return }
+    if n == 0 || s.source is .People { return }
     let to: u64 = 0
     if s.index(s.active) is .Some(i) {
         to = match way {
@@ -850,8 +898,8 @@ fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
     s.album_back = dialog is .NewAlbum && s.dialog is .Albums
     if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
     s.dialog = dialog
-    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } | .Title | .Tags {
-        s.album_name = if dialog is .Title { s.titled(s.active) } else if dialog is .Tags { joined(s.shared_tags(s.chosen())) } else { "" }
+    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } | .Title | .Tags | .NamePerson {
+        s.album_name = if dialog is .Title { s.titled(s.active) } else if dialog is .Tags { joined(s.shared_tags(s.chosen())) } else if dialog is .NamePerson && s.people.person(s.who()) is .Some(i) { s.people.list[i].name.clone() } else { "" }
         s.album_error = ""
         cmds.focus(name_field())
     }
@@ -1049,10 +1097,8 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.relayout()
         }
         .Show { source } => {
-            s.source = source
-            s.menu = .None
             if s.narrow() { s.side_toggled = false }
-            s.start_over()
+            s.visit(source)
         }
         .Open { menu } => s.menu = if s.menu == menu { .None } else { menu }
         .SortBy { sort } => {
@@ -1099,6 +1145,14 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Say => s.say(std.mem.take(mut s.to_say), mut cmds)
         .TitleSave => s.save_title()
         .TagsSave => s.todo.push(.NameTags)
+        .PersonName => s.todo.push(.NamePerson)
+        .HidePerson => s.hide_person(mut cmds)
+        .HiddenPeople => {
+            s.people.hiding = !s.people.hiding
+            s.count_people()
+            s.start_over()
+        }
+        .NotPerson => s.not_person(mut cmds)
         .AiSwitch => {
             s.ai = !s.ai
             s.ai_trouble = ""
@@ -1176,7 +1230,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let by = s.grid_h().to_f64() * 0.9
             s.scroll_to(s.scroll + if down { by } else { -by })
         }
-        .All => {
+        .All => if !(s.source is .People && s.screen is .Library) {
             for key in s.shown { let _ = s.picked.insert(key) }
             if s.index(s.active) is .None && !s.shown.is_empty() { s.activate(s.shown[0]) }
         }

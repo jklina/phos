@@ -177,6 +177,33 @@ priv fn recall_seen(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fa
     s.sight.recount(s.assets)
 }
 
+/// The faces found in earlier runs, and whose they are.
+priv fn recall_people(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    let start = std.perf.now_ns()
+    for x in st.seen(FACE_MODEL)? {
+        let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
+        if k != 0 { s.people.learn(k, x.data) }
+    }
+    for x in st.people()? {
+        let i = s.people.add_person(x.id)
+        s.people.list[i].name = x.name.clone()
+        s.people.list[i].fold = fold(x.name)
+        s.people.list[i].hidden = x.hidden
+    }
+    for (a, b) in st.apart()? {
+        let _ = s.people.apart.insert((a, b))
+        // So that nobody new gets the number of one of them.
+        let _ = s.people.add_person(std.num.max(a, b))
+    }
+    for x in st.faces()? {
+        let k = Native.key_of(std.bytes.of_str(x.photo).view_of())
+        if k != 0 { s.people.recall(k, x.nth, x.person, x.sure) }
+    }
+    s.people.recalled()
+    s.people.recount(s.assets)
+    if !s.people.faces.is_empty() { log("people: ${s.people.faces.len()} faces read in ${(std.perf.now_ns() - start) / 1_000_000} ms") }
+}
+
 priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
     let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
     s.ai = st.pref("ai")? == "on"
@@ -220,6 +247,17 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             let changes: Vec<SavedChange> = []
             for c in a.changes { changes.push(SavedChange { what: c.what.number(), photo: if c.key == 0 { "" } else { id_of(c.key) }, id: c.id, was: c.was.clone(), now: c.now.clone() }) }
             st.set_act(SavedAct { n, at: a.at, app: a.app.clone(), text: a.text.clone(), undone: a.undone, changes }, ACTS_KEPT)?
+        }
+        .KeepPeople { faces, ids } => {
+            let rows: Vec<SavedFace> = []
+            for i in faces {
+                let f = s.people.faces[i]
+                rows.push(SavedFace { photo: id_of(f.photo), nth: f.nth, person: f.who, sure: f.sure })
+            }
+            let people: Vec<SavedPerson> = []
+            for id in ids { if s.people.person(id) is .Some(i) { people.push(SavedPerson { id, name: s.people.list[i].name.clone(), hidden: s.people.list[i].hidden }) } }
+            let apart: Vec<(u32, u32)> = if ids.is_empty() { [] } else { s.people.apart.items_view().to_vec() }
+            st.set_people(rows, people, apart)?
         }
         .SaveMembers { id, keys, inside } => {
             let ids: Vec<str> = []
@@ -321,6 +359,7 @@ fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
         if first {
             recall_names(mut s, mut st)?
             recall_seen(mut s, mut st)?
+            recall_people(mut s, mut st)?
         }
     } catch { e => log("database: $e") } }
     d.read = d.read || done
@@ -511,7 +550,7 @@ priv fn read_text(mut s: State, mut words: Option<Words>, text: str) needs { Nat
 }
 
 /// What was made of photos and isn't saved yet.
-priv struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [] }
+priv struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [], faces: Vec<SavedSeen> = [] }
 
 /// Saves what the model made of photos. Losing it only means looking at them again.
 priv fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
@@ -520,7 +559,51 @@ priv fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
         st.add_seen(SIGHT_MODEL, fresh.seen)?
         st.add_seen(PRINT_MODEL, fresh.prints)?
     } catch { e => log("seen: $e") } }
-    fresh = Fresh {}
+    fresh.seen.clear()
+    fresh.prints.clear()
+}
+
+/// Time spent finding out who is who between two frames.
+priv const WHO_NS: u64 = 5_000_000
+
+/// Takes in the faces that were found.
+priv fn take_faces(mut s: State, mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
+    let key: u32 = 0
+    let how: u32 = 0
+    let len: u64 = 0
+    let buf = Vec.filled<u8>(40 * FACE_SIZE, 0)
+    while Native.faces_next(mut key, mut how, mut buf, mut len) == 1 {
+        s.people.landed()
+        if how == SEEN_NO_MODEL { s.people.broken = true }
+        if how != SEEN_OK { continue }
+        let data = buf[0..len].to_vec()
+        s.people.learn(key, data)
+        fresh.faces.push(SavedSeen { photo: id_of(key), data })
+    }
+    if fresh.faces.len() >= 500 || s.people.flying == 0 { keep_faces(mut d, mut fresh) }
+}
+
+/// Saves the faces found. Losing them only means looking again.
+priv fn keep_faces(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
+    if fresh.faces.is_empty() { return }
+    d.with { mut st => try { st.add_seen(FACE_MODEL, fresh.faces)? } catch { e => log("faces: $e") } }
+    fresh.faces.clear()
+}
+
+/// Has more photos looked at for faces once search is ready, and finds out whose they are. True when there
+/// is more to do right away. `counted` is when people were last counted.
+priv fn meet(mut s: State, mut counted: u64) -> (bool, bool) needs { Native } {
+    if !s.open || !s.recalled { return (false, false) }
+    if !s.sight.off && (s.sight.broken || s.sight.left == 0) { for key in s.people.more(s.assets) { Native.face_look(key) } }
+    let more = s.people.work(WHO_NS)
+    let now = std.perf.now_ns()
+    let idle = !more && s.people.flying == 0
+    if s.people.owed.len() >= 1000 || (idle && !(s.people.owed.is_empty() && s.people.owed_people.is_empty())) { s.todo.push(.SavePeople) }
+    if !s.people.old || (!idle && now - counted < 1_000_000_000) { return (more, false) }
+    counted = now
+    s.count_people()
+    if s.source is .People | .Person { .. } || !s.query_fold.is_empty() { s.refresh() }
+    (more, true)
 }
 
 /// Takes in the photos the model has looked at.
@@ -582,6 +665,16 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 let name = std.text.trim(s.album_name)
                 let folded = fold(name)
                 s.rename_preset(id, name, folded)
+            }
+            .NamePerson => {
+                let name = tidy(s.album_name)
+                let folded = fold(name)
+                s.name_person(name, folded)
+            }
+            .SavePeople => {
+                let faces = std.mem.take(mut s.people.owed)
+                let ids = std.mem.take(mut s.people.owed_people)
+                if !(faces.is_empty() && ids.is_empty()) { d.save(mut s, .KeepPeople { faces, ids }) }
             }
             .NameTags => {
                 let names: Vec<str> = []
@@ -947,6 +1040,7 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_DEPTH { deep.push(ev.count.to_u32()) }
         if ev.kind == EV_FILES { take_dropped(mut s) }
         if ev.kind == EV_SEEN { take_seen(mut s, mut d, mut fresh) }
+        if ev.kind == EV_FACES { take_faces(mut s, mut d, mut fresh) }
         if ev.kind == EV_TEXT {
             let v = Vec.filled<f32>(SIGHT_N, 0.0)
             if Native.text_take(ev.status, mut v) == 0 { v.clear() }
@@ -1016,7 +1110,9 @@ priv fn load(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, wanted: [Want
     if !plan.release.is_empty() {
         let _ = r.with_window(ui.app.MAIN) { mut w => for id in plan.release { w.release_image(id) } }
     }
-    for w in plan.request { Native.thumb_request(w.key, w.w, w.h) }
+    for w in plan.request {
+        if s.person_face(w.key) is .Some(f) { Native.face_thumb(w.key, f.photo, f.x, f.y, f.w, f.h, w.w) } else { Native.thumb_request(w.key, w.w, w.h) }
+    }
 }
 
 priv fn dev_text(which: u32) -> str needs { Native } {
@@ -1093,6 +1189,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let reach = Reach {}
     let calm = Native.reduce_motion() == 1
     let said = Said {}
+    let counted: u64 = 0
     loop {
         let ears = link.fds()
         let busy = link.busy()
@@ -1131,6 +1228,9 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             r.invalidate(ui.app.MAIN)
         }
         if s.open && s.recalled { for key in s.sight.more(s.assets) { Native.see(key) } }
+        let (more, news) = meet(mut s, mut counted)
+        if more { r.wake_now() }
+        if news { r.invalidate(ui.app.MAIN) }
         if s.recalled && s.twins_due() {
             let start = std.perf.now_ns()
             s.find_twins()
@@ -1191,8 +1291,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             let _ = r.send(mut s, ui.app.MAIN, move m, on)
             r.invalidate(ui.app.MAIN)
         }
-        let news = s.news(mut said)
-        if !news.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.a11y_announce(news, s.trouble.is_empty()) } }
+        let aloud = s.news(mut said)
+        if !aloud.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.a11y_announce(aloud, s.trouble.is_empty()) } }
         let wanted = s.wanted(win.scale)
         if wanted != last || s.pool.changed {
             load(mut r, mut s, wanted)
@@ -1204,14 +1304,16 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         if upload(mut r, mut s, mut looks, mut d, mut late, mut px) { r.wake_now() }
         if !shot.is_empty() && (s.open || settled > 0) {
             if settled == 0 { stage_scene(mut s, scene) }
-            settled += 1
+            // Faces are looked for after everything else.
+            if !(settled == 399 && scene.starts_with("pe") && s.people.left > 0) { settled += 1 }
             r.invalidate(ui.app.MAIN)
             r.wake_now()
             if settled == 5 { stage_later(mut s, scene) }
+            if settled == 400 && scene.starts_with("pe") { stage_people(mut s, scene) }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
-            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
+            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("pe") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editlamp" { 480 } else { 90 } {
                 let done = false
                 // There may be no finished frame to take right now.
                 if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
@@ -1224,6 +1326,9 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     s.wrap_up()
     carry_out(mut s, mut d, mut looks, mut words)
     keep_seen(mut d, mut fresh)
+    keep_faces(mut d, mut fresh)
+    s.todo.push(.SavePeople)
+    carry_out(mut s, mut d, mut looks, mut words)
     if s.open { d.save(mut s, .SavePrefs) }
     0
 }

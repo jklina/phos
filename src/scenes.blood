@@ -233,6 +233,37 @@ priv fn stage_export(mut s: State, scene: str) {
     }
 }
 
+/// The People page once faces were found, and one of them: "people", "person", "personname".
+fn stage_people(mut s: State, scene: str) needs { Native } {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    log("people: ${s.people.faces.len()} faces found in the stock photos")
+    if s.people.faces.len() > s.assets.len() / 2 {
+        s.visit(.People)
+        if scene == "person" && !s.people.shown.is_empty() { s.visit(.Person { id: s.people.shown[0] }) }
+        return
+    }
+    // The stock photos show hardly anyone, so the middle of others stands in for faces.
+    for i in 0..s.assets.len() {
+        let key = s.assets[i].key
+        if !s.people.faces_of(key).is_empty() { continue }
+        let data: Vec<u8> = [0, 0x60, 0, 0x50, 0, 0x40, 0, 0x60, 200, 90]
+        for k in 0..FACE_N { data.push(if k == i / 4 { 250 } else { 128 }) }
+        s.people.learn(key, data)
+    }
+    while s.people.work(1_000_000_000) {}
+    s.visit(.People)
+    if s.people.shown.len() < 2 { return }
+    s.visit(.Person { id: s.people.shown[0] })
+    s.name_person("Ada", "ada")
+    if scene == "people" { s.visit(.People) } else { s.only(s.shown[0]) }
+    if scene == "personname" {
+        s.source = .Person { id: s.people.shown[1] }
+        on(mut s, .Ask { dialog: .NamePerson }, mut cmds)
+        s.album_name = "ADA"
+        s.name_person("ADA", "ada")
+    }
+}
+
 /// Developer scenes for `-snapshot`, matching `docs/screens`.
 fn stage_scene(mut s: State, scene: str) {
     if scene == "multi" {

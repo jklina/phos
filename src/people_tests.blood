@@ -1,0 +1,179 @@
+namespace safelight
+
+/// Numbers of a face of person `who`, a little different for each `i`. Different people's are at right angles.
+priv fn looks(who: u64, i: u64) -> Vec<u8> {
+    let v = Vec.filled<u8>(FACE_N, 128)
+    v[who] = 250
+    v[200 + (who * 7 + i) % 300] = 190
+    v
+}
+
+/// What native/faces.m would say about a photo of these people.
+priv fn found(who: [u64], i: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for n in 0..who.len() {
+        // At the left edge, a fifth down, half as wide and high as the photo; good, and 120 pixels wide.
+        for b in [(n * 40).to_u8(), 0, 0x33, 0x33, 0, 0x80, 0, 0x80, 180, 60] { out.push(b) }
+        for b in looks(who[n], i) { out.push(b) }
+    }
+    out
+}
+
+/// Photos 1 to 4 show person 0, 5 to 7 person 1, 8 both, 9 nobody, 10 person 2.
+priv fn those_in(key: u32) -> Vec<u64> {
+    if key <= 4 { [0] } else if key <= 7 { [1] } else if key == 8 { [0, 1] } else if key == 9 { [] } else { [2] }
+}
+
+priv fn crowd() -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..10], [])
+    for k in 1u32..11 { s.people.learn(k, found(those_in(k), k.to_u64())) }
+    while s.people.work(1_000_000_000) {}
+    s.count_people()
+    s
+}
+
+priv fn tell_people(mut s: State, move m: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, move m, mut cmds)
+}
+
+test "faces that are alike become one person, shown once they are in three photos" {
+    let s = crowd()
+    assert s.people.shown.len() == 2 && s.people.faces.len() == 10
+    let one = s.people.shown[0]
+    s.visit(.People)
+    assert s.shown == [PERSON_KEY + one, PERSON_KEY + s.people.shown[1]].to_vec() && s.picked.is_empty() && s.active == 0
+    let f = s.person_face(s.shown[0]) ?? Face { photo: 0, nth: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, good: 0, wide: 0 }
+    assert f.photo >= 1 && f.photo <= 8 && std.f32.abs(f.y - 0.2) < 0.001 && std.f32.abs(f.w - 0.5) < 0.001 && f.wide == 120
+    // Nothing on this page can be selected or changed by a key.
+    tell_people(mut s, .All)
+    tell_people(mut s, .Move { way: .Right, extend: false })
+    tell_people(mut s, .Rate { n: 5 })
+    tell_people(mut s, .Archive)
+    assert s.picked.is_empty() && s.active == 0 && s.archive == 0
+    tell_people(mut s, .Show { source: .Person { id: one } })
+    assert s.shown == [8u32, 4, 3, 2, 1].to_vec() && s.title() == "Unnamed person"
+    // Archived photos don't count.
+    s.only(4)
+    tell_people(mut s, .Archive)
+    assert s.shown.len() == 4 && s.people.list[s.people.person(one) ?? 99].photos == 4
+}
+
+test "the tiles on the People page are the same size in every row" {
+    for w in [100.0f32, 500.0, 832.0, 1111.0] {
+        let g = Grid.sets(Vec.filled<f32>(23, 1.0), w, person_w(w), [])
+        for row in g.rows { assert std.f32.abs(row.h - g.rows[0].h) < 0.1 }
+    }
+}
+
+test "a named person is found by name, and giving the same name twice makes them one" {
+    let s = crowd()
+    let (a, b) = (s.people.shown[0], s.people.shown[1])
+    s.visit(.Person { id: b })
+    s.name_person("Zoë", "zoe")
+    // With a name they come first.
+    assert s.people.shown == [b, a].to_vec() && s.title() == "Zoë" && s.people.names_in(8) == ["Zoë"].to_vec()
+    s.source = .All
+    s.query = "zo"
+    s.query_fold = "zo"
+    s.refresh()
+    assert s.shown == [8u32, 7, 6, 5].to_vec()
+    s.query = ""
+    s.query_fold = ""
+    s.visit(.Person { id: a })
+    s.dialog = .NamePerson
+    s.name_person("Zoe", "zoe")
+    assert s.dialog is .NamePerson && s.album_error == "You already have Zoë. Save again to make them one."
+    s.name_person("Zoe", "zoe")
+    assert s.dialog is .None && s.source == .Person { id: b } && s.shown.len() == 8 && s.people.shown == [b].to_vec()
+}
+
+test "photos of someone else are taken away and stay away" {
+    let s = crowd()
+    let a = s.people.shown[0]
+    s.visit(.Person { id: a })
+    s.only(2)
+    tell_people(mut s, .Pick { key: 3, how: .Toggle })
+    tell_people(mut s, .NotPerson)
+    assert s.shown == [8u32, 4, 1].to_vec() && s.toast == "Took 2 photos away from Unnamed person"
+    // They are alike, so they become someone together, who isn't joined up again however alike.
+    let other = s.people.faces[s.people.faces_of(2)[0]].who
+    assert other != a && other != 0 && s.people.faces[s.people.faces_of(3)[0]].who == other && s.people.faces[s.people.faces_of(3)[0]].sure
+    s.people.moved = [a, other]
+    while s.people.work(1_000_000_000) {}
+    assert s.people.faces[s.people.faces_of(2)[0]].who == other
+}
+
+test "hidden people leave the page and the search until shown again" {
+    let s = crowd()
+    let a = s.people.shown[0]
+    s.visit(.Person { id: a })
+    s.name_person("Ada", "ada")
+    tell_people(mut s, .HidePerson)
+    assert s.source is .People && s.shown.len() == 1 && s.people.hidden == 1 && s.note() == "1 person is hidden." && s.people.names_in(1).is_empty()
+    tell_people(mut s, .HiddenPeople)
+    assert s.shown == [PERSON_KEY + a].to_vec()
+    s.visit(.Person { id: a })
+    tell_people(mut s, .HidePerson)
+    assert s.people.hidden == 0 && s.shown.len() == 2
+}
+
+test "faces too small or blurred don't start a person, and nobody is in a photo twice" {
+    let p = People {}
+    let poor = found([0], 1)
+    poor[8] = 10
+    p.learn(1, poor)
+    let small = found([1], 2)
+    small[9] = 16
+    p.learn(2, small)
+    p.learn(3, found([2, 2], 3))
+    while p.work(1_000_000_000) {}
+    assert p.faces[0].who == 0 && p.faces[1].who == 0 && p.faces[2].who != p.faces[3].who && p.faces[3].who != 0
+}
+
+test "photos are looked at for faces once, newest first, without shared ones" {
+    let p = People {}
+    let assets = [Asset { key: i + 1, shared: if i == 3 { 1 } else { 0 } } for i in 0u32..5]
+    p.learn(2, [])
+    p.recount(assets)
+    assert p.left == 3 && p.more(assets) == [5u32, 3, 1] && p.more(assets).is_empty()
+    for _i in 0..3 { p.landed() }
+    p.recount(assets)
+    assert p.left == 0 && p.more(assets).is_empty()
+}
+
+test "people come back as they were saved" {
+    provide { std.sys.SystemFs } {
+        let st = Store.in_memory()?
+        defer st.close()
+        let s = crowd()
+        let a = s.people.shown[0]
+        s.visit(.Person { id: a })
+        s.name_person("Ada", "ada")
+        let rows: Vec<SavedFace> = [SavedFace { photo: "${f.photo}", nth: f.nth, person: f.who, sure: f.sure } for f in s.people.faces]
+        st.set_people(rows, [SavedPerson { id: a, name: "Ada", hidden: false }, SavedPerson { id: 99, name: "", hidden: false }], [(1, 2)])?
+        let names = st.people()?
+        assert names.len() == 1 && names[0].name == "Ada" && st.apart()? == [(1u32, 2u32)].to_vec()
+        let p = People {}
+        for k in 1u32..11 { p.learn(k, found(those_in(k), k.to_u64())) }
+        for f in st.faces()? { p.recall(std.num.parse_u32(f.photo) ?? 0, f.nth, f.person, f.sure) }
+        p.recalled()
+        assert !p.work(1_000_000_000)
+        for i in 0..p.faces.len() { assert p.faces[i].who == s.people.faces[i].who }
+    }
+}
+
+test "AI apps can't find photos by who is in them" {
+    provide { Native } {
+        let s = crowd()
+        s.visit(.Person { id: s.people.shown[0] })
+        s.name_person("Zoe", "zoe")
+        for (tool, args) in [("find_photos", "{\"text\":\"zoe\"}"), ("library_overview", "{}")] {
+            let got = s.answer("Test", tool, std.json.decode<std.json.Value>(args)?, 0)
+            let text = if got is .Say { text } { text } else { "zoe" }
+            assert !std.text.contains(text.lower(), "zoe") && !std.text.contains(text.lower(), "people")
+            if tool == "find_photos" { assert text.starts_with("{\"total\":0,") }
+        }
+    }
+}

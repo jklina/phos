@@ -31,6 +31,7 @@ enum {
     SL_EV_REPAIRING = 23, // status: the same number; count: steps done, of total
     SL_EV_PINCH = 24,    // two fingers on the trackpad. status: how much larger, in millionths; count and total: where, in points from the top left
     SL_EV_ADDED = 25,    // count: the ix given to sl_add_photo; status: one of SL_ADD_*; total: the new photo's key
+    SL_EV_FACES = 26,    // sl_faces_next has something
 };
 enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4 };
 // Access, in PHAuthorizationStatus order.
@@ -101,6 +102,18 @@ uint32_t sl_seen_next(uint32_t *key, uint32_t *how, float *out, uint64_t cap, ui
 // How many photos are looked at at once: 0 to stop for now. heat: NSProcessInfoThermalState, 0 to 3;
 // saving: Low Power Mode. Followed by itself; here for the tests.
 uint32_t sl_seen_workers(uint32_t cores, uint32_t heat, uint32_t saving);
+
+// ---- finding who is in photos (faces.m) ----
+// Looks for faces in one photo in the background, like sl_see. Each takes SL_FACE_SIZE bytes: left, top, width
+// and height in 65,535ths of the photo, 2 bytes each, low byte first; how good a picture of the face it is,
+// 0 to 255; half its width in pixels, at most 255; and SL_FACE_N numbers, 128 being zero, that point the same
+// way for the same person.
+enum { SL_FACE_N = 512, SL_FACE_SIZE = 522 };
+void     sl_face_look(uint32_t key);
+uint32_t sl_faces_next(uint32_t *key, uint32_t *how, uint8_t *out, uint64_t cap, uint64_t *len);  // 1 per photo, in any order
+// Like sl_thumb_request, for a square around a face in photo key. It comes as the thumbnail of `as`.
+void     sl_face_thumb(uint32_t as, uint32_t key, float x, float y, float w, float h, uint32_t side);
+
 // tokens: at most 77, see src/sight.blood. ask: any number, which comes back with SL_EV_TEXT.
 void     sl_text_want(const int32_t *tokens, uint64_t n, uint32_t ask);
 uint32_t sl_text_take(uint32_t ask, float *out, uint64_t cap);  // 0 when it couldn't be done

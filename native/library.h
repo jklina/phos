@@ -17,3 +17,6 @@
 
 SLItem *sl_item(uint32_t key);         // nil when it isn't in the library any more
 NSString *sl_item_name(SLItem *it);    // its original filename
+// Its picture, about edge pixels, or the largest smaller one on this Mac: nothing is downloaded. Waits for
+// it. NULL when there is none. To be released.
+CGImageRef sl_item_picture(SLItem *it, uint32_t edge) CF_RETURNS_RETAINED;

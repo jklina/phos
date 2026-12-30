@@ -31,6 +31,7 @@ pub const EV_REPAIR: u32 = 22
 pub const EV_REPAIRING: u32 = 23
 pub const EV_PINCH: u32 = 24
 pub const EV_ADDED: u32 = 25
+pub const EV_FACES: u32 = 26
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1
@@ -105,6 +106,9 @@ pub extern service Native {
     fn see(key: u32) = "sl_see"
     fn seen_next(mut key: u32, mut how: u32, mut out: [f32], mut small: [u8]) -> u32 = "sl_seen_next"
     fn seen_workers(cores: u32, heat: u32, saving: u32) -> u32 = "sl_seen_workers"
+    fn face_look(key: u32) = "sl_face_look"
+    fn faces_next(mut key: u32, mut how: u32, mut out: [u8], mut len: u64) -> u32 = "sl_faces_next"
+    fn face_thumb(tile: u32, key: u32, x: f32, y: f32, w: f32, h: f32, side: u32) = "sl_face_thumb"
     fn text_want(tokens: [i32], ask: u32) = "sl_text_want"
     fn text_take(ask: u32, mut out: [f32]) -> u32 = "sl_text_take"
     fn render_ms() -> f64 = "sl_render_ms"
