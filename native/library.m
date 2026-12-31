@@ -1,6 +1,6 @@
 // The photo list, albums, names and thumbnails. READ ONLY towards Photos but for
-// sl_delete_photos, which macOS asks the user about every time, and sl_add_photo, only for photos
-// the user drops on the window.
+// sl_delete_photos, which macOS asks the user about every time, and sl_add_file, only for photos
+// the user drops on the window or imports from a camera.
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #import <Photos/Photos.h>
@@ -48,6 +48,7 @@ static NSMutableArray<SLThumb *> *g_thumbs;
 static NSString *g_info[2];
 static NSMutableArray<NSNumber *> *g_fresh;  // keys whose names were read this run
 static dispatch_queue_t g_lib_q, g_pix_q;
+static _Atomic double g_added;  // when the photo before the last one was added, or 0
 
 #define LOCKED(...) do { os_unfair_lock_lock(&g_mu); __VA_ARGS__; os_unfair_lock_unlock(&g_mu); } while (0)
 
@@ -214,7 +215,9 @@ static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
         }
         g_members = members;
         if (!hit || atomic_exchange(&waiting, true)) return;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), g_lib_q, ^{
+        // Photos coming in one after the other don't each have everything read again.
+        BOOL coming = CFAbsoluteTimeGetCurrent() - atomic_load(&g_added) < 10;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, coming ? 3 * NSEC_PER_SEC : NSEC_PER_SEC / 2), g_lib_q, ^{
             atomic_store(&waiting, false);
             read_library();
         });
@@ -374,6 +377,12 @@ SLItem *sl_item(uint32_t key) {
     SLItem *it;
     LOCKED(it = g_by_key[@(key)]);
     return it;
+}
+
+NSArray<SLItem *> *sl_items(void) {
+    NSArray<SLItem *> *items;
+    LOCKED(items = g_items);
+    return items;
 }
 
 NSString *sl_item_name(SLItem *it) {
@@ -631,8 +640,7 @@ static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int small
     LOCKED(ask->rid = rid);
 }
 
-static void request(uint32_t key, SLItem *it, uint32_t w, uint32_t h, CGRect cut, uint32_t side) {
-    if (!it) return;
+static SLAsk *new_ask(uint32_t key, CGRect cut, uint32_t side) {
     SLAsk *ask = [SLAsk new], *old;
     ask->cut = cut;
     ask->side = side;
@@ -643,6 +651,12 @@ static void request(uint32_t key, SLItem *it, uint32_t w, uint32_t h, CGRect cut
         g_requests[@(key)] = ask;
         for (NSUInteger i = g_thumbs.count; i-- > 0;) if (g_thumbs[i]->t.key == key) [g_thumbs removeObjectAtIndex:i]);
     if (old && old->rid != PHInvalidImageRequestID) [PHImageManager.defaultManager cancelImageRequest:old->rid];
+    return ask;
+}
+
+static void request(uint32_t key, SLItem *it, uint32_t w, uint32_t h, CGRect cut, uint32_t side) {
+    if (!it) return;
+    SLAsk *ask = new_ask(key, cut, side);
     if (!it->path) { ask_photos(ask, it, w, h, 0); return; }
     dispatch_async(g_pix_q, ^{
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL);
@@ -659,7 +673,12 @@ static void request(uint32_t key, SLItem *it, uint32_t w, uint32_t h, CGRect cut
 // Blood's run loop doesn't drain an autorelease pool every turn, so the calls that make objects do.
 void sl_thumb_request(uint32_t key, uint32_t w, uint32_t h) {
     setup();
-    @autoreleasepool { request(key, sl_item(key), w, h, CGRectZero, 0); }
+    @autoreleasepool {
+        if (key <= SL_SHOT_KEY || key >= 0x40000000u) { request(key, sl_item(key), w, h, CGRectZero, 0); return; }
+        SLAsk *ask = new_ask(key, CGRectZero, 0);
+        uint32_t edge = MAX(w, h);
+        sl_shot_picture(key, edge, ^(CGImageRef img) { deliver(ask, img, edge, edge, NO); });
+    }
 }
 
 void sl_face_thumb(uint32_t as, uint32_t key, float x, float y, float w, float h, uint32_t side) {
@@ -893,7 +912,7 @@ uint32_t sl_file_kind(const uint8_t *path, uint64_t len) {
 }
 
 // The new photo's key, or 0 and why.
-static uint32_t add_photo(NSURL *url, uint32_t *why) {
+static uint32_t add_photo(NSURL *url, NSURL *raw, NSDate *when, NSString **as, uint32_t *why) {
     *why = SL_ADD_NO_PHOTO;
     // Reading the size also turns down files that only have a photo's name.
     SLItem *it = url ? file_item(url.path) : nil;
@@ -901,7 +920,7 @@ static uint32_t add_photo(NSURL *url, uint32_t *why) {
     *why = SL_ADD_DONE;
     if (sl_is_stock()) {
         static int n;
-        it->date = NSDate.date;
+        it->date = when ?: NSDate.date;
         it->name = url.lastPathComponent;
         it->lid = [NSString stringWithFormat:@"stock/new/%d", n++];
         it->key = id_for(g_key_of, it->lid);
@@ -911,6 +930,7 @@ static uint32_t add_photo(NSURL *url, uint32_t *why) {
             LOCKED(g_items = [g_items arrayByAddingObject:it]; g_by_key = by);
         });
         sl_push_event((sl_event){.kind = SL_EV_LIBRARY, .count = g_items.count});
+        *as = it->lid;
         return it->key;
     }
     __block NSString *lid;
@@ -919,9 +939,10 @@ static uint32_t add_photo(NSURL *url, uint32_t *why) {
     BOOL done = [PHPhotoLibrary.sharedPhotoLibrary performChangesAndWait:^{
         PHAssetCreationRequest *r = [PHAssetCreationRequest creationRequestForAsset];
         [r addResourceWithType:PHAssetResourceTypePhoto fileURL:url options:nil];
+        if (raw) [r addResourceWithType:PHAssetResourceTypeAlternatePhoto fileURL:raw options:nil];
         lid = r.placeholderForCreatedAsset.localIdentifier;
     } error:&e];
-    if (done && lid) return id_for(g_key_of, lid);
+    if (done && lid) { *as = lid; return id_for(g_key_of, lid); }
     printf("adding a photo: %s %ld\n", e.domain.UTF8String ?: "no error", (long)e.code);
     fflush(stdout);
     BOOL ours = [e.domain isEqualToString:PHPhotosErrorDomain];
@@ -931,16 +952,34 @@ static uint32_t add_photo(NSURL *url, uint32_t *why) {
     return 0;
 }
 
-void sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix) {
+void sl_add_file(NSURL *url, NSURL *raw, NSDate *when, void (^done)(uint32_t, NSString *, uint32_t)) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ q = sl_queue("phos.add", QOS_CLASS_USER_INITIATED); });
     setup();
-    NSURL *url = url_of(path, len);
     dispatch_async(q, ^{
         @autoreleasepool {
-            uint32_t why, key = add_photo(url, &why);
-            sl_push_event((sl_event){.kind = SL_EV_ADDED, .status = why, .count = ix, .total = key});
+            static double last;
+            atomic_store(&g_added, last);
+            last = CFAbsoluteTimeGetCurrent();
+            NSString *lid;
+            uint32_t why, key = add_photo(url, raw, when, &lid, &why);
+            done(key, lid, why);
         }
     });
+}
+
+void sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix) {
+    @autoreleasepool {
+        sl_add_file(url_of(path, len), nil, nil, ^(uint32_t key, NSString *lid, uint32_t why) {
+            sl_push_event((sl_event){.kind = SL_EV_ADDED, .status = why, .count = ix, .total = key});
+        });
+    }
+}
+
+NSSet<NSString *> *sl_there(NSArray<NSString *> *lids) {
+    NSMutableSet<NSString *> *out = [NSMutableSet new];
+    if (sl_is_stock()) { for (SLItem *it in sl_items()) if ([lids containsObject:it->lid]) [out addObject:it->lid]; }
+    else for (PHAsset *a in [PHAsset fetchAssetsWithLocalIdentifiers:lids options:nil]) [out addObject:a.localIdentifier];
+    return out;
 }

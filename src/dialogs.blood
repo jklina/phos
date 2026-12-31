@@ -32,6 +32,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .NameEvent => name_event(s, mut v)
                     .Ai => ai_access(s, mut v)
                     .Updates => updates(s, mut v)
+                    .Taken => camera_result(s, mut v)
                     .None => {}
                 }
             }
@@ -39,7 +40,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn title(mut v: ui.View<Msg>, text: str) {
+fn title(mut v: ui.View<Msg>, text: str) {
     words(mut v, text, 15.0, ui.FACE_SEMIBOLD, TEXT)
     v.describe_heading()
 }
@@ -71,13 +72,13 @@ priv fn name_event(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Only a Done button.
-priv fn done(mut v: ui.View<Msg>) {
+fn done(mut v: ui.View<Msg>) {
     v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
     v.row("ends", ui.Box { justify: .End }) { mut v => button(mut v, "ok", "Done", ButtonLook { primary: true }, .Ask { dialog: .None }) }
 }
 
 /// Text that may need more than one line.
-priv fn note(mut v: ui.View<Msg>, key: str, text: str, color: u32) {
+fn note(mut v: ui.View<Msg>, key: str, text: str, color: u32) {
     v.text(key, text, v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
 }
 
@@ -288,7 +289,7 @@ priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
     ends(mut v, .None, "Save", .AlbumsSave)
 }
 
-priv fn tick_box(mut v: ui.View<Msg>, on: bool) {
+fn tick_box(mut v: ui.View<Msg>, on: bool) {
     let box = v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { BG })), border_w: 1.0, border: .Some(rgb(if on { ACCENT } else { FIELD })), radius: 4.0 })
     v.col("box", ui.Box { align: .Center, justify: .Center, style: box, ..fixed(16.0, 16.0) }) { mut v => if on { glyph(mut v, "tick", "checkmark", 12.0, 9.5, ON_ACCENT) } }
 }
@@ -400,7 +401,7 @@ fn toast(s: State, mut v: ui.View<Msg>) {
             }
             if s.trouble.is_empty() && !(s.toast_show is .None) {
                 v.row("show", ui.Box { style: ring(mut v, v.scope_id().child("show")), w: .Hug, h: pt(40.0), align: .Center, pad: ui.Insets { left: 16.0, specified: true } }) { mut v =>
-                    v.on_click(if s.toast_show is .Files { .Export { do: .Show } } else { .Go { to: .Presets } })
+                    v.on_click(if s.toast_show is .Files { .Export { do: .Show } } else if s.toast_show is .Taken { .Camera { do: .Show } } else { .Go { to: .Presets } })
                     words(mut v, "Show", 13.0, ui.FACE_BOLD, BG)
                 }
                 v.describe_label("Show")

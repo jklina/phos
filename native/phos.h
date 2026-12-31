@@ -33,9 +33,14 @@ enum {
     SL_EV_ADDED = 25,    // count: the ix given to sl_add_photo; status: one of SL_ADD_*; total: the new photo's key
     SL_EV_FACES = 26,    // sl_faces_next has something
     SL_EV_UPDATE = 27,   // status: SL_UP_*, from SL_UP_INFO on; count of total bytes with SL_UP_GETTING
+    SL_EV_CAMERA = 29,   // cameras came or went, or what is on them changed: sl_camera_get
+    SL_EV_TAKEN = 30,    // count: the key given to sl_camera_take; status: one of SL_ADD_*; total: the new photo's key
+    SL_EV_WIPED = 31,    // status: the camera; count of total photos were deleted from it
+    SL_EV_EJECTED = 32,  // status 1: the camera couldn't be ejected
     SL_EV_TITLE = 28,    // status: 0 when names can't be found on this Mac now; sl_title_take has the name
 };
-enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4 };
+enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4,
+       SL_ADD_NOT_COPIED = 5, SL_ADD_GONE = 6, SL_ADD_STOPPED = 7 };  // these only from cameras
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
 
@@ -211,6 +216,28 @@ uint32_t sl_file_kind(const uint8_t *path, uint64_t len);  // 1 a photo by its n
 // window. One after another; each is answered with SL_EV_ADDED. With the developer library it only
 // joins that.
 void     sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix);
+
+// ---- cameras and cards (camera.m) ----
+enum { SL_CAMERA_READING = 0, SL_CAMERA_READY = 1, SL_CAMERA_SHUT = 2, SL_CAMERA_FAILED = 3 };  // SHUT: a phone that has to be unlocked
+#define SL_SHOT_KEY 0x30000000u   // photos on cameras have keys above this, and sl_thumb_request takes them
+// videos: how many are on it that belong to no photo. ejectable: sl_camera_eject works.
+typedef struct { uint32_t id, state, percent, locked, shots, videos, ejectable; } sl_camera;
+// known: imported before, or in the library. stays: can't be deleted. day: since 1970, 0 if unknown.
+typedef struct { uint32_t key, w, h, known, stays; int32_t day; } sl_shot;
+void     sl_camera_start(void);   // looks for cameras; again when the library changed
+void     sl_camera_before(const uint8_t *seen, uint64_t len);  // sl_shot_text 1 of what was imported in an earlier run
+uint32_t sl_camera_get(uint32_t ix, sl_camera *out);           // 1 while there is one
+uint64_t sl_camera_text(uint32_t id, uint32_t which, uint8_t *out, uint64_t cap);  // 0 its name, 1 what it is known by next time
+uint64_t sl_camera_shots(uint32_t id, sl_shot *out, uint64_t cap);                 // newest first
+uint64_t sl_shot_text(uint32_t key, uint32_t which, uint8_t *out, uint64_t cap);   // 0 filename, 1 what it is remembered by
+// Copies one photo into Apple Photos, only when the user imports from the camera. Ends with SL_EV_TAKEN.
+// The next one after that.
+void     sl_camera_take(uint32_t key);
+void     sl_camera_stop(void);
+// Deletes photos from the camera, only after the user was asked. Leaves out any that sl_camera_take didn't
+// import in this run, or that isn't in the library now. Ends with SL_EV_WIPED.
+void     sl_camera_delete(uint32_t id, const uint32_t *keys, uint64_t n);
+void     sl_camera_eject(uint32_t id);
 
 uint64_t sl_app_path(uint8_t *out, uint64_t cap);   // where Phos.app is
 void     sl_copy_text(const uint8_t *text, uint64_t len);  // to the clipboard

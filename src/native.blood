@@ -1,5 +1,5 @@
 /// The macOS side of Phos, `native/phos.h`. It only reads from
-/// Photos, but for `delete_photos`, which macOS asks the user about every time, and `add_photo`.
+/// Photos, but for `delete_photos`, which macOS asks the user about every time, `add_photo` and `camera_take`.
 namespace phos
 
 /// One queued result, `sl_event` in C.
@@ -34,6 +34,10 @@ pub const EV_ADDED: u32 = 25
 pub const EV_FACES: u32 = 26
 pub const EV_UPDATE: u32 = 27
 pub const EV_TITLE: u32 = 28
+pub const EV_CAMERA: u32 = 29
+pub const EV_TAKEN: u32 = 30
+pub const EV_WIPED: u32 = 31
+pub const EV_EJECTED: u32 = 32
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1
@@ -51,6 +55,14 @@ pub struct Asset { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub favorit
 
 @repr(C) @derive(Copy, Eq)
 pub struct AlbumHead { pub id: u32 = 0, pub count: u32 = 0, pub title_len: u32 = 0, pub shared: u32 = 0 }
+
+/// A camera or card, `sl_camera` in C.
+@repr(C) @derive(Copy, Eq)
+pub struct CameraHead { pub id: u32 = 0, pub state: u32 = 0, pub percent: u32 = 0, pub locked: u32 = 0, pub shots: u32 = 0, pub videos: u32 = 0, pub ejectable: u32 = 0 }
+
+/// A photo on one, `sl_shot` in C. `known`: imported before. `stays`: it can't be deleted.
+@repr(C) @derive(Copy, Eq)
+pub struct CamShot { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub known: u32 = 0, pub stays: u32 = 0, pub day: i32 = 0 }
 
 /// Finished thumbnail pixels, `sl_thumb` in C. `rough` is 1 when a sharper one follows.
 @repr(C) @derive(Copy, Eq)
@@ -109,6 +121,16 @@ pub extern service Native {
     fn delete_photos(keys: [u32]) = "sl_delete_photos"
     fn file_kind(path: [u8]) -> u32 = "sl_file_kind"
     fn add_photo(path: [u8], ix: u64) = "sl_add_photo"
+    fn camera_start() = "sl_camera_start"
+    fn camera_before(seen: [u8]) = "sl_camera_before"
+    fn camera_get(ix: u32, mut out: CameraHead) -> u32 = "sl_camera_get"
+    fn camera_text(id: u32, which: u32, mut out: [u8]) -> u64 = "sl_camera_text"
+    fn camera_shots(id: u32, mut out: [CamShot]) -> u64 = "sl_camera_shots"
+    fn shot_text(key: u32, which: u32, mut out: [u8]) -> u64 = "sl_shot_text"
+    fn camera_take(key: u32) = "sl_camera_take"
+    fn camera_stop() = "sl_camera_stop"
+    fn camera_delete(id: u32, keys: [u32]) = "sl_camera_delete"
+    fn camera_eject(id: u32) = "sl_camera_eject"
     fn peek(key: u32, long_edge: u32) = "sl_peek"
     fn see(key: u32) = "sl_see"
     fn seen_next(mut key: u32, mut how: u32, mut out: [f32], mut small: [u8]) -> u32 = "sl_seen_next"

@@ -303,6 +303,29 @@ fn stage_pets(mut s: State, scene: str) needs { Native } {
     if scene == "petguess" { s.visit(.Guesses { id: s.pet() }) } else if scene == "pets" { s.visit(.Pets) }
 }
 
+/// The pretend camera, with `-camera 1` or `-camera locked`: "camera", "cameraall", "camerapick", "cameramenu", "camerarun",
+/// "camerabad", and "cameradone", "camerawipe" and "camerawiped", which really import into the developer library.
+fn stage_camera(mut s: State, scene: str) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    if s.cams.list.is_empty() { return }
+    s.create_album("Winter trip", "winter trip")
+    s.visit(.Camera { id: s.cams.list[0].id })
+    if scene == "cameraall" { on(mut s, .Camera { do: .All }, mut cmds) }
+    if scene == "camerapick" { for i in [0u64, 2, 3] { on(mut s, .Pick { key: s.shown[i], how: .Toggle }, mut cmds) } }
+    if scene == "cameramenu" { s.menu = .Into }
+    if scene == "cameradone" || scene.starts_with("camerawipe") {
+        if scene != "cameradone" { on(mut s, .Camera { do: .Wipe }, mut cmds) }
+        on(mut s, .Camera { do: .Into { ix: 1 } }, mut cmds)
+        on(mut s, .Camera { do: .Import }, mut cmds)
+    }
+    if scene == "camerarun" { s.cams.haul = Haul { camera: s.cams.list[0].id, name: "EOS R6", all: 48, back: 12, busy: true, now: 1 } }
+    if scene == "camerabad" {
+        let bad: Vec<Outcome> = [Outcome { name: "IMG_0412.CR3", error: "It couldn’t be copied from the camera." }, Outcome { name: "IMG_0413.CR3", error: "Apple Photos can’t read this file." }]
+        s.cams.haul = Haul { name: "EOS R6", all: 48, back: 48, got: [k for k in 1u32..47], spare: [k for k in 1u32..46], bad }
+        s.dialog = .Taken
+    }
+}
+
 /// Events once their photos were looked at: "events", "event", "eventrename", "eventsearch".
 fn stage_events(mut s: State, scene: str) needs { Native } {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()

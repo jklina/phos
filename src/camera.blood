@@ -1,0 +1,527 @@
+/// Cameras and memory cards: what is on them, importing from them, and deleting from them after.
+namespace phos
+
+/// Photos on cameras have keys above this, `SL_SHOT_KEY` in C. They are never in `State.assets`.
+pub const SHOT_KEY: u32 = 0x3000_0000
+
+pub fn is_shot(key: u32) -> bool { key > SHOT_KEY && key < PERSON_KEY }
+
+/// How far a camera is, in `SL_CAMERA_*` order. `Shut` is a phone that has to be unlocked.
+@derive(Copy, Eq, Show)
+pub enum Ready { Reading, Yes, Shut, Failed }
+
+pub fn Ready.numbered(n: u32) -> Ready { if n == 0 { .Reading } else if n == 1 { .Yes } else if n == 2 { .Shut } else { .Failed } }
+
+pub struct Camera {
+    pub id: u32
+    pub name: str = ""
+    /// What it is known by the next time.
+    pub pid: str = ""
+    pub ready: Ready = .Reading
+    pub percent: u32 = 0
+    /// Nothing can be deleted from it.
+    pub locked: bool = false
+    pub ejectable: bool = false
+    pub videos: u64 = 0
+    /// Newest first.
+    pub shots: Vec<CamShot> = []
+    /// How many of them weren't imported before.
+    pub fresh: u64 = 0
+    /// Import what is new whenever it is connected, and ask about deleting after an import.
+    pub auto: bool = false
+    pub wipe: bool = false
+    /// `auto` had its turn since it was connected.
+    pub ran: bool = false
+}
+
+/// The import going on, or the last one.
+pub struct Haul {
+    pub camera: u32 = 0
+    pub name: str = ""
+    pub all: u64 = 0
+    /// Still to do, last one first, and the one being copied.
+    pub left: Vec<u32> = []
+    pub now: u32 = 0
+    pub back: u64 = 0
+    /// Those that were imported, as they are on the camera and in the library.
+    pub got: Vec<u32> = []
+    pub new: Vec<u32> = []
+    pub bad: Vec<Outcome> = []
+    pub busy: bool = false
+    pub over: bool = false
+    pub stopped: bool = false
+    /// It was unplugged.
+    pub gone: bool = false
+    /// Those that may be deleted from the camera, asked in the dialog.
+    pub spare: Vec<u32> = []
+}
+
+pub struct Cameras {
+    pub list: Vec<Camera> = []
+    /// Selected photos of the camera looked at, apart from `State.picked`, so that no key changes one.
+    pub picked: Set<u32> = Set.new()
+    pub last: u32 = 0
+    /// Also shows what was imported before.
+    pub all: bool = false
+    /// The Phos album imported photos join, 0 for none, and those that wait for the library to have them.
+    pub album: u32 = 0
+    pub filing: Vec<(u32, u32)> = []
+    pub haul: Haul = Haul {}
+    pub wiping: bool = false
+    pub ejecting: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum CameraMsg {
+    All
+    Import
+    Stop
+    Auto
+    Wipe
+    /// The album at this place of the menu.
+    Into { ix: u64 }
+    Eject
+    End
+    Delete
+    Show
+}
+
+pub fn State.camera_ix(s: State, id: u32) -> Option<u64> { s.cams.list.find_index { c => c.id == id } }
+
+/// The camera looked at.
+pub fn State.camera(s: State) -> Option<u64> { if s.source is .Camera { id } { s.camera_ix(id) } else { .None } }
+
+pub fn State.shot_of(s: State, key: u32) -> Option<CamShot> {
+    let .Some(i) = s.camera() else { return .None }
+    let .Some(k) = s.cams.list[i].shots.find_index { x => x.key == key } else { return .None }
+    .Some(s.cams.list[i].shots[k])
+}
+
+/// What macOS says about the cameras now. What the user chose for one that was there already stays.
+pub fn State.set_cameras(mut s: State, move list: Vec<Camera>) {
+    let were = std.mem.replace(mut s.cams.list, [])
+    for i in 0..list.len() {
+        let fresh: u64 = 0
+        for x in list[i].shots { if x.known == 0 { fresh += 1 } }
+        list[i].fresh = fresh
+        for c in were { if c.id == list[i].id {
+            list[i].auto = c.auto
+            list[i].wipe = c.wipe
+            list[i].ran = c.ran
+        } }
+    }
+    s.cams.list = move list
+    for c in were {
+        if s.camera_ix(c.id) is .Some(_) { continue }
+        s.to_say = if s.cams.ejecting == c.id { "You can unplug ${c.name} now" } else { "${c.name} was disconnected" }
+        if s.cams.ejecting == c.id { s.cams.ejecting = 0 }
+    }
+    if !(s.source is .Camera { .. }) { return }
+    if s.camera() is .None {
+        s.visit(.All)
+        return
+    }
+    let kept: Set<u32> = Set.new()
+    for k in s.cams.picked.items_view() { if s.shot_of(k) is .Some(_) { let _ = kept.insert(k) } }
+    s.cams.picked = move kept
+    s.refresh()
+}
+
+/// The photos of the camera looked at, and where each day starts.
+fn State.camera_tiles(s: State) -> (Vec<u32>, Vec<u64>) {
+    let keys: Vec<u32> = []
+    let starts: Vec<u64> = []
+    let .Some(i) = s.camera() else { return (keys, starts) }
+    let c = s.cams.list[i].clone()
+    if !(c.ready is .Yes) { return (keys, starts) }
+    let day: i32 = 0
+    for x in c.shots {
+        if x.known == 1 && !s.cams.all { continue }
+        if keys.is_empty() || x.day != day { starts.push(keys.len()) }
+        day = x.day
+        keys.push(x.key)
+    }
+    (keys, starts)
+}
+
+// ---- selecting ----
+
+pub fn State.pick_shot(mut s: State, key: u32, how: How) {
+    match how {
+        .Only => {
+            // Again, and nothing is selected.
+            let same = s.cams.picked.len() == 1 && s.cams.picked.contains(key)
+            s.cams.picked.clear()
+            if !same { let _ = s.cams.picked.insert(key) }
+        }
+        .Toggle => if s.cams.picked.contains(key) { let _ = s.cams.picked.remove(key) } else { let _ = s.cams.picked.insert(key) }
+        .Range => {
+            let to = s.shown.find_index { k => k == key } ?? 0
+            let last = s.cams.last
+            let from = s.shown.find_index { k => k == last } ?? to
+            for i in std.num.min(from, to)..=std.num.max(from, to) { let _ = s.cams.picked.insert(s.shown[i]) }
+        }
+    }
+    s.cams.last = key
+}
+
+// ---- importing ----
+
+/// What Import would bring in: the selected photos, or else all new ones. Oldest first.
+pub fn State.to_take(s: State) -> Vec<u32> {
+    let .Some(i) = s.camera() else { return [] }
+    let some = !s.cams.picked.is_empty()
+    let out: Vec<u32> = []
+    let n = s.cams.list[i].shots.len()
+    for k in 0..n {
+        let x = s.cams.list[i].shots[n - 1 - k]
+        if if some { s.cams.picked.contains(x.key) } else { x.known == 0 } { out.push(x.key) }
+    }
+    out
+}
+
+priv fn State.start_haul(mut s: State, ix: u64, keys: [u32]) {
+    if s.cams.haul.busy || s.cams.wiping || keys.is_empty() { return }
+    let c = s.cams.list[ix].clone()
+    let left: Vec<u32> = []
+    for i in 0..keys.len() { left.push(keys[keys.len() - 1 - i]) }
+    s.cams.haul = Haul { camera: c.id, name: c.name.clone(), all: keys.len(), left, busy: true }
+    s.cams.picked.clear()
+    s.next_shot()
+}
+
+priv fn State.next_shot(mut s: State) {
+    if s.cams.haul.stopped || s.cams.haul.gone { s.cams.haul.left.clear() }
+    let n = s.cams.haul.left.len()
+    if n == 0 {
+        s.cams.haul.now = 0
+        s.cams.haul.over = true
+        return
+    }
+    let key = s.cams.haul.left[n - 1]
+    s.cams.haul.left.truncate(n - 1)
+    s.cams.haul.now = key
+    s.todo.push(.TakeShot { key })
+}
+
+/// What became of the photo being copied: `SL_ADD_*`, and its key in the library.
+pub fn State.shot_taken(mut s: State, shot: u32, how: u32, key: u32, name: str) {
+    if !s.cams.haul.busy || shot != s.cams.haul.now { return }
+    s.cams.haul.back += 1
+    if how == 0 {
+        s.cams.haul.got.push(shot)
+        s.cams.haul.new.push(key)
+        if s.cams.album != 0 { s.cams.filing.push((s.cams.album, key)) }
+        if s.camera_ix(s.cams.haul.camera) is .Some(i) {
+            for k in 0..s.cams.list[i].shots.len() {
+                if s.cams.list[i].shots[k].key != shot || s.cams.list[i].shots[k].known == 1 { continue }
+                s.cams.list[i].shots[k].known = 1
+                s.cams.list[i].fresh -= 1
+            }
+        }
+    } else if how == 6 { s.cams.haul.gone = true }
+    else if how == 7 { s.cams.haul.stopped = true }
+    else {
+        s.cams.haul.bad.push(Outcome { name: name.clone(), error: match how {
+            1 => "Apple Photos can’t read this file."
+            2 => "There isn’t enough space for it on this Mac."
+            3 => "Phos isn’t allowed to add photos to Apple Photos."
+            5 => "It couldn’t be copied from the camera."
+            _ => "Apple Photos couldn’t add it."
+        } })
+        // The others would end the same way.
+        if how == 2 || how == 3 { s.cams.haul.stopped = true }
+    }
+    s.next_shot()
+}
+
+/// Imports from a camera that was just connected, when the user wants that for it.
+pub fn State.auto_haul(mut s: State) {
+    for i in 0..s.cams.list.len() {
+        if !(s.cams.list[i].ready is .Yes) || s.cams.list[i].ran || s.cams.haul.busy || s.cams.wiping { continue }
+        s.cams.list[i].ran = true
+        if !s.cams.list[i].auto { continue }
+        let keys: Vec<u32> = []
+        let n = s.cams.list[i].shots.len()
+        for k in 0..n { if s.cams.list[i].shots[n - 1 - k].known == 0 { keys.push(s.cams.list[i].shots[n - 1 - k].key) } }
+        s.start_haul(i, keys)
+    }
+}
+
+/// Puts imported photos in the album chosen for them, once the library has them. True when some were.
+pub fn State.file_haul(mut s: State) -> bool {
+    let any = false
+    let left: Vec<(u32, u32)> = []
+    let filing = std.mem.take(mut s.cams.filing)
+    for ix in 0..s.own.len() {
+        let id = s.own[ix].id
+        let keys: Vec<u32> = [f.1 for f in filing if f.0 == id && s.asset(f.1) is .Some(_)]
+        if keys.is_empty() { continue }
+        any = true
+        for k in keys { if !s.own[ix].keys.contains(k) { s.own[ix].keys.push(k) } }
+        s.todo.push(.SaveMembers { id, keys, inside: true })
+    }
+    for f in filing { if s.asset(f.1) is .None && s.own_ix(f.0) is .Some(_) { left.push(f) } }
+    s.cams.filing = move left
+    if any {
+        s.recount()
+        if s.source is .Own { .. } { s.refresh() }
+    }
+    any
+}
+
+/// The import is over and it can be said.
+pub fn State.haul_done(s: State) -> bool { s.cams.haul.busy && s.cams.haul.over && s.dialog is .None && !s.cropping() }
+
+priv fn State.end_haul(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.cams.haul.busy = false
+    let n = s.cams.haul.got.len()
+    s.cams.haul.spare = []
+    if s.camera_ix(s.cams.haul.camera) is .Some(i) {
+        let c = s.cams.list[i].clone()
+        if c.wipe && !c.locked { s.cams.haul.spare = [x.key for x in c.shots if x.stays == 0 && s.cams.haul.got.contains(x.key)] }
+    }
+    if s.source is .Camera { .. } { s.refresh() }
+    let name = s.cams.haul.name.clone()
+    if !s.cams.haul.spare.is_empty() || !s.cams.haul.bad.is_empty() {
+        s.toast = ""
+        s.open_dialog(.Taken, mut cmds)
+        return
+    }
+    if s.cams.haul.gone { s.say("$name was disconnected. ${photos_text(n)} of ${grouped(s.cams.haul.all)} imported", mut cmds) }
+        else if n < s.cams.haul.all { s.say("Stopped. ${photos_text(n)} of ${grouped(s.cams.haul.all)} imported", mut cmds) }
+        else { s.say_for(7, "Imported ${photos_text(n)} from $name", mut cmds) }
+    if n > 0 { s.toast_show = .Taken }
+}
+
+/// Some were deleted from the camera, or none.
+pub fn State.wiped(mut s: State, done: u64, all: u64) {
+    s.cams.wiping = false
+    let name = s.cams.haul.name.clone()
+    s.cams.haul.spare = []
+    s.to_say = if done == 0 { "Nothing could be deleted from $name" } else if done < all { "Deleted ${grouped(done)} of ${photos_text(all)} from $name. The others are still on it" } else { "Deleted ${photos_text(done)} from $name" }
+}
+
+pub fn State.haul_pace(s: State, id: u32) -> Pace {
+    if s.cams.haul.busy && s.cams.haul.camera == id { .Runs { done: s.cams.haul.back, all: s.cams.haul.all } } else { .Done }
+}
+
+fn State.on_camera(mut s: State, m: CameraMsg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Stop => {
+            s.cams.haul.stopped = true
+            s.todo.push(.StopTaking)
+            return
+        }
+        .End => {
+            s.end_haul(mut cmds)
+            return
+        }
+        .Delete => {
+            s.dialog = .None
+            if s.cams.haul.spare.is_empty() || s.cams.wiping { return }
+            s.cams.wiping = true
+            s.say("Deleting ${photos_text(s.cams.haul.spare.len())} from ${s.cams.haul.name}", mut cmds)
+            s.todo.push(.WipeShots { camera: s.cams.haul.camera, keys: s.cams.haul.spare.clone() })
+            return
+        }
+        .Show => {
+            s.toast = ""
+            s.toast_show = .None
+            s.go(.Library)
+            s.intake.show = s.cams.haul.new.clone()
+            s.show_added()
+            return
+        }
+        _ => {}
+    }
+    let .Some(i) = s.camera() else { return }
+    let id = s.cams.list[i].id
+    match m {
+        .All => {
+            s.cams.all = !s.cams.all
+            s.cams.picked.clear()
+            s.start_over()
+        }
+        .Import => {
+            let keys = s.to_take()
+            s.start_haul(i, keys)
+        }
+        .Auto => {
+            s.cams.list[i].auto = !s.cams.list[i].auto
+            // From the next time on: now there is the button.
+            s.cams.list[i].ran = true
+            s.todo.push(.SaveCamera { id })
+        }
+        .Wipe => {
+            s.cams.list[i].wipe = !s.cams.list[i].wipe
+            s.todo.push(.SaveCamera { id })
+        }
+        .Into { ix } => {
+            s.menu = .None
+            s.cams.album = if ix == 0 || ix > s.own.len() { 0 } else { s.own[ix - 1].id }
+        }
+        .Eject => if !s.cams.haul.busy && !s.cams.wiping {
+            s.cams.ejecting = id
+            s.todo.push(.Eject { id })
+        }
+        _ => {}
+    }
+}
+
+// ---- the page ----
+
+/// The line under its name.
+pub fn Camera.text(c: Camera) -> str {
+    let old = c.shots.len() - c.fresh
+    match c.ready {
+        .Reading => if c.percent > 0 { "Reading what is on it, ${std.num.min(c.percent, 100)}%" } else { "Reading what is on it" }
+        .Shut => "Unlock it, and let it trust this Mac"
+        .Failed => "It couldn’t be opened. Close other apps that may be using it, then connect it again"
+        .Yes => {
+            let new = if c.fresh == 1 { "1 new photo" } else { "${grouped(c.fresh)} new photos" }
+            if old == 0 { new } else { "$new, ${grouped(old)} imported before" }
+        }
+    }
+}
+
+/// "Monday, December 28, 2026".
+pub fn day_text(day: i32) -> str {
+    if day <= 0 { return "Without a date" }
+    let names: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    "${names[((day + 4) % 7).to_u64()]}, ${dates_text(day, day).1}"
+}
+
+fn camera_head(s: State, mut v: ui.View<Msg>, c: Camera) {
+    if c.shots.len() > c.fresh && c.ready is .Yes { button(mut v, "all", if s.cams.all { "Show new" } else { "Show all" }, ButtonLook {}, .Camera { do: .All }) }
+    if c.ejectable { icon_button(mut v, "eject", "eject", "Eject ${c.name}", s.cams.haul.busy || s.cams.wiping, .Camera { do: .Eject }) }
+    slider(mut v, "size", "Thumbnail size", s.target, Track { min: THUMB_MIN, max: THUMB_TOP, step: 5.0, w: 130.0, zero: THUMB_MIN }) { x, _last => Msg.Size { pt: x } }
+}
+
+/// Said in place of photos: a heading and why.
+fn Camera.empty(c: Camera, all: bool) -> (str, str) {
+    if c.ready is .Reading { return ("One moment", "Phos is reading what is on ${c.name}.") }
+    if c.ready is .Shut { return ("${c.name} is locked", "Unlock it. If it asks whether to trust this Mac, choose Trust.") }
+    if c.ready is .Failed { return ("${c.name} couldn’t be opened", "Another app may be using it. Close that, then connect it again.") }
+    if c.shots.is_empty() { return ("No photos on ${c.name}", if c.videos > 0 { "It only has videos, which Phos doesn’t show." } else { "Photos you take show up here." }) }
+    if all { ("", "") } else { ("Nothing new", "All photos on ${c.name} were imported before. Show all to see them.") }
+}
+
+fn shot_row(s: State, mut v: ui.View<Msg>, r: u64) {
+    let row = s.grid.rows[r]
+    v.col_ix(r, ui.Box { h: pt(s.grid.tall(row)) }) { mut v =>
+        if row.head > 0.0 && s.shot_of(s.shown[row.first]) is .Some(x) {
+            let end = s.shown.len()
+            for at in s.starts { if at > row.first && at < end { end = at } }
+            v.row("day", ui.Box { h: pt(row.head), align: .Center, gap: 8.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+                words(mut v, day_text(x.day), 15.0, ui.FACE_SEMIBOLD, TEXT)
+                words(mut v, photos_text(end - row.first), 13.0, ui.FACE_REGULAR, MUTED)
+            }
+            v.describe_heading()
+        }
+        v.row("shots", ui.Box { h: .Hug }) { mut v => for i in row.first..row.end { shot_tile(s, mut v, i, s.grid.ratios[i] * row.h, row.h) } }
+    }
+}
+
+priv fn shot_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
+    let key = s.shown[i]
+    let .Some(x) = s.shot_of(key) else { return }
+    let on = s.cams.picked.contains(key)
+    let at = v.id_at("shot", key.to_u64())
+    let over = v.hover_within(at)
+    v.stack_at("shot", key.to_u64(), ui.Box { style: ring(mut v, at), ..fixed(w + 2.0 * EDGE, h + 2.0 * EDGE) }) { mut v =>
+        if on { chosen_ring(mut v, s.cams.picked.len() == 1) }
+        v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
+            let under = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 })
+            let dim = v.style(ui.Style { opacity: if x.known == 1 { 0.4 } else { 1.0 } })
+            v.col("under", ui.Box { style: under, ..fixed(w, h) }) { mut v => v.col("dim", ui.Box { style: dim, ..fixed(w, h) }) { mut v => picture(s, mut v, key, w, h) } }
+        }
+        if over || on { check(mut v, on) }
+    }
+    pick_on_click(mut v, key, h, false)
+    v.describe_image("Photo ${i + 1} of ${s.shown.len()}, ${day_text(x.day)}${if x.known == 1 { ", imported before" } else { "" }}")
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// A box to tick, with what it does and a quieter line under it.
+priv fn tick_row(mut v: ui.View<Msg>, key: str, on: bool, off: bool, label: str, more: str, msg: Msg) {
+    let st = v.style(ui.Style { opacity: if off { OFF } else { 1.0 }, radius: 6.0, focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(0.0, 4.0), style: st }) { mut v =>
+        if !off { v.on_click(msg.clone()) }
+        tick_box(mut v, on && !off)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("label", label, v.style(ui.Style { color: .Some(rgb(TEXT)) }))
+            v.text("more", more, v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
+        }
+    }
+    v.describe_label("$label. $more")
+    v.describe(if off { ui.DISABLED } else if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// What to do with the photos on it, in place of a photo's facts.
+fn camera_panel(s: State, mut v: ui.View<Msg>, c: Camera, room: f32) {
+    let quiet = v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } })
+    if s.cams.haul.busy {
+        let h = s.cams.haul.clone()
+        words(mut v, "Importing from ${h.name}", 15.0, ui.FACE_SEMIBOLD, TEXT)
+        v.spacer("g0", .Fill, pt(2.0))
+        progress(mut v, room, h.back.to_f32() / std.num.max(h.all, 1).to_f32(), "Importing")
+        words(mut v, "${grouped(h.back)} of ${photos_text(h.all)}", 13.0, ui.FACE_REGULAR, MUTED)
+        button(mut v, "stop", if h.stopped { "Stopping" } else { "Stop" }, ButtonLook { fill: true, off: h.stopped }, .Camera { do: .Stop })
+        v.text("keep", "Leave ${h.name} connected until this is done. You can go on using Phos.", quiet)
+        return
+    }
+    let n = s.to_take().len()
+    let picked = s.cams.picked.len()
+    words(mut v, if picked == 0 { "Import" } else { "${photos_text(picked)} selected" }, 15.0, ui.FACE_SEMIBOLD, TEXT)
+    if !(c.ready is .Yes) { return }
+    if !s.own.is_empty() {
+        words(mut v, "Also add to an album in Phos", 13.0, ui.FACE_REGULAR, MUTED)
+        let names: Vec<str> = ["None"]
+        for a in s.own { names.push(a.title.clone()) }
+        let at = if s.own_ix(s.cams.album) is .Some(i) { i + 1 } else { 0 }
+        choice(mut v, "album", "Album", room, names, at, if s.menu is .Into { .Open } else { .Closed }, .Open { menu: .Into }, false) { ix => Msg.Camera { do: .Into { ix } } }
+        v.spacer("g1", .Fill, pt(4.0))
+    }
+    tick_row(mut v, "wipe", c.wipe, c.locked, "Delete from the camera after importing", if c.locked { "Nothing can be deleted from it. If it has a card with a lock switch, check that." } else { "Phos asks first, and only deletes photos that made it into Apple Photos." }, .Camera { do: .Wipe })
+    tick_row(mut v, "auto", c.auto, false, "Import new photos whenever this camera is connected", "While Phos is open.", .Camera { do: .Auto })
+    v.spacer("g2", .Fill, pt(4.0))
+    let label = if n == 0 { "No new photos" } else if picked > 0 { "Import ${photos_text(n)}" } else if n == 1 { "Import 1 new photo" } else { "Import ${grouped(n)} new photos" }
+    button(mut v, "go", if s.cams.wiping { "Deleting from the camera" } else { label }, ButtonLook { h: 40.0, primary: true, fill: true, off: n == 0 || s.cams.wiping }, .Camera { do: .Import })
+    v.text("what", "Photos are copied into your Apple Photos library. To import only some, select them first.", quiet)
+    if c.videos > 0 { v.text("videos", if c.videos == 1 { "1 video stays on it, as Phos doesn’t show videos." } else { "${grouped(c.videos)} videos stay on it, as Phos doesn’t show videos." }, quiet) }
+}
+
+priv fn failures(mut v: ui.View<Msg>, bad: [Outcome]) {
+    v.col("files", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        for i in 0..std.num.min(bad.len(), SNAGS_MAX) {
+            v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
+                words(mut v, bad[i].name, 13.0, ui.FACE_SEMIBOLD, TEXT)
+                note(mut v, "bad", bad[i].error, ERROR)
+            }
+        }
+    }
+}
+
+/// What couldn't be imported, and whether to delete the others from the camera. Return doesn't delete.
+fn camera_result(s: State, mut v: ui.View<Msg>) {
+    let h = s.cams.haul.clone()
+    let got = h.got.len()
+    let spare = h.spare.len()
+    let bad = h.bad.len()
+    title(mut v, if bad == 0 { "Delete ${photos_text(spare)} from ${h.name}?" } else if got == 0 { "Nothing was imported" } else { "Imported ${grouped(got)} of ${photos_text(h.all)}" })
+    if bad > 0 {
+        if bad <= 4 { failures(mut v, h.bad) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(200.0) }) { mut v => failures(mut v, h.bad) } }
+        note(mut v, "stay", if bad == 1 { "It stays on ${h.name}." } else { "They stay on ${h.name}." }, MUTED)
+    }
+    if spare == 0 {
+        done(mut v)
+        return
+    }
+    note(mut v, "ask", if spare == 1 { "The photo is in your Apple Photos library. Once deleted from a camera it can’t be brought back." } else { "${if bad == 0 { "They" } else { "The ${grouped(spare)} others" }} are in your Apple Photos library. Photos deleted from a camera can’t be brought back." }, MUTED)
+    if spare < got { note(mut v, "keep", if got - spare == 1 { "1 photo stays on it: it is protected, belongs to a video, or its copy has a different size than the camera said." } else { "${photos_text(got - spare)} stay on it: they are protected, belong to videos, or their copies have a different size than the camera said." }, MUTED) }
+    v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        button(mut v, "keep", if spare == 1 { "Keep it" } else { "Keep them" }, ButtonLook {}, .Ask { dialog: .None })
+        button(mut v, "ok", "Delete ${photos_text(spare)}", ButtonLook { primary: true }, .Camera { do: .Delete })
+    }
+}

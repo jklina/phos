@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS patch(id INTEGER PRIMARY KEY, photo TEXT NOT NULL, da
 CREATE TABLE IF NOT EXISTS event_line(seq INTEGER PRIMARY KEY, photo TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS event_hold(seq INTEGER PRIMARY KEY, photo TEXT NOT NULL, at INTEGER NOT NULL, last TEXT NOT NULL, last_at INTEGER NOT NULL, name TEXT NOT NULL, plain INTEGER NOT NULL, also TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS subject(photo TEXT PRIMARY KEY NOT NULL, n INTEGER NOT NULL, text TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS taken(file TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
 
@@ -217,6 +218,16 @@ pub fn Store.add_names(mut s: Store, names: [SavedName]) needs { std.sys.Fs } fa
             let _ = tx.exec_params("INSERT OR REPLACE INTO name(photo, name) VALUES(?, ?)", [bsqlite.OwnedVal.text(n.photo), bsqlite.OwnedVal.text(n.name)])?
         }
     })?
+}
+
+/// What was imported from cameras, by name and size there.
+pub fn Store.taken(mut s: Store) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT file FROM taken")?
+    [text_at(r, 0) for r in rows.rows]
+}
+
+pub fn Store.add_taken(mut s: Store, file: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("INSERT OR IGNORE INTO taken(file) VALUES(?)", [bsqlite.OwnedVal.text(file)])?
 }
 
 pub fn Store.pref(mut s: Store, key: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {

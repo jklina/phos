@@ -344,6 +344,11 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             for k in keys { ids.push(id_of(k)) }
             st.set_members(id, ids, inside)?
         }
+        .SaveTaken { seen } => st.add_taken(seen)?
+        .SaveCamera { id } => if s.camera_ix(id) is .Some(i) {
+            let c = s.cams.list[i].clone()
+            st.set_pref("camera/${c.pid}", "${if c.auto { "auto" } else { "" }}${if c.wipe { " wipe" } else { "" }}")?
+        }
         .SavePrefs => {
             st.set_pref("thumb", "${s.target.to_u32()}")?
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
@@ -443,6 +448,7 @@ fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
             recall_seen(mut s, mut st)?
             recall_people(mut s, mut st)?
             recall_pets(mut s, mut st)?
+            for x in st.taken()? { Native.camera_before(std.bytes.of_str(x).view_of()) }
         }
     } catch { e => log("database: $e") } }
     d.read = d.read || done
@@ -752,7 +758,12 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 s.recalled = d.read
                 log("library shown after ${(std.perf.now_ns() - start) / 1_000_000} ms, ${s.own.len()} albums of our own")
                 Native.names_load()
+                Native.camera_start()
             }
+            .TakeShot { key } => Native.camera_take(key)
+            .StopTaking => Native.camera_stop()
+            .WipeShots { camera, keys } => Native.camera_delete(camera, keys)
+            .Eject { id } => Native.camera_eject(id)
             .ReadInfo { key } => Native.info_request(key)
             .SortNames => {
                 let order = Vec.filled<u32>(s.assets.len(), 0)
@@ -1160,6 +1171,35 @@ priv fn take_dropped(mut s: State) needs { Native } {
     s.take_files(paths)
 }
 
+/// `sl_camera_text`, or `sl_shot_text` for a photo on one.
+priv fn camera_text(key: u32, which: u32) -> str needs { Native } {
+    let buf = Vec.filled<u8>(1024, 0)
+    let n = if is_shot(key) { Native.shot_text(key, which, mut buf) } else { Native.camera_text(key, which, mut buf) }
+    text_of(buf, n)
+}
+
+/// Asks which cameras are there and what is on them.
+priv fn read_cameras(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
+    let list: Vec<Camera> = []
+    let head = CameraHead {}
+    let ix: u32 = 0
+    while Native.camera_get(ix, mut head) == 1 {
+        ix += 1
+        let shots = Vec.filled<CamShot>(head.shots.to_u64(), CamShot {})
+        shots.truncate(Native.camera_shots(head.id, mut shots))
+        let c = Camera { id: head.id, name: camera_text(head.id, 0), pid: camera_text(head.id, 1), ready: Ready.numbered(head.state), percent: head.percent
+            locked: head.locked == 1, ejectable: head.ejectable == 1, videos: head.videos.to_u64(), shots }
+        if s.camera_ix(c.id) is .None {
+            let chosen = ""
+            d.with { mut st => try { chosen = st.pref("camera/${c.pid}")? } catch { e => log("camera: $e") } }
+            c.auto = std.text.contains(chosen, "auto")
+            c.wipe = std.text.contains(chosen, "wipe")
+        }
+        list.push(move c)
+    }
+    s.set_cameras(move list)
+}
+
 priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link, mut fresh: Fresh) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
@@ -1170,6 +1210,12 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_MENU { chosen.push(ev.status) }
         if ev.kind == EV_DEPTH { deep.push(ev.count.to_u32()) }
         if ev.kind == EV_FILES { take_dropped(mut s) }
+        if ev.kind == EV_CAMERA { read_cameras(mut s, mut d) }
+        if ev.kind == EV_TAKEN {
+            let shot = ev.count.to_u32()
+            if ev.status == 0 { s.todo.push(.SaveTaken { seen: camera_text(shot, 1) }) }
+            s.shot_taken(shot, ev.status, ev.total.to_u32(), camera_text(shot, 0))
+        }
         if ev.kind == EV_SEEN { take_seen(mut s, mut d, mut fresh) }
         if ev.kind == EV_FACES { take_faces(mut s, mut d, mut fresh) }
         if ev.kind == EV_TITLE {
@@ -1395,6 +1441,9 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             s.follow()  // the library may have lost the open photo
             r.invalidate(ui.app.MAIN)
         }
+        if s.recalled { s.auto_haul() }
+        if (!s.cams.filing.is_empty() && s.file_haul()) || !s.todo.is_empty() { r.wake_now() }
+        if s.haul_done() { let _ = r.send(mut s, ui.app.MAIN, .Camera { do: .End }, on) }
         if s.update.leaving {
             s.update.leaving = false
             let _ = r.send(mut s, ui.app.MAIN, .Quit, on)
@@ -1497,6 +1546,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == 5 { stage_later(mut s, scene) }
             if settled == 400 && scene.starts_with("pe") { if scene.starts_with("pet") { stage_pets(mut s, scene) } else { stage_people(mut s, scene) } }
             if settled == 400 && scene.starts_with("event") { stage_events(mut s, scene) }
+            if settled == 100 && scene.starts_with("camera") { stage_camera(mut s, scene) }
+            if settled == 300 && scene == "camerawiped" { let _ = r.send(mut s, ui.app.MAIN, .Camera { do: .Delete }, on) }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
             if scene == "updateall" {
                 stage_update(mut s)
@@ -1506,7 +1557,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
-            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("pe") || scene.starts_with("event") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editrays" || scene == "editlamp" { 480 } else { 90 } {
+            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("camera") || scene.starts_with("pe") || scene.starts_with("event") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editrays" || scene == "editlamp" { 480 } else { 90 } {
                 let done = false
                 // There may be no finished frame to take right now.
                 if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }

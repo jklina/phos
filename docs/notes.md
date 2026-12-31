@@ -35,7 +35,8 @@ In Phos:
 - Dropping a photo that is already in the library adds it again; Duplicates finds it. A Live Photo's video isn't added with it. Photos dragged straight out of an app that has no file for them yet, such as some browsers, can't be dropped.
 - Photos of shared albums show in their album only, and wherever the user puts them. They aren't archived, deleted, compared, looked at for search, or given to AI apps. Videos in them don't show, and a thumbnail that isn't on this Mac stays empty, as browsing never downloads.
 - Apps can't add to iCloud shared albums. Asked on macOS 27 on 30 December 2026 (`canPerformEditOperation`), Photos said no for shared albums and yes for normal ones.
-- Never tried: deleting archived photos for real, adding dropped photos to a real library, photos that are only in iCloud, and a Mac that is really hot.
+- Cameras: videos on them aren't shown or imported. A photo counts as imported before when Phos took one with its name and size, or the library has one with its name and time; whole quarters of an hour don't count, as cameras don't know time zones. So a photo renamed in Photos can show as new. Another app that uses the camera, such as Image Capture, can keep Phos from opening it. Phos can only import by itself while it is open.
+- Never tried: a real camera or card (importing, deleting from it, ejecting, a phone, a locked card), deleting archived photos for real, adding dropped photos to a real library, photos that are only in iCloud, and a Mac that is really hot.
 
 The model that removes things, LaMa, is under the Apache License 2.0 (`native/Repair-LICENSE.txt`), which allows any use.
 
@@ -59,7 +60,8 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - Faces and the names of people and pets stay in Phos's own data. AI apps get neither, and can't search by them.
 - Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
 - For the user's own Mac. No App Store, accounts, sync or cloud.
-- Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted, and add photos by dropping them on the window.
+- Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted, and add photos by dropping them on the window or importing them from a camera.
+- A camera's photos are copied one at a time to a temporary folder, checked against the size the camera gave, added, and removed from there. A RAW file and its JPEG become one photo. `sl_camera_delete` checks everything again itself: imported in this run, not protected or part of a video, and found in the library that moment. AI apps don't see cameras.
 - Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
 
 ## Defaults the user can still change

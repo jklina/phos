@@ -15,6 +15,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 ## What it does
 
 - **Organize.** Stars, picks and rejects, albums, tags, titles, and an archive for cleaning up.
+- **Cameras.** Connect a camera or card to see what’s new on it, and import all of it or what you select. Phos can also import by itself, and delete photos from the camera once they are in your library, after asking.
 - **Events.** Photos are grouped by when and where they were taken, and named after the place, the date and what they show. Rename, merge or divide them as you like.
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
 - **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
@@ -95,7 +96,8 @@ scripts/package.sh && python3 scripts/check-update.py   # updating itself, with 
 ## Privacy
 
 - Photos, faces and names stay on your Mac. The models run there too.
-- Phos changes your Apple Photos library in two cases only, both started by you: photos you drop on the window are added, and archived photos you delete go to Recently Deleted, with macOS asking first.
+- Phos changes your Apple Photos library in three cases only: photos you drop on the window are added, photos you import from a camera are added, and archived photos you delete go to Recently Deleted, with macOS asking first.
+- Phos deletes photos from a camera only if you turn that on, asks each time, and leaves any that aren’t in your library.
 - The downloaded app asks GitHub which version is the newest when it opens and once a day. That sends nothing about you or your photos, and you can turn it off under Phos › Check for Updates. A copy you built yourself never asks.
 - AI access is off by default. If you connect an AI app that runs in the cloud, the photos it looks at are sent to the company behind it. AI apps can't see faces, or the names of people and pets.
 

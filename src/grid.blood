@@ -68,6 +68,20 @@ pub fn Grid.sets(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) 
     Grid { rows, ratios, height: y, under: UNDER_H + ROW_GAP }
 }
 
+/// Photos of a camera, with a heading above each of `starts` and nothing under them.
+pub fn Grid.days(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) -> Grid {
+    let g = Grid.sets(move ratios, width, target, starts)
+    g.under = PHOTO_GAP
+    g.height = 0.0
+    for i in 0..g.rows.len() {
+        let first = g.rows[i].first
+        g.rows[i].head = if (starts.any { x => x == first }) { YEAR_H } else { 0.0 }
+        g.rows[i].y = g.height
+        g.height += g.tall(g.rows[i]).to_f64()
+    }
+    g
+}
+
 /// Covers of `n` events, all the same size, with a heading and a new row at each of `starts`.
 pub fn Grid.covers(n: u64, width: f32, starts: [u64]) -> Grid {
     let g = Grid { under: COVER_UNDER }

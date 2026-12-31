@@ -242,6 +242,11 @@ priv const PACE_WAIT: u32 = 0x8a8a8a
 priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.scroll("side", ui.Box { w: pt(SIDE_W), h: .Fill, gap: 0.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
+        if !s.cams.list.is_empty() {
+            heading(mut v, "Cameras")
+            for c in s.cams.list { source(s, mut v, "camera${c.id}", .Camera { id: c.id }, "camera", c.name, c.fresh) }
+            v.spacer("gapc", .Fill, pt(12.0))
+        }
         heading(mut v, "Library")
         source(s, mut v, "events", .Events, "calendar", "Events", s.events.n)
         source(s, mut v, "all", .All, "photo", "All photos", s.mine - std.num.min(s.archive, s.mine))
@@ -343,7 +348,8 @@ priv fn heading(mut v: ui.View<Msg>, text: str) {
 }
 
 priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str, name: str, count: u64) {
-    let pace = if step_of(at) is .Some(step) { s.pace(step) } else { Pace.Done }
+    let pace = if at is .Camera { id } { s.haul_pace(id) } else if step_of(at) is .Some(step) { s.pace(step) } else { Pace.Done }
+    let off = s.sight.off && !(at is .Camera { .. })
     let on = s.source == at || (at is .Events && s.source is .Event { .. }) || (at is .People && s.source is .Person { .. }) || (at is .Pets && s.source is .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. })
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() })
@@ -356,10 +362,10 @@ priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str,
         glyph(mut v, "icon", symbol, 16.0, 12.5, TEXT)
         let label = v.style(ui.Style { font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), color: .Some(rgb(TEXT)) })
         v.col("name", ui.Box { w: .Fill, h: pt(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("name", name, label) }
-        if !(pace is .Done) { pace_mark(mut v, pace, s.sight.off) }
+        if !(pace is .Done) { pace_mark(mut v, pace, off) }
         words(mut v, grouped(count), 13.0, ui.FACE_REGULAR, MUTED)
     }
-    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, pace_text(pace, s.sight.off))
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, pace_text(pace, off))
 }
 
 // ---- the grid ----
@@ -374,8 +380,9 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
             words(mut v, s.title(), 20.0, ui.FACE_SEMIBOLD, TEXT)
             v.describe_heading()
             let busy = s.sort is .Name && s.names_busy
-            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else if s.source is .Events { events_text(s.shown.len()) } else if s.source is .Event { .. } { s.event_text() } else if s.source is .People { s.people_text() } else if s.source is .Pets { s.pets_text() } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else if s.camera() is .Some(i) { s.cams.list[i].text() } else if s.source is .Events { events_text(s.shown.len()) } else if s.source is .Event { .. } { s.event_text() } else if s.source is .People { s.people_text() } else if s.source is .Pets { s.pets_text() } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
         }
+        if s.camera() is .Some(i) { camera_head(s, mut v, s.cams.list[i]) }
         if s.on_tiles() { return }
         if s.main_w() > 700.0 {
             v.row("stars", ui.Box { w: .Hug, h: pt(24.0), align: .Center }) { mut v =>
@@ -460,7 +467,11 @@ priv fn star_glyph(mut v: ui.View<Msg>, on: bool, w: f32, size: f32) { glyph(mut
 
 priv fn nothing(s: State, mut v: ui.View<Msg>) {
     v.col("empty", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { top: 120.0, specified: true }, ..ui.Box.fill() }) { mut v =>
-        if s.filtered() {
+        if s.camera() is .Some(i) {
+            let (what, why) = s.cams.list[i].empty(s.cams.all)
+            words(mut v, what, 15.0, ui.FACE_SEMIBOLD, TEXT)
+            words(mut v, why, 13.0, ui.FACE_REGULAR, MUTED)
+        } else if s.filtered() {
             words(mut v, "No photos match", 15.0, ui.FACE_SEMIBOLD, TEXT)
             let busy = s.names_busy && !s.query.is_empty()
             let why = if busy { "Still reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}." } else if s.sight.left > 0 && !s.sight.broken && !s.query.is_empty() { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "Try a lower rating, a different flag or another search." }
@@ -521,6 +532,7 @@ priv fn photos(s: State, mut v: ui.View<Msg>) {
 priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
     if s.source is .Events { return cover_row(s, mut v, r) }
+    if s.source is .Camera { .. } { return shot_row(s, mut v, r) }
     v.row_ix(r, ui.Box { h: pt(s.grid.tall(row)) }) { mut v =>
         for i in row.first..row.end { if s.shown[i] >= PERSON_KEY { person_tile(s, mut v, s.shown[i], row.h) } else { tile(s, mut v, i, s.grid.ratios[i] * row.h, row.h) } }
     }
@@ -748,6 +760,10 @@ priv fn info(s: State, mut v: ui.View<Msg>) {
     let w = s.info_w()
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.scroll("info", ui.Box { w: pt(w), h: .Fill, gap: 8.0, pad: ui.Insets.xy(12.0, 16.0), style: st }) { mut v =>
+        if s.camera() is .Some(i) {
+            camera_panel(s, mut v, s.cams.list[i], w - 24.0)
+            return
+        }
         let n = s.picked.len()
         if n == 0 {
             words(mut v, "No photo selected", 15.0, ui.FACE_SEMIBOLD, TEXT)

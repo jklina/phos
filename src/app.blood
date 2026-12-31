@@ -59,6 +59,8 @@ pub enum Source {
     Animals
     /// Photos added to a pet without asking.
     Added { id: u32 }
+    /// What is on a camera or card.
+    Camera { id: u32 }
 }
 
 @derive(Copy, Eq, Show)
@@ -77,6 +79,7 @@ pub enum Menu {
     Folder
     Format
     Edge
+    Into
     /// Rename and Delete on one preset's tile.
     Tile { id: u32 }
 }
@@ -85,7 +88,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, Updates }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, Updates, Taken }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -99,7 +102,7 @@ pub struct EditRow { pub key: u32, pub at: u64, pub label: str, pub text: str }
 
 /// What the message at the bottom offers to show.
 @derive(Copy, Eq, Show)
-pub enum Shows { None, Presets, Files }
+pub enum Shows { None, Presets, Files, Taken }
 
 /// How to take back one photo's part of a batch, if it is still at step `at`.
 pub struct Undo { pub key: u32, pub at: u64, pub edit: Edit }
@@ -148,6 +151,15 @@ pub enum Todo {
     SaveEvents
     SaveSubject { key: u32 }
     SavePrefs
+    /// Copies one photo from a camera into Apple Photos.
+    TakeShot { key: u32 }
+    StopTaking
+    /// Saves that a photo was imported, by `sl_shot_text`.
+    SaveTaken { seen: str }
+    WipeShots { camera: u32, keys: Vec<u32> }
+    Eject { id: u32 }
+    /// Saves what the user chose for a camera.
+    SaveCamera { id: u32 }
     /// Loads the photo for editing, and its history.
     OpenPhoto { key: u32 }
     ClosePhoto
@@ -273,6 +285,7 @@ pub enum Msg {
     PresetRename { id: u32 }
     Import
     ImportEnd
+    Camera { do: CameraMsg }
     Export { do: ExportMsg }
     Update { do: UpdateMsg }
     Size { pt: f32 }
@@ -400,6 +413,7 @@ pub struct State {
     pub presets: Vec<Preset> = built_in()
     pub shelf: Shelf = Shelf {}
     pub intake: Intake = Intake {}
+    pub cams: Cameras = Cameras {}
     pub out: Outbox = Outbox {}
     pub update: Update = Update {}
     /// The highest number any look has had.
@@ -527,6 +541,7 @@ pub fn State.title(s: State) -> str {
         .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
         .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
         .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
+        .Camera { .. } => if s.camera() is .Some(i) { s.cams.list[i].name.clone() } else { "" }
     }
 }
 
@@ -572,8 +587,8 @@ fn State.refilter(mut s: State) {
         s.shown = [PET_KEY + id for id in s.pets.shown if s.query_fold.is_empty() || std.text.contains(s.pets.list[s.pets.pet(id) ?? 0].fold, s.query_fold)]
         return
     }
-    if s.source is .Events {
-        let (tiles, starts) = s.event_tiles()
+    if s.source is .Events | .Camera { .. } {
+        let (tiles, starts) = if s.source is .Events { s.event_tiles() } else { s.camera_tiles() }
         s.starts = move starts
         s.place = []
         s.shown = move tiles
@@ -605,7 +620,7 @@ fn State.refilter(mut s: State) {
         let keep = match s.source {
             .All | .Archived | .Duplicates | .Similar => a.shared == 0
             .Screenshots => a.shot == 1 && a.shared == 0
-            .People | .Pets | .Events => false
+            .People | .Pets | .Events | .Camera { .. } => false
             .Event { .. } | .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => with[key.to_u64()]
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
@@ -751,7 +766,8 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         }
         ratios.push(r)
     }
-    s.grid = if s.source is .Events { Grid.covers(s.shown.len(), s.grid_w(), s.starts) } else { Grid.sets(move ratios, s.grid_w(), if s.on_tiles() { person_w(s.grid_w()) } else { s.target }, s.starts) }
+    if s.camera() is .Some(c) { ratios = [ratio_of(x.w.to_f64(), x.h.to_f64()) for x in s.cams.list[c].shots if x.known == 0 || s.cams.all] }
+    s.grid = if s.source is .Camera { .. } { Grid.days(move ratios, s.grid_w(), s.target, s.starts) } else if s.source is .Events { Grid.covers(s.shown.len(), s.grid_w(), s.starts) } else { Grid.sets(move ratios, s.grid_w(), if s.on_tiles() { person_w(s.grid_w()) } else { s.target }, s.starts) }
     s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
@@ -761,8 +777,8 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
     s.scroll = std.num.clamp(to, 0.0, s.grid.max_scroll(s.grid_h().to_f64()))
 }
 
-/// The Events, People or Pets page: tiles in place of photos.
-pub fn State.on_tiles(s: State) -> bool { s.source is .Events | .People | .Pets }
+/// The Events, People or Pets page, or a camera: tiles in place of photos of the library.
+pub fn State.on_tiles(s: State) -> bool { s.source is .Events | .People | .Pets | .Camera { .. } }
 
 /// Goes to another list. On the pages of events, people and pets no photo is selected, so that no key changes one unseen.
 fn State.visit(mut s: State, source: Source) {
@@ -772,6 +788,7 @@ fn State.visit(mut s: State, source: Source) {
         s.picked.clear()
         s.active = 0
     }
+    s.cams.picked.clear()
     if source is .People {
         s.people.hiding = false
         s.count_people()
@@ -789,7 +806,7 @@ fn State.visit(mut s: State, source: Source) {
 }
 
 /// Shows a different list from its top.
-priv fn State.start_over(mut s: State) {
+fn State.start_over(mut s: State) {
     s.refilter()
     s.relayout_at(0, 0.0)
 }
@@ -972,7 +989,7 @@ priv fn State.change(mut s: State, keys: [u32], to: Mark, part: Part) {
 
 pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.say_for(4, move text, mut cmds) }
 
-priv fn State.say_for(mut s: State, seconds: i64, move text: str, mut cmds: ui.Cmds<Msg>) {
+fn State.say_for(mut s: State, seconds: i64, move text: str, mut cmds: ui.Cmds<Msg>) {
     s.toast = move text
     s.toast_n += 1
     s.toast_show = .None
@@ -1141,6 +1158,13 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         s.pinch(ev.status.to_f32() / 1000000.0, ev.count.to_f32(), ev.total.to_f32())
     } else if ev.kind == EV_ADDED {
         s.photo_added(ev.count, ev.status, ev.total.to_u32())
+    } else if ev.kind == EV_WIPED {
+        s.wiped(ev.count, ev.total)
+    } else if ev.kind == EV_EJECTED {
+        if ev.status != 0 {
+            s.cams.ejecting = 0
+            s.to_say = "It couldn’t be ejected. Another app may be using it"
+        }
     } else if ev.kind == EV_DELETED {
         s.deleted(ev.status, ev.count)
     } else if ev.kind == EV_INFO {
@@ -1301,7 +1325,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ui.Id.root().child("root").child("all").child("page").child("top").child("ends").child("search").child("field"))
         }
         .Go { to } => s.go(to)
-        .OpenIn { key } => {
+        .OpenIn { key } => if !is_shot(key) {
             s.only(key)
             s.go(.Edit)
         }
@@ -1325,6 +1349,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PresetNamed => if s.named.take() is .Some(n) { s.create_preset(n.0.clone(), n.1.clone(), mut cmds) }
         .PresetRename { id } => s.todo.push(.NameAgain { id })
         .ImportEnd => s.end_import(mut cmds)
+        .Camera { do } => s.on_camera(do, mut cmds)
         .Export { do } => s.on_export(do, mut cmds)
         .Update { do } => s.on_update(do, mut cmds)
         .Import => if s.can_import() && !s.cropping() { s.todo.push(.ChooseFiles) }
@@ -1338,19 +1363,19 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ScrollTo { y } => s.scroll_to(y)
         .Pick { key, how } => {
             s.menu = .None
-            s.pick(key, how)
+            if is_shot(key) { s.pick_shot(key, how) } else { s.pick(key, how) }
         }
         .Move { way, extend } => s.move_to(way, extend)
         .Page { down } => {
             let by = s.grid_h().to_f64() * 0.9
             s.scroll_to(s.scroll + if down { by } else { -by })
         }
-        .All => if !(s.on_tiles() && s.screen is .Library) {
+        .All => if s.source is .Camera { .. } && s.screen is .Library { for key in s.shown { let _ = s.cams.picked.insert(key) } } else if !(s.on_tiles() && s.screen is .Library) {
             for key in s.shown { let _ = s.picked.insert(key) }
             if s.index(s.active) is .None && !s.shown.is_empty() { s.activate(s.shown[0]) }
         }
         .Escape => {
-            if !(s.menu is .None) { s.menu = .None } else if !(s.desk.point is .None) { s.desk.point = .None } else if s.active != 0 { s.only(s.active) }
+            if !(s.menu is .None) { s.menu = .None } else if s.source is .Camera { .. } && s.screen is .Library { s.cams.picked.clear() } else if !(s.desk.point is .None) { s.desk.point = .None } else if s.active != 0 { s.only(s.active) }
         }
     }
 }

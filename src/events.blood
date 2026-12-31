@@ -501,7 +501,7 @@ fn State.event_tiles(s: State) -> (Vec<u32>, Vec<u64>) {
 }
 
 /// The one a tile stands for.
-pub fn State.event_at(s: State, tile: u32) -> Option<u64> { if tile < EVENT_KEY || tile >= PERSON_KEY { .None } else { s.events.with(tile - EVENT_KEY) } }
+pub fn State.event_at(s: State, tile: u32) -> Option<u64> { if tile < EVENT_KEY || tile >= SHOT_KEY { .None } else { s.events.with(tile - EVENT_KEY) } }
 
 /// The one looked at now.
 pub fn State.event(s: State) -> Option<u64> { if s.source is .Event { id } { s.events.with(id) } else { .None } }
