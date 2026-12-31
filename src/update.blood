@@ -166,7 +166,7 @@ pub fn State.update_event(mut s: State, ev: NativeEvent, text: str) {
     } else if ev.status == UP_CHECKING { s.update.stage = .Checking } else if ev.status == UP_READY {
         s.update.stage = .Ready
         // The user may have gone on working since, so then Phos doesn't quit by itself.
-        if s.dialog is .Updates { s.todo.push(.SwapUpdate) }
+        if s.dialog is .Updates && !s.camera_busy() { s.todo.push(.SwapUpdate) }
     } else if ev.status == UP_NO_SPACE { s.update.fail("There isn’t enough space on this Mac for the new version.") } else if ev.status == UP_BAD && s.update.small {
         // The models here may not be the ones they should be.
         s.update.small = false
@@ -198,7 +198,7 @@ pub fn State.swapped(mut s: State, ok: bool) {
 pub fn State.on_update(mut s: State, msg: UpdateMsg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Due => {
-            if !s.update.off && !(s.update.stage is .New | .Failed) { s.look_for_update() }
+            if !s.update.off && !(s.update.stage is .New) && !(s.update.stage is .Failed && s.dialog is .Updates) { s.look_for_update() }
             cmds.after(std.time.seconds(86_400), .Update { do: .Due })
         }
         .Look => s.look_for_update()
@@ -207,7 +207,7 @@ pub fn State.on_update(mut s: State, msg: UpdateMsg, mut cmds: ui.Cmds<Msg>) {
             s.update.stage = .New
             s.todo.push(.StopUpdate)
         }
-        .Reopen => if s.update.stage is .Ready { s.todo.push(.SwapUpdate) }
+        .Reopen => if s.update.stage is .Ready { if s.camera_busy() { s.to_say = "Phos is still busy with ${s.cams.haul.name}. Update once that is done" } else { s.todo.push(.SwapUpdate) } }
         .Switch => {
             s.update.off = !s.update.off
             s.todo.push(.SavePrefs)

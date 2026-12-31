@@ -770,7 +770,14 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         }
         ratios.push(r)
     }
-    if s.camera() is .Some(c) { ratios = [ratio_of(x.w.to_f64(), x.h.to_f64()) for x in s.cams.list[c].shots if x.known == 0 || s.cams.all] }
+    if s.camera() is .Some(c) {
+        // The tiles are some of its photos, in the same order.
+        let i: u64 = 0
+        for x in s.cams.list[c].shots { if i < s.shown.len() && x.key == s.shown[i] {
+            ratios[i] = ratio_of(x.w.to_f64(), x.h.to_f64())
+            i += 1
+        } }
+    }
     s.grid = if s.source is .Camera { .. } { Grid.days(move ratios, s.grid_w(), s.target, s.starts) } else if s.source is .Events { Grid.covers(s.shown.len(), s.grid_w(), s.starts) } else { Grid.sets(move ratios, s.grid_w(), if s.on_tiles() { person_w(s.grid_w()) } else { s.target }, s.starts) }
     s.lay_film()
     let to: f64 = 0.0

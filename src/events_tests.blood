@@ -446,3 +446,23 @@ test "a deleted event leaves its neighbors alone, and comes back as it was" {
         assert told(s) == before
     }
 }
+
+test "photos added between two named events don't put them together" {
+    provide { std.sys.SystemFs } {
+        // The middle photos come later, from another camera.
+        let s = state_of([at_home(), spread(33.0, 36.0, 12, 2), spread(36.5, 45.0, 30, 2), spread(45.5, 48.0, 12, 2)])?
+        let all = s.events.taken.clone()
+        let start = all.find_index { t => t.at >= all[all.len() - 54].at } ?? 0
+        let between: Vec<u32> = [all[i].key for i in start + 12..start + 42]
+        without(mut s, between)
+        for (at, name) in [(start, "Lunch"), (start + 12, "Dinner")] {
+            s.visit(.Event { id: s.events.taken[at].key })
+            s.name_event(name.clone())
+        }
+        assert std.text.contains(told(s), "Lunch: 12") && std.text.contains(told(s), "Dinner: 12")
+        s.set_library([Asset { key: i.to_u32() + 1, w: 1200, h: 800 } for i in 0..all.len()], [])
+        s.events.taken = all
+        retake(mut s)
+        assert std.text.contains(told(s), "Lunch: ") && std.text.contains(told(s), "Dinner: 12")
+    }
+}

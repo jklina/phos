@@ -150,8 +150,10 @@ static void read_camera(SLCamera *c) {
         BOOL pair = plain.count == 1 && raws.count == 1;
         for (ICCameraFile *f in pair ? plain : [plain arrayByAddingObjectsFromArray:raws]) {
             SLShot *s = shot_of(c, f);
-            s->raw = pair ? raws[0] : nil;
-            s->stays = others || f.locked || s->raw.locked;
+            ICCameraFile *raw = pair ? raws[0] : nil;
+            // Once imported it stays when something was wrong with it, or when its RAW file isn't the one that came along.
+            s->stays = others || f.locked || raw.locked || (s->lid && (s->stays || raw != s->raw));
+            s->raw = raw;
             [shots addObject:s];
         }
     }
@@ -207,6 +209,7 @@ static void drop_camera(ICDevice *d) {
 - (void)cameraDeviceDidRemoveAccessRestriction:(ICDevice *)d {
     state = SL_CAMERA_READING;
     if (!d.hasOpenSession) [d requestOpenSession];
+    else if (dev.contentCatalogPercentCompleted >= 100) read_camera(self);  // it may not be told to be ready again
     changed();
 }
 - (void)cameraDeviceDidEnableAccessRestriction:(ICDevice *)d { state = SL_CAMERA_SHUT; changed(); }
@@ -340,6 +343,7 @@ uint64_t sl_camera_shots(uint32_t cid, sl_shot *out, uint64_t cap) {
 
 void sl_shot_picture(uint32_t key, uint32_t edge, void (^with)(CGImageRef)) {
     SLShot *s = g_shots[@(key)];
+    if (!s) return;  // just unplugged or deleted
     void (^use)(CGImageSourceRef) = ^(CGImageSourceRef src) {
         CGImageRef img = src ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
             (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
@@ -399,7 +403,8 @@ static void copy(ICCameraFile *f, NSURL *dir, void (^then)(NSURL *url, BOOL more
     }];
 }
 
-static void add(SLShot *s, NSURL *url, NSURL *raw, NSURL *dir, BOOL sure) {
+// with: the RAW file that was copied to raw.
+static void add(SLShot *s, NSURL *url, ICCameraFile *with, NSURL *raw, NSURL *dir, BOOL sure) {
     uint64_t take = g_take;
     // From here on it can't be stopped.
     g_taking = nil;
@@ -411,7 +416,7 @@ static void add(SLShot *s, NSURL *url, NSURL *raw, NSURL *dir, BOOL sure) {
             if (key) {
                 s->lid = lid;
                 s->known = YES;
-                if (!sure) s->stays = YES;
+                if (!sure || s->raw != with) s->stays = YES;
                 [g_before addObject:s->seen];
             }
             answer(s, why, key);
@@ -423,7 +428,7 @@ void sl_camera_take(uint32_t key) {
     @autoreleasepool {
         SLShot *s = g_shots[@(key)];
         if (!s) { sl_push_event((sl_event){.kind = SL_EV_TAKEN, .status = SL_ADD_GONE, .count = key}); return; }
-        if (s->path) { add(s, [NSURL fileURLWithPath:s->path], nil, nil, YES); return; }
+        if (s->path) { add(s, [NSURL fileURLWithPath:s->path], nil, nil, nil, YES); return; }
         NSURL *dir = [folder() URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
         if (![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]) { failed(s, SL_ADD_NO_SPACE); return; }
         g_taking = s;
@@ -433,10 +438,11 @@ void sl_camera_take(uint32_t key) {
         };
         copy(s->file, dir, ^(NSURL *url, BOOL more) {
             if (!url) { no(); return; }
-            if (!s->raw) { add(s, url, nil, dir, !more); return; }
-            copy(s->raw, dir, ^(NSURL *raw, BOOL more_raw) {
+            ICCameraFile *with = s->raw;
+            if (!with) { add(s, url, nil, nil, dir, !more); return; }
+            copy(with, dir, ^(NSURL *raw, BOOL more_raw) {
                 if (!raw) { no(); return; }
-                add(s, url, raw, dir, !more && !more_raw);
+                add(s, url, with, raw, dir, !more && !more_raw);
             });
         });
     }

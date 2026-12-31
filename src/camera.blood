@@ -237,6 +237,8 @@ pub fn State.shot_taken(mut s: State, shot: u32, how: u32, key: u32, name: str) 
 
 /// Imports from a camera that was just connected, when the user wants that for it.
 pub fn State.auto_haul(mut s: State) {
+    // The dialog is about the last import.
+    if s.dialog is .Taken { return }
     for i in 0..s.cams.list.len() {
         if !(s.cams.list[i].ready is .Yes) || s.cams.list[i].ran || s.cams.haul.busy || s.cams.wiping { continue }
         s.cams.list[i].ran = true
@@ -269,6 +271,9 @@ pub fn State.file_haul(mut s: State) -> bool {
     }
     any
 }
+
+/// Photos are on their way from a camera, or being deleted from one, so Phos shouldn't quit by itself.
+pub fn State.camera_busy(s: State) -> bool { s.cams.haul.busy || s.cams.wiping }
 
 /// The import is over and it can be said.
 pub fn State.haul_done(s: State) -> bool { s.cams.haul.busy && s.cams.haul.over && s.dialog is .None && !s.cropping() }

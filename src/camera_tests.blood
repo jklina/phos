@@ -181,3 +181,34 @@ test "what was imported is remembered" {
         assert st.taken()?.len() == 1 && st.taken()?[0] == "IMG_1.JPG/123"
     }
 }
+
+test "the grid only has the tiles that are shown, also when a phone locks" {
+    let s = plugged()
+    let c = card(1, [6])
+    c.ready = .Shut
+    s.set_cameras([c])
+    assert s.shown.is_empty() && s.grid.rows.is_empty()
+    s.set_cameras([card(1, [6])])
+    // Imported ones stay in view until the import is over.
+    tell_camera(mut s, .Camera { do: .Import })
+    s.shot_taken(on_card(5), 0, 21, "")
+    s.relayout()
+    assert s.shown.len() == 5 && s.grid.ratios.len() == 5
+}
+
+test "a second camera waits until the question about the first is answered" {
+    let s = plugged()
+    tell_camera(mut s, .Camera { do: .Wipe })
+    tell_camera(mut s, .Camera { do: .Import })
+    for n in [5u32, 4, 3, 2, 1] { s.shot_taken(on_card(n), 0, 20 + n, "") }
+    tell_camera(mut s, .Camera { do: .End })
+    let next = card(2, [])
+    next.auto = true
+    let first = s.cams.list[0].clone()
+    s.set_cameras([first, next])
+    s.auto_haul()
+    assert s.dialog is .Taken && s.cams.haul.spare.len() == 5 && !s.cams.haul.busy
+    tell_camera(mut s, .Ask { dialog: .None })
+    s.auto_haul()
+    assert s.cams.haul.busy && s.cams.haul.camera == 2
+}

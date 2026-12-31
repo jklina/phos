@@ -277,11 +277,13 @@ priv fn Events.divide(mut e: Events) -> Vec<Stretch> {
     let first: u64 = 0
     while first < n {
         let end = first + 1
+        let hold = held[first]
         while end < n {
             // Two events the user touched never become one by themselves.
-            if held[end] != 0 && held[end] != held[end - 1] && (held[end - 1] != 0) { e.cut[end] = true }
+            if held[end] != 0 && hold != 0 && held[end] != hold { e.cut[end] = true }
             if forced[end] { e.cut[end] = true }
             if e.cut[end] { break }
+            if held[end] != 0 { hold = held[end] }
             end += 1
         }
         let x = Stretch { first, end }

@@ -114,3 +114,29 @@ test "a small download that doesn't check out is followed by the full one, then 
     told_of(mut s, UP_READY, "")
     assert s.update.stage == .New && !s.todo.contains(.SwapUpdate) && s.todo.contains(.StopUpdate)
 }
+
+test "an update waits for an import from a camera" {
+    let s = copy_of("0.2.0", "aa")
+    does(mut s, .Ask { dialog: .Updates })
+    told_of(mut s, UP_INFO, NEWS)
+    does(mut s, .Update { do: .Get })
+    s.cams.haul = Haul { name: "EOS R6", busy: true }
+    told_of(mut s, UP_READY, "")
+    does(mut s, .Update { do: .Reopen })
+    assert s.update.stage == .Ready && !s.todo.contains(.SwapUpdate) && (s.toast.contains("EOS R6") || s.to_say.contains("EOS R6"))
+    s.cams.haul.busy = false
+    does(mut s, .Update { do: .Reopen })
+    assert s.todo.contains(.SwapUpdate)
+}
+
+test "after a failed look it looks again the next day" {
+    let s = copy_of("0.2.0", "aa")
+    does(mut s, .Ask { dialog: .Updates })
+    told_of(mut s, UP_NO_INFO, "")
+    s.todo.clear()
+    does(mut s, .Update { do: .Due })
+    assert !s.todo.contains(.LookForUpdate)
+    does(mut s, .Ask { dialog: .None })
+    does(mut s, .Update { do: .Due })
+    assert s.todo.contains(.LookForUpdate)
+}
