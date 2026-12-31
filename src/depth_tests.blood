@@ -251,6 +251,15 @@ test "light rays come from the photo's own light, or from where they are placed"
         assert draw_at(image, e, 480, 360) != own
         e.set(RAYS_PLACED, 0.0)
         assert e.p[RAYS_X] == 50.0 && draw_at(image, e, 480, 360) == own
+        // Shadows take light away and never add any, belong to the rays, and are the same at half the size.
+        e.set(RAYS_SHADOWS, 100.0)
+        let dark = draw_at(image, e, 480, 360)
+        let more: u64 = 0
+        for i in 0..dark.len() { if dark[i].to_u64() > own[i].to_u64() + 1 { more += 1 } }
+        assert more == 0 && change(own, dark, 480, 0, 360) < -0.5
+        assert std.f64.abs(change(small, draw_at(image, e, 240, 180), 240, 0, 180) - change(own, dark, 480, 0, 360)) < 1.5
+        e.set(RAYS, 0.0)
+        assert !e.wants_depth() && draw_at(image, e, 480, 360) == plain
         Native.image_drop(image)
     }
     // A preset's strength changes how much there is of them, and those that follow the light still do.
@@ -273,9 +282,10 @@ test "the rays' handle starts on the photo's light, stays in reach outside the p
     let st = s.stage()
     let .Some((x, y)) = s.lamp_spot(RAYS_X) else { fail std.NotFound {} }
     assert std.f32.abs(x - st.w * 0.75) < 0.5 && std.f32.abs(y - st.h * 0.25) < 0.5 && s.value_of(RAYS_X) == 75.0
-    // Moving one slider leaves the other where the light was.
-    edit(mut s, .Settle { ix: RAYS_X, to: 40.0 })
-    assert s.desk.edit.p[RAYS_Y] == 25.0 && s.desk.edit.p[RAYS_PLACED] == 1.0
+    // The arrow keys move it from there, and turn it on.
+    edit(mut s, .Shift { ix: RAYS_X, dx: -0.1, dy: 0.0 })
+    assert std.f64.abs(s.desk.edit.p[RAYS_X] - 65.0) < 0.1 && std.f64.abs(s.desk.edit.p[RAYS_Y] - 25.0) < 0.1 && s.desk.edit.p[RAYS_PLACED] == 1.0 && s.desk.edit.p[RAYS] == 50.0
+    edit(mut s, .ResetOne { ix: RAYS })
     edit(mut s, .ResetOne { ix: RAYS_X })
     assert s.desk.edit.p[RAYS_PLACED] == 0.0 && s.value_of(RAYS_X) == 75.0
     let steps = s.desk.steps.len()
@@ -312,6 +322,13 @@ test "the lamp's handle is where the lamp is, also on a turned, flipped and crop
     let .Some((x2, y2)) = s.lamp_spot(LAMP_X) else { fail std.NotFound {} }
     assert std.f32.abs(x2 - (x - 40.0)) < 0.5 && std.f32.abs(y2 - (y + 30.0)) < 0.5
     assert s.desk.steps.len() == steps + 1 && s.desk.steps[steps].label == "Move lamp"
+    // By keyboard it moves as the photo is seen, a step for each key.
+    edit(mut s, .Shift { ix: LAMP_X, dx: 0.0, dy: -0.1 })
+    let .Some((x3, y3)) = s.lamp_spot(LAMP_X) else { fail std.NotFound {} }
+    assert std.f32.abs(x3 - x2) < 0.5 && std.f32.abs(y3 - (y2 - st.h * 0.1)) < 0.5 && s.desk.steps.len() == steps + 2
+    edit(mut s, .Shift { ix: LAMP_X, dx: 0.0, dy: 0.0 })
+    assert s.desk.steps.len() == steps + 2
+    y2 = y3
     // Elsewhere on the photo nothing is grabbed.
     edit(mut s, .Drag { kind: .Start, x: x2 + 60.0, y: y2, from_x: x2 + 60.0, from_y: y2, w: st.w, h: st.h })
     assert s.desk.grab is .None

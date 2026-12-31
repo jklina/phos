@@ -10,7 +10,7 @@ From Blood 0.0.26:
 - Reduce Motion is read when the app starts, not while it runs.
 
 In Phos:
-- The lamp guesses shapes from a rough map. Shadows can fall in the wrong place, and thumbnails of Portrait photos can differ slightly from Edit.
+- The lamp and the shadows of light rays guess shapes from a rough map. Shadows can fall in the wrong place, and thumbnails of Portrait photos can differ slightly from Edit.
 - Depth is an estimate. Glass, mirrors, and thin branches or hair against a bright sky can be lit wrongly at strong settings.
 - Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.

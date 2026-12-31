@@ -107,7 +107,7 @@ test "Tab reaches the whole Edit panel, scrolling it along" {
     s.desk.folds = [true; 12]
     s.desk.folds[11] = false
     let k = Keys.new(move s)
-    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue brightness, button", "Highlight amount", "Lamp down, button", "Rays down, button", "Grain, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
+    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue brightness, button", "Highlight amount", "Lamp depth, button", "Rays shadows, button", "Grain, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
 }
 
 test "Return on a photo selects it, and E opens it" {
@@ -256,4 +256,28 @@ test "the right edge of Events is reached by Tab, says the month, and takes the 
     k.key(.PageDown, ui.Mods {})
     let year = k.a.s.months[0].year
     assert k.a.s.months[k.a.s.month_at(k.a.s.scroll)].year == year - 1
+}
+
+/// The Edit screen with the Lamp and Light rays sections open.
+fn lights_open() -> State {
+    let s = at_screen(.Edit)
+    s.desk.image = 1
+    s.desk.after = ui.ImageId { raw: 1 }
+    s.desk.sun = .Some((0.75, 0.25))
+    s.desk.folds = [false; 12]
+    s.desk.folds[8] = true
+    s.desk.folds[9] = true
+    s
+}
+
+test "the lamp and the rays' light are moved by the arrow keys, and only they" {
+    let k = Keys.new(lights_open())
+    let photo = k.a.s.desk.key
+    assert k.to("Move lamp") && k.ringed() && k.said().contains("50% across, 35% down")
+    k.key(.Right, ui.Mods {})
+    k.key(.Down, ui.Mods { shift: true })
+    assert k.a.s.desk.edit.p[LAMP_X] == 51.0 && k.a.s.desk.edit.p[LAMP_Y] == 45.0 && k.a.s.desk.key == photo && k.said().starts_with("Move lamp")
+    assert k.to("Move light rays") && k.ringed()
+    k.key(.Left, ui.Mods {})
+    assert k.a.s.desk.edit.p[RAYS_X] == 74.0 && k.a.s.desk.edit.p[RAYS] == 50.0 && k.a.s.desk.key == photo
 }

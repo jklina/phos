@@ -114,11 +114,14 @@ Depth light is brightness and warmth for what is near and far. Settings `nearLig
 - `light = facing · (1/(1 + (distance/range)²))² · (1 − .6·shadow)`, `range = .06 + .9·spread²`. Shadows look for something in the way in 16 steps to each of 6 places on the bulb. Light ends where depth is within 1 to 8% of endlessly far, so sky and mountains stay dark.
 - What is added: `L before exposure ÷ (.9·surrounding brightness + .12) · .5 · color · lamp · 9 · light`, dimmed by fog. It is added after exposure and depth light, so a darkened scene can be lit.
 
-**Light rays.** Settings `rays` (0 to 100), `raysWarm` (−100 to 100, default 0), `raysLength` (0 to 100, default 50), `raysX`, `raysY` (−50 to 150; percent of the photo before turning and cropping, so also outside it) and `raysPlaced` (0 or 1; not in the mockup).
+**Light rays.** Settings `rays` (0 to 100), `raysShadows` (0 to 100, default 0; below), `raysWarm` (−100 to 100, default 0), `raysLength` (0 to 100, default 50), `raysX`, `raysY` (−50 to 150; percent of the photo before turning and cropping, so also outside it) and `raysPlaced` (0 or 1; not in the mockup).
 - Until they are placed they come from the photo's own light, found when the map is made (`sl_light_find`): of 64 blocks along the long edge the one that is brightest, itself and around it, less for near ones and low ones, more for warm ones, then the middle of those about as bright near it. Their color is that of the bright, not burnt-out light around it.
 - `open`: the average of 40 places from the spot to the light, `(1 − ss(.04, .22, depth)) · (.3 + .7·ss(.4, .95, brightness ÷ the light's))`, 1 outside the photo. If the light is itself in the photo, as a window is, depth counts from there. Each place is looked at in a copy as coarse as the steps are long.
 - `beam`: three sizes of smooth noise by direction from the light.
 - `a = rays · 1.6 · color · open^1.5 · beam · e^(−distance/(.12 + 1.1·length²))`, less before near things (down to 35%) and in the sky (60%). `L = mix(L, 1, 1 − e^(−a))`, after the lamp.
+- **Shadows** (`ray_shadows`). `shape.w` is 1 ÷ distance, in which straight lines stay straight and the sun is at 0. So the way from a place to the light is a line from `(x, y, w)` to `(light, 0)`, followed in steps that are each as much farther off as the one before. Something is in the way where `shape.w ÷ the line's w` is just above 1 (1.02 to 1.5: things count as thin). It only counts after a gap, or all that faces the camera would be in its own shadow, and not within 1 to 3% of the long edge, where outlines are too rough.
+  - On what is seen: 32 steps to each of 6 places on the light, seen in a softer copy of the map the farther off. `L *= 1 − .7 · raysShadows · dark · min(1, 2·rays)`, before exposure, 60% less where burnt out; not on the sky (depth below 1 to 6%).
+  - In the air: 20 steps from each of 6 places between the camera and what is seen; `a *= 1 − .9 · raysShadows · dark`.
 
 A preset's strength changes fog, low clouds, lamp and light ray brightness, not where they are or their color.
 

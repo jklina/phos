@@ -37,7 +37,7 @@ struct Job {
     float near_light, far_light, near_warm, far_warm, reach, softness;
     float fog, fog_start, lamp, lamp_warm, spread, lamp_depth, lamp_x, lamp_y;
     float cloud, cloud_height;
-    float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed;
+    float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed, rays_shadows;
     float look_amount;
     uint look;
     uint mended;
@@ -189,6 +189,46 @@ static float rays(constant Job &j, texture2d<float> img, texture2d<float> shape,
     return open * sqrt(open) * beam * exp(-away / (.12 + 1.1 * j.rays_length * j.rays_length));
 }
 
+// How much of the rays' light is held up on its way to a place: x on what is seen at `at`, y in the air before it.
+// The map is 1 / distance, where straight lines stay straight and the sun is at 0, so the way to the light can be
+// followed in it. Something is in the way where the photo shows a thing just nearer than that line.
+static float in_the_way(texture2d<float> shape, float3 here, float3 light, float2 sides, int steps, float shift, float gap) {
+    float most = 0, across = max(shape.get_width(), shape.get_height());
+    for (int i = 0; i < steps; i++) {
+        float3 p = mix(light, here, exp(-3 * (i + shift) / steps));  // each step as much farther off as the last
+        float2 spot = p.xy / sides;
+        if (any(spot != clamp(spot, 0., 1.))) break;
+        // Shadows get softer the farther they fall.
+        float away = length(p.xy - here.xy);
+        float over = shape.sample(smp, spot, level(clamp(log2(away * across * .06), 1., 5.))).w / max(p.z, .004);
+        // Things are taken to be thin: behind them there is light again. Only what stands apart counts,
+        // or all that faces the camera would be in its own shadow.
+        most = max(most, smoothstep(1.02, 1.08, over) * (1 - smoothstep(1.25, 1.5, over)) * gap * smoothstep(.008, .03, away));
+        gap = max(gap, smoothstep(.02, .07, 1 - over));
+    }
+    return most;
+}
+static float2 ray_shadows(constant Job &j, texture2d<float> shape, float2 at, float2 sides, float d) {
+    float2 from = j.rays_placed > 0 ? float2(j.rays_x, j.rays_y) : float2(j.sun[0], j.sun[1]);
+    float3 light = float3(from * sides, 0);
+    // The shape is a little soft. At an outline the farther of it and the sharp map counts, or it would show as a dark line.
+    float4 form = shape.sample(smp, at / sides);
+    float floor = clamp((form.w - form.z) / max(1 - form.z, .01), 0., 1.), w = min(form.w, mix(floor, 1., d));
+    float2 dark = 0;
+    for (int k = 0; k < 6; k++) {  // from several places on the light, for soft edges
+        float3 spot = light + float3(cos(k * 1.0472 + .6), sin(k * 1.0472 + .6), 0) * (k % 2 ? .05 : .025);
+        dark.x += in_the_way(shape, float3(at, w), spot, sides, 32, (k + .5) / 6, 0) / 6;
+    }
+    dark.x *= smoothstep(.01, .06, d);  // the sky is behind everything
+    const int N = 6;
+    float far = .07 / (w + .07);
+    for (int i = 0; i < N; i++) {
+        float t = mix(.055, far, (i + .5) / N);
+        dark.y += in_the_way(shape, float3(at, .07 / t - .07), light, sides, 20, (i + .5) / N, 1) / N;
+    }
+    return dark;
+}
+
 kernel void develop(texture2d<float> img [[texture(0)]],
                     texture3d<float> look [[texture(1)]],
                     texture2d<float, access::write> out [[texture(2)]],
@@ -287,6 +327,12 @@ kernel void develop(texture2d<float> img [[texture(0)]],
             // There is less lit air before near things, and the sky is bright as it is.
             float3 glow = float3(j.sun[2], j.sun[3], j.sun[4]) * float3(1 + .25 * j.rays_warm, 1 - .1 * abs(j.rays_warm), 1 - .65 * j.rays_warm);
             beams = glow * j.rays * 1.6 * rays(j, img, shape, uv * size / longest, size / longest) * mix(.35, 1., smoothstep(.07, .5, away)) * (1 - .4 * smoothstep(.85, 1., away));
+            if (j.rays_shadows > 0) {
+                float2 dark = j.rays_shadows * ray_shadows(j, shape, uv * size / longest, size / longest, d);
+                // Burnt-out parts would only turn a flat gray.
+                L *= 1 - .7 * dark.x * min(j.rays * 2, 1.) * (1 - .6 * smoothstep(.75, 1., lum(source)));
+                beams *= 1 - .9 * dark.y;
+            }
         }
     }
     // 7. Exposure and white balance

@@ -153,6 +153,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     if scene == "editrays" {
         s.desk.folds = [false, false, false, false, false, false, false, false, false, true, false, false]
         step(mut s, .Settle { ix: RAYS, to: 60.0 })
+        step(mut s, .Settle { ix: RAYS_SHADOWS, to: 50.0 })
         return
     }
     if scene == "editdepth" || scene == "editdepthlibrary" {

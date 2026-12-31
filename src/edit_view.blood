@@ -177,6 +177,21 @@ priv fn photo_view(s: State, mut v: ui.View<Msg>, st: Stage) {
             dot(mut g, at(x, y), 5.0, if on { 0xffc860 } else { 0xffffff })
         }
         v.decorative()
+        // What takes hold of it, also by keyboard.
+        if x < 0.0 || y < 0.0 || x > w || y > h { continue }
+        let left = std.num.clamp(x - 14.0, 0.0, std.num.max(w - 28.0, 0.0))
+        let top = std.num.clamp(y - 14.0, 0.0, std.num.max(h - 28.0, 0.0))
+        v.row("hold$ix", ui.Box { pad: ui.Insets { left, top, specified: true }, ..ui.Box.fill() }) { mut v =>
+            let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), corners: .Circle, focus_for: v.scope_id().child("handle") })
+            v.button_box("handle", "", pt(28.0), pt(28.0), look, act(.Shift { ix, dx: 0.0, dy: 0.0 }))
+            v.describe_label(if ix == LAMP_X { "Move lamp" } else { "Move light rays" })
+            v.describe(0u8, "${number(std.f64.round(s.value_of(ix)))}% across, ${number(std.f64.round(s.value_of(ix + 1)))}% down")
+            v.on_drag { ev => .Some(act(.Drag { kind: ev.kind, x: ev.x - ev.rect.x + left, y: ev.y - ev.rect.y + top, from_x: ev.start_x - ev.rect.x + left, from_y: ev.start_y - ev.rect.y + top, w, h })) }
+            for (key, dx, dy) in [(ui.KeyIn.Left, -0.01f64, 0.0f64), (ui.KeyIn.Right, 0.01f64, 0.0f64), (ui.KeyIn.Up, 0.0f64, -0.01f64), (ui.KeyIn.Down, 0.0f64, 0.01f64)] {
+                v.on_key(key, ui.Mods {}, act(.Shift { ix, dx, dy }))
+                v.on_key(key, ui.Mods { shift: true }, act(.Shift { ix, dx: dx * 10.0, dy: dy * 10.0 }))
+            }
+        }
     }
 }
 
@@ -472,7 +487,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
 
 /// One setting: its name, a number that can be typed, and a slider.
 priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
-    let value = s.value_of(ix)
+    let value = s.desk.edit.p[ix]
     let label = setting_label(ix)
     v.col("set$ix", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
         v.row("top", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
@@ -500,12 +515,12 @@ priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
 }
 
 priv fn lamp(s: State, mut v: ui.View<Msg>, w: f32) {
-    for ix in LAMP..=LAMP_Y { adjust(s, mut v, ix, w) }
+    for ix in LAMP..=LAMP_DEPTH { adjust(s, mut v, ix, w) }
     hint(mut v, "Drag the ring on the photo to move the lamp.")
 }
 
 priv fn rays(s: State, mut v: ui.View<Msg>, w: f32) {
-    for ix in [RAYS, RAYS_LENGTH, RAYS_WARMTH, RAYS_X, RAYS_Y] { adjust(s, mut v, ix, w) }
+    for ix in [RAYS, RAYS_SHADOWS, RAYS_LENGTH, RAYS_WARMTH] { adjust(s, mut v, ix, w) }
     v.spacer("above", .Fill, pt(8.0))
     let placed = s.desk.edit.p[RAYS_PLACED] != 0.0
     v.row("follow", ui.Box { h: .Hug }) { mut v => button(mut v, "button", "Use the photo’s light", ButtonLook { fill: true, off: !placed }, act(.ResetOne { ix: RAYS_PLACED })) }

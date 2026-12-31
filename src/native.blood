@@ -176,7 +176,7 @@ pub extern service Native {
 @repr(C)
 pub struct Recipe {
     pub geo: [f32; 6] = [0.0; 6]
-    pub v: [f32; 66] = [0.0; 66]
+    pub v: [f32; 67] = [0.0; 67]
     pub look_amount: f32 = 0.0
     pub look: u32 = 0
     pub mended: u32 = 0

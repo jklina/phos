@@ -401,3 +401,18 @@ test "the right edge of Events works with the mouse, and the heading at the top 
     r.send(.Move { x: x - 300.0, y: top + 40.0 })
     assert r.s.rail.over is .None
 }
+
+test "the mouse drags the lamp by its ring" {
+    let r = Rig.new(lights_open())
+    let .Some((x, y)) = r.s.lamp_spot(LAMP_X) else { fail std.NotFound {} }
+    let st = r.s.stage()
+    let left = (r.s.film_w() - st.see.w) / 2.0 + x
+    let top = TOP_H + (r.s.stage_size().h - st.see.h) / 2.0 + y
+    r.send(.Down { x: left + 4.0, y: top })
+    r.send(.Move { x: left + 40.0, y: top + 20.0 })
+    r.send(.Move { x: left + 104.0, y: top + 50.0 })
+    r.send(.Up { x: left + 104.0, y: top + 50.0 })
+    let .Some((x2, y2)) = r.s.lamp_spot(LAMP_X) else { fail std.NotFound {} }
+    assert std.f32.abs(x2 - x - 100.0) < 1.0 && std.f32.abs(y2 - y - 50.0) < 1.0 && r.s.desk.grab is .None
+    assert r.s.desk.edit.p[RAYS] == 0.0 && r.s.desk.steps[r.s.desk.steps.len() - 1].label == "Move lamp"
+}

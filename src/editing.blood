@@ -29,8 +29,8 @@ pub enum Grab {
     Corner { crop: Crop, left: bool, top: bool }
     Pan { x: f64, y: f64 }
     Divider
-    /// The lamp or the rays' light, by its Across setting, and how far from its middle it was grabbed.
-    Lamp { ix: u64, dx: f32, dy: f32 }
+    /// The lamp or the rays' light, by its Across setting, and where it was.
+    Lamp { ix: u64, x: f32, y: f32 }
     Point { ix: u64, moved: bool }
     Brush
 }
@@ -139,6 +139,8 @@ pub enum EditMsg {
     Nudge { dx: f64, dy: f64 }
     /// Moves the crop's bottom right corner, by keyboard.
     Stretch { dx: f64, dy: f64 }
+    /// Moves the lamp (`LAMP_X`) or the rays' light (`RAYS_X`) by a part of the photo as shown, by keyboard.
+    Shift { ix: u64, dx: f64, dy: f64 }
     Original
     Compare
     Zoom { to: f32 }
@@ -528,15 +530,10 @@ priv fn State.settle(mut s: State, ix: u64) {
 priv fn State.slide(mut s: State, ix: u64, to: f64) {
     s.desk.original = false
     s.desk.point = .None
-    // The other one stays where it is shown.
-    if ix == RAYS_X || ix == RAYS_Y {
-        let other = RAYS_X + RAYS_Y - ix
-        s.desk.edit.set(other, s.value_of(other))
-    }
     s.desk.edit.set(ix, to)
 }
 
-/// What a slider shows: for rays that follow the photo's light, where that is.
+/// A setting, or for rays that follow the photo's light, where that is.
 pub fn State.value_of(s: State, ix: u64) -> f64 {
     if (ix == RAYS_X || ix == RAYS_Y) && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .Some((x, y)) { return std.f64.round((if ix == RAYS_X { x } else { y }).to_f64() * 100.0) }
     s.desk.edit.p[ix]
@@ -579,7 +576,8 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
     match s.desk.grab {
         .Move { crop } => s.desk.edit.crop = crop.moved(dx, dy)
         .Corner { crop, left, top } => s.desk.edit.crop = crop.pulled(left, top, dx, dy, s.norm())
-        .Lamp { ix, dx: off_x, dy: off_y } => s.lamp_to(ix, x - off_x, y - off_y)
+        // By how far the pointer went: its place is measured from the ring, which comes along.
+        .Lamp { ix, x: was_x, y: was_y } => s.lamp_to(ix, was_x + x - from_x, was_y + y - from_y)
         .Brush => {
             s.desk.hover = .Some((x, y))
             s.brush_to(x, y)
@@ -592,7 +590,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
         _ => {}
     }
     if kind is .End | .Cancel {
-        if s.desk.grab is .Lamp { ix, .. } { s.commit(if ix == LAMP_X { "Move lamp" } else { "Move light rays" }) }
+        if s.desk.grab is .Lamp { ix, .. } { s.commit(light_moved(ix)) }
         if s.desk.grab is .Brush { if kind is .End { s.end_line() } else { s.desk.line = [] } }
         s.desk.grab = .None
     }
@@ -615,13 +613,31 @@ pub fn State.lamp_spot(s: State, ix: u64) -> Option<(f32, f32)> {
     .Some((x.to_f32() * st.w - st.see.x, y.to_f32() * st.h - st.see.y))
 }
 
-/// Taking hold of a light that is off turns it on.
+/// Moving a light that is off turns it on.
+priv fn State.light_on(mut s: State, ix: u64) {
+    let much = if ix == LAMP_X { LAMP } else { RAYS }
+    if s.desk.edit.p[much] == 0.0 { s.desk.edit.set(much, 50.0) }
+}
+
+priv fn State.shift_light(mut s: State, ix: u64, dx: f64, dy: f64) {
+    if (dx == 0.0 && dy == 0.0) || s.lamp_spot(ix) is .None { return }
+    let .Some(a) = s.asset(s.desk.key) else { return }
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    let (x, y) = g.from_photo(s.value_of(ix) / 100.0, s.value_of(ix + 1) / 100.0)
+    let (u, v) = g.to_photo(x + dx, y + dy)
+    s.light_on(ix)
+    s.desk.edit.set(ix, u * 100.0)
+    s.desk.edit.set(ix + 1, v * 100.0)
+    s.commit(light_moved(ix))
+}
+
+priv fn light_moved(ix: u64) -> str { if ix == LAMP_X { "Move lamp" } else { "Move light rays" } }
+
 priv fn State.grab_lamp(mut s: State, x: f32, y: f32, ix: u64) -> Option<Grab> {
     let .Some((at_x, at_y)) = s.lamp_spot(ix) else { return .None }
     if std.f64.hypot((x - at_x).to_f64(), (y - at_y).to_f64()) > 20.0 { return .None }
-    let much = if ix == LAMP_X { LAMP } else { RAYS }
-    if s.desk.edit.p[much] == 0.0 { s.desk.edit.set(much, 50.0) }
-    .Some(.Lamp { ix, dx: x - at_x, dy: y - at_y })
+    s.light_on(ix)
+    .Some(.Lamp { ix, x: at_x, y: at_y })
 }
 
 priv fn State.lamp_to(mut s: State, ix: u64, x: f32, y: f32) {
@@ -1146,6 +1162,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             // With a fixed shape the width leads.
             s.desk.edit.crop = c.pulled(false, false, if norm > 0.0 && dx == 0.0 { dy * norm } else { dx }, dy, norm)
         }
+        .Shift { ix, dx, dy } => s.shift_light(ix, dx, dy)
         .Original => if !s.cropping() { s.desk.original = !s.desk.original }
         .Compare => {
             s.desk.compare = !s.desk.compare
