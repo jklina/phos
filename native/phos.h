@@ -69,6 +69,7 @@ void     sl_library_open(void);                             // reads now, and ag
 uint64_t sl_library_copy(sl_asset *out, uint64_t cap);      // oldest first; returns the count
 uint32_t sl_album_count(void);
 uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap);
+uint64_t sl_album_lid(uint32_t ix, uint8_t *out, uint64_t cap);  // what Photos calls it, for good
 uint64_t sl_album_keys(uint32_t ix, uint32_t *out, uint64_t cap);
 void     sl_info_request(uint32_t key);
 uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken

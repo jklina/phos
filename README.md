@@ -16,7 +16,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 
 - **Organize.** Stars, picks and rejects, albums, tags, titles, and an archive for cleaning up.
 - **Cameras.** Connect a camera or card to see what’s new on it, and import all of it or what you select. Phos can also import by itself, and delete photos from the camera once they are in your library, after asking.
-- **Events.** Photos are grouped by when and where they were taken, and named after the place, the date and what they show. Rename, merge or divide them as you like.
+- **Events.** Photos are grouped by when and where they were taken, and named after the place, the date and what they show. Rename, merge or divide them as you like, or pick photos and make your own.
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
 - **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
@@ -27,7 +27,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 
 | Library | Presets |
 |---|---|
-| ![The Library, a grid of photos with albums on the left](site/img/library.jpg) | ![The Presets screen, with a preview of each preset](site/img/presets.jpg) |
+| ![The Library, a grid of photos](site/img/library.jpg) | ![The Presets screen, with a preview of each preset](site/img/presets.jpg) |
 
 | Before | Low clouds at 50 |
 |---|---|

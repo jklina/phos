@@ -41,6 +41,14 @@ fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
     // Only joins the developer library.
     if scene == "drop" { s.take_files(["mockups/assets/stock/bikes.jpg", "mockups/assets/stock/alley.jpg"]) }
     if scene == "droplist" { s.take_files(["mockups/assets/stock/bikes.jpg", "fixtures/README.md", "fixtures/luts/invert-1d.cube", "fixtures"]) }
+    if scene.starts_with("shelf") {
+        s.create_album("Prints", "prints")
+        if scene == "shelfpin" {
+            s.visit(.Album { id: 2 })
+            on(mut s, .Pin, mut cmds)
+        } else { s.visit(.Albums) }
+        s.refresh()
+    }
     if scene == "albums" {
         s.pick(s.shown[8], .Range)
         on(mut s, .Ask { dialog: .Albums }, mut cmds)
@@ -348,6 +356,14 @@ fn stage_events(mut s: State, scene: str) needs { Native } {
         s.query = "Portugal 2026"
     } else {
         if s.shown.len() > 4 { s.only(s.shown[4]) }
+        if scene.starts_with("eventma") {
+            let .Some(i) = s.events.list.find_index { e => e.daily } else { return }
+            s.visit(.Event { id: s.events.list[i].id })
+            s.refresh()
+            s.only(s.shown[0])
+            s.pick(s.shown[s.shown.len() - 1], .Toggle)
+            if scene == "eventmade" { on(mut s, .EventMake, mut cmds) }
+        }
         if scene == "eventrename" { on(mut s, .Ask { dialog: .NameEvent }, mut cmds) }
         if scene == "eventdelete" || scene == "eventdeleted" {
             s.only(s.shown[0])

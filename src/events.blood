@@ -38,9 +38,13 @@ pub struct Stake { pub photo: str = "", pub key: u32 = 0, pub at: f64 = 0.0 }
 @derive(Eq, Show)
 pub struct Hold { pub from: Stake, pub to: Stake, pub name: str = "", pub plain: bool = false, pub also: str = "" }
 
+/// Photos the user made an event of, wherever they would be. The others are divided without them.
+@derive(Eq, Show)
+pub struct Pick { pub photos: Vec<Stake> = [], pub name: str = "", pub plain: bool = false }
+
 /// Everything the user corrected.
 @derive(Eq, Show)
-pub struct Ties { pub lines: Vec<Stake> = [], pub holds: Vec<Hold> = [] }
+pub struct Ties { pub lines: Vec<Stake> = [], pub holds: Vec<Hold> = [], pub picks: Vec<Pick> = [] }
 
 pub struct Event {
     /// The key of its first photo. Any other photo in it finds it too.
@@ -71,6 +75,8 @@ pub struct Event {
     first: u64 = 0
     end: u64 = 0
     hold: u64 = 0
+    /// Where it is in `ties.picks`, plus 1; the user picked its photos. It isn't in `taken`.
+    pick: u64 = 0
     order: i32 = 0
 }
 
@@ -88,6 +94,8 @@ pub struct Events {
     /// The newest first, and how many have photos to show.
     pub list: Vec<Event> = []
     pub n: u64 = 0
+    /// Every photo an event can have by when it was taken, and those that aren't in one of `ties.picks`.
+    pub all: Vec<Taken> = []
     pub taken: Vec<Taken> = []
     pub ties: Ties = Ties {}
     /// What `ties` was, for Undo, and the same until the message about it shows.
@@ -272,7 +280,8 @@ priv fn Events.divide(mut e: Events) -> Vec<Stretch> {
             if i > a { e.cut[i] = false }
         }
     }
-    let home = homes(e.taken)
+    // Photos the user picked count here too, or home could move when some are.
+    let home = homes(e.all)
     let out: Vec<Stretch> = []
     // Where in `out` the trip going on is, plus 1.
     let trip: u64 = 0
@@ -358,7 +367,7 @@ pub fn Events.with(e: Events, key: u32) -> Option<u64> {
 /// Notes when and where every photo was taken; `when` and `days` have that by key, 0 when unknown. Left out are
 /// photos without a date, screenshots, and what is only in a shared album.
 pub fn State.take_times(mut s: State, when: [f64], days: [i32]) {
-    s.events.taken.clear()
+    s.events.all.clear()
     for a in s.assets {
         let k = a.key.to_u64()
         if when[k] == 0.0 || a.shared == 1 || a.shot == 1 { continue }
@@ -372,18 +381,48 @@ pub fn State.take_times(mut s: State, when: [f64], days: [i32]) {
                 s.events.known.insert(spot, town)
             }
         }
-        s.events.taken.push(Taken { key: a.key, at: when[k], day: days[k], lat: a.lat, lon: a.lon, town })
+        s.events.all.push(Taken { key: a.key, at: when[k], day: days[k], lat: a.lat, lon: a.lon, town })
     }
-    s.events.taken.sort_by { (a: Taken, b: Taken) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    s.events.all.sort_by { (a: Taken, b: Taken) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
     s.events.ix = Vec.filled<u32>(s.at.len(), 0)
-    for i in 0..s.events.taken.len() { s.events.ix[s.events.taken[i].key.to_u64()] = i.to_u32() + 1 }
     s.draw_events()
 }
 
-/// Puts the events together from `taken` and `ties`.
+/// Leaves the photos of `ties.picks` out of `taken`, so that the others are divided as if those weren't there.
+/// Returns them, by pick.
+priv fn Events.set_apart(mut e: Events) -> Vec<Vec<Taken>> {
+    let in_pick = Vec.filled<u32>(e.ix.len(), 0)
+    for p in 0..e.ties.picks.len() { for x in e.ties.picks[p].photos { if x.key.to_u64() < in_pick.len() { in_pick[x.key.to_u64()] = p.to_u32() + 1 } } }
+    let out: Vec<Vec<Taken>> = [[] for _ in 0..e.ties.picks.len()]
+    e.taken.clear()
+    for i in 0..e.ix.len() { e.ix[i] = 0 }
+    for t in e.all {
+        let p = in_pick[t.key.to_u64()]
+        if t.key != 0 && p != 0 { out[p.to_u64() - 1].push(t) } else {
+            e.taken.push(t)
+            e.ix[t.key.to_u64()] = e.taken.len().to_u32()
+        }
+    }
+    out
+}
+
+/// An event of these photos, called after where and when they were taken and, unless `plain`, what they show.
+priv fn State.event_of(s: State, of: [Taken], plain: bool) -> Event {
+    let t = of[0]
+    let (dates, dated) = dates_text(t.day, std.num.max(t.day, of[of.len() - 1].day))
+    let ev = Event { id: t.key, place: s.events.atlas.sum_up([x.town for x in of]), dates, dated, year: date_of(t.day).0, order: t.day * 2 + 1, keys: [x.key for x in of] }
+    if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.suits(of.len()) { ev.subject = j.text.clone() }
+    let towns: Set<u32> = Set.new()
+    for x in of { let _ = towns.insert(x.town) }
+    for id in towns.items_view() { if id != 0 { ev.words = "${ev.words} ${s.events.atlas.full(id)}" } }
+    ev
+}
+
+/// Puts the events together from `all` and `ties`.
 pub fn State.draw_events(mut s: State) {
     s.events.old = false
     s.events.done = false
+    let picked = s.events.set_apart()
     let list: Vec<Event> = []
     // Where the everyday photos of the month being looked at are in `list`, plus 1.
     let daily: u64 = 0
@@ -402,21 +441,23 @@ pub fn State.draw_events(mut s: State) {
             for k in keys { list[daily - 1].keys.push(k) }
             continue
         }
-        let (dates, dated) = dates_text(t.day, std.num.max(t.day, s.events.taken[x.end - 1].day))
-        let place = s.events.atlas.sum_up([s.events.taken[i].town for i in x.first..x.end])
-        let ev = Event { id: t.key, place, dates, dated, year: date_of(t.day).0, first: x.first, end: x.end, hold: x.hold, order: t.day * 2 + 1 }
-        let plain = false
-        if x.hold != 0 {
+        let (name, words, plain) = if x.hold == 0 { ("", "", false) } else {
             let h = s.events.ties.holds[x.hold - 1].clone()
-            ev.name = h.name
-            ev.words = h.also
-            plain = h.plain
+            (h.name, h.also, h.plain)
         }
-        if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.suits(keys.len()) { ev.subject = j.text.clone() }
-        ev.keys = keys
-        let towns: Set<u32> = Set.new()
-        for i in x.first..x.end { let _ = towns.insert(s.events.taken[i].town) }
-        for id in towns.items_view() { if id != 0 { ev.words = "${ev.words} ${s.events.atlas.full(id)}" } }
+        let ev = s.event_of(s.events.taken[x.first..x.end], plain)
+        ev.first = x.first
+        ev.end = x.end
+        ev.hold = x.hold
+        ev.name = name
+        ev.words = "$words ${ev.words}"
+        list.push(ev)
+    }
+    for p in 0..picked.len() {
+        if picked[p].is_empty() { continue }
+        let ev = s.event_of(picked[p], s.events.ties.picks[p].plain)
+        ev.pick = p + 1
+        ev.name = s.events.ties.picks[p].name.clone()
         list.push(ev)
     }
     // The sort keeps the order of equals, so those of one day are turned round first.
@@ -450,7 +491,7 @@ pub fn State.tell_who(mut s: State) {
 }
 
 priv fn State.who_in(s: State, e: Event) -> str {
-    if e.daily || (e.hold != 0 && s.events.ties.holds[e.hold - 1].plain) { return "" }
+    if e.daily || s.events.is_plain(e) { return "" }
     let counts: Map<u32, u64> = Map.new()
     for k in e.keys { for id in s.people.known_in(k) { counts.insert(id, (counts.get(id) ?? 0) + 1) } }
     let often: Vec<(u64, u32)> = []
@@ -477,7 +518,7 @@ priv fn State.liking(s: State, key: u32) -> u32 {
 }
 
 /// Up to three of `keys` from its beginning, middle and end, the most liked first.
-priv fn State.covers_of(s: State, keys: [u32]) -> Vec<u32> {
+fn State.covers_of(s: State, keys: [u32]) -> Vec<u32> {
     let parts = std.num.min(keys.len(), 3)
     let best: Vec<(u32, u32)> = []
     for p in 0..parts {
@@ -531,12 +572,12 @@ pub fn State.event_at(s: State, tile: u32) -> Option<u64> { if tile < EVENT_KEY 
 /// The one looked at now.
 pub fn State.event(s: State) -> Option<u64> { if s.source is .Event { id } { s.events.with(id) } else { .None } }
 
-/// The photos on an event's cover, `w` by `h` points in all: the room each gets, and how large it is drawn to fill
+/// The photos on the cover of an event's or album's tile, `w` by `h` points in all: the room each gets, and how large it is drawn to fill
 /// that. One takes all of it, two share it, and of three the first takes two thirds. Everyday photos are squares in
 /// a row instead, as many as fit.
-pub fn State.cover(s: State, i: u64, w: f32, h: f32) -> Vec<(u32, ui.Size, ui.Size)> {
-    let keys = s.events.list[i].covers.clone()
-    if s.events.list[i].daily {
+pub fn State.cover(s: State, tile: u32, w: f32, h: f32) -> Vec<(u32, ui.Size, ui.Size)> {
+    let keys = if s.event_at(tile) is .Some(i) { s.events.list[i].covers.clone() } else if tile >= EVENT_KEY { [] } else if s.album_at(album_source(tile)) is .Some((own, i)) { if own { s.own[i].covers.clone() } else { s.albums[i].covers.clone() } } else { [] }
+    if s.is_strip(tile) {
         let fit = std.num.max((w - STRIP_NAME - STRIP_MORE + STRIP_GAP) / (h + STRIP_GAP), 0.0).to_u64()
         return [s.filling(k, ui.Size { w: h, h }) for k in keys[0..std.num.min(fit, keys.len())]]
     }
@@ -575,7 +616,7 @@ fn State.event_text(s: State) -> str {
     let .Some(i) = s.event() else { return "" }
     let e = s.events.list[i]
     if e.daily { return photos_text(s.shown.len()) }
-    if e.name.is_empty() { "${e.full()}. ${photos_text(s.shown.len())}" } else { "Originally ${e.full()}. ${photos_text(s.shown.len())}" }
+    if e.name.is_empty() { "${photos_text(s.shown.len())}. ${e.full()}" } else { "${photos_text(s.shown.len())}. Originally ${e.full()}" }
 }
 
 // ---- corrections ----
@@ -615,23 +656,29 @@ pub fn State.name_event(mut s: State, move name: str) {
     let e = s.events.list[i].clone()
     if e.daily || name == e.title() { return }
     let was = s.events.ties.clone()
-    let h = s.hold_on(i)
     let plain = name.is_empty() || name == e.plain() || name == e.full()
-    s.events.ties.holds[h].plain = plain
-    s.events.ties.holds[h].name = if plain { "" } else { move name }
+    let called = if plain { "" } else { move name }
+    if e.pick != 0 {
+        s.events.ties.picks[e.pick - 1].plain = plain
+        s.events.ties.picks[e.pick - 1].name = move called
+    } else {
+        let h = s.hold_on(i)
+        s.events.ties.holds[h].plain = plain
+        s.events.ties.holds[h].name = move called
+    }
     s.retied(if plain { "Named after its place and date again" } else { "Renamed" }, was)
 }
 
 /// The event before the open one in time, which it can be merged with.
 pub fn State.event_before(s: State) -> Option<u64> {
     let i = s.event()?
-    if s.events.list[i].daily { return .None }
+    if s.events.list[i].daily || s.events.list[i].pick != 0 { return .None }
     let first = s.events.list[i].first
     let best: Option<u64> = .None
     let end: u64 = 0
     for k in 0..s.events.list.len() {
         let e = s.events.list[k]
-        if !e.daily && e.end <= first && e.end > end {
+        if !e.daily && e.pick == 0 && e.end <= first && e.end > end {
             end = e.end
             best = .Some(k)
         }
@@ -651,7 +698,7 @@ pub fn State.merge_event(mut s: State) {
     // The larger one's name stays, and the other still finds it.
     let (name, other) = if b.name.is_empty() || (!a.name.is_empty() && a.keys.len() >= b.keys.len()) { (a.name.clone(), b.name.clone()) } else { (b.name.clone(), a.name.clone()) }
     if !other.is_empty() { also.push(other) }
-    let old = std.mem.replace(mut s.events.ties, Ties {})
+    let old = std.mem.replace(mut s.events.ties, Ties { picks: was.picks.clone() })
     for x in old.lines { if !(s.events.find(x, false) is .Some(p) && p > a.first && p < b.end) { s.events.ties.lines.push(x.clone()) } }
     for h in 0..old.holds.len() { if h + 1 != a.hold && h + 1 != b.hold { s.events.ties.holds.push(old.holds[h].clone()) } }
     s.events.ties.holds.push(Hold { from: s.events.stake(a.first), to: s.events.stake(b.end - 1), name, also: std.text.join(also, " ") })
@@ -664,6 +711,7 @@ priv fn State.split_at(s: State) -> Option<(u64, u64)> {
     if s.picked.len() != 1 || s.index(s.active) is .None { return .None }
     let at = s.events.where_is(s.active)?
     let e = s.events.list[i]
+    if e.pick != 0 { return .None }
     if !e.daily { return if at > e.first && at < e.end { .Some((at, e.end)) } else { .None } }
     // Of the everyday photos only those taken soon after go along.
     let end = at + 1
@@ -686,6 +734,54 @@ pub fn State.split_event(mut s: State) {
     s.events.ties.holds.push(Hold { from: s.events.stake(at), to: s.events.stake(end - 1) })
     s.source = .Event { id: s.active }
     s.retied("Started a new event", was)
+}
+
+/// Whether the selected photos can be an event of their own: all are in one now, or everyday ones, and they
+/// aren't all of one already.
+pub fn State.can_make(s: State) -> bool {
+    if s.picked.len() < 2 || s.events.old { return false }
+    let whole: Option<u64> = .None
+    let mixed = false
+    for k in s.picked.items_view() {
+        let .Some(i) = s.events.with(k) else { return false }
+        if whole is .Some(w) && w != i { mixed = true }
+        whole = .Some(i)
+    }
+    whole is .Some(i) && (mixed || s.events.list[i].daily || s.events.list[i].keys.len() > s.picked.len())
+}
+
+/// Makes the selected photos an event of their own, whatever was taken in between, and opens it. Those they
+/// are taken out of stay one event, with the name they have.
+pub fn State.make_event(mut s: State) {
+    if !s.can_make() { return }
+    let was = s.events.ties.clone()
+    let from: Set<u64> = Set.new()
+    for k in s.picked.items_view() { if s.events.with(k) is .Some(i) { let _ = from.insert(i) } }
+    for i in from.items_view() { if !s.events.list[i].daily && s.events.list[i].pick == 0 { let _ = s.hold_on(i) } }
+    let photos: Vec<Stake> = [Stake { key: t.key, at: t.at } for t in s.events.all if s.picked.contains(t.key)]
+    let left: Vec<Pick> = []
+    for p in s.events.ties.picks {
+        let stay: Vec<Stake> = [x.clone() for x in p.photos if x.key == 0 || !s.picked.contains(x.key)]
+        if !stay.is_empty() { left.push(Pick { photos: stay, name: p.name.clone(), plain: p.plain }) }
+    }
+    let first = photos[0].key
+    left.push(Pick { photos })
+    s.events.ties.picks = move left
+    s.source = .Event { id: first }
+    s.retied("Made an event of ${photos_text(s.picked.len())}", was)
+}
+
+/// Whether the open event is one of photos the user picked.
+pub fn State.is_made(s: State) -> bool { s.event() is .Some(i) && s.events.list[i].pick != 0 }
+
+/// Ends such an event: its photos go where they would be without it.
+pub fn State.put_back(mut s: State) {
+    let .Some(i) = s.event() else { return }
+    let pick = s.events.list[i].pick
+    if pick == 0 { return }
+    let was = s.events.ties.clone()
+    s.events.ties.picks = [was.picks[p].clone() for p in 0..was.picks.len() if p + 1 != pick]
+    s.retied("Photos put back", was)
 }
 
 /// Takes the last correction back.
@@ -750,8 +846,11 @@ priv const SUBJECT_LOOKS: u64 = 4
 priv fn Subject.suits(j: Subject, n: u64) -> bool { j.n <= n * 2 && n <= j.n * 2 }
 
 /// Whether an event could be named after its photos, and whether that was tried.
-priv fn Events.may_name(e: Events, x: Event) -> bool { !x.daily && x.name.is_empty() && x.n >= SUBJECT_PHOTOS && !(x.hold != 0 && e.ties.holds[x.hold - 1].plain) }
+priv fn Events.may_name(e: Events, x: Event) -> bool { !x.daily && x.name.is_empty() && x.n >= SUBJECT_PHOTOS && !e.is_plain(x) }
 priv fn Events.looked_at(e: Events, x: Event) -> bool { e.subjects.get_view(x.id) is .Some(j) && j.suits(x.keys.len()) }
+
+/// Whether the user wants its place and date for a name.
+priv fn Events.is_plain(e: Events, x: Event) -> bool { (x.hold != 0 && e.ties.holds[x.hold - 1].plain) || (x.pick != 0 && e.ties.picks[x.pick - 1].plain) }
 
 /// How many events still need to be looked at for a name, and how many can have one.
 pub fn Events.to_name(e: Events) -> (u64, u64) {

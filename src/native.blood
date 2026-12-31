@@ -84,6 +84,7 @@ pub extern service Native {
     fn library_copy(mut out: [Asset]) -> u64 = "sl_library_copy"
     fn album_count() -> u32 = "sl_album_count"
     fn album_get(ix: u32, mut out: AlbumHead, mut title: [u8]) -> u32 = "sl_album_get"
+    fn album_lid(ix: u32, mut out: [u8]) -> u64 = "sl_album_lid"
     fn album_keys(ix: u32, mut out: [u32]) -> u64 = "sl_album_keys"
     fn info_request(key: u32) = "sl_info_request"
     fn info_text(which: u32, mut out: [u8]) -> u64 = "sl_info_text"

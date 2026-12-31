@@ -38,6 +38,7 @@ pub struct SavedPerson { pub id: u32, pub name: str, pub hidden: bool }
 /// A photo and when it was taken, in milliseconds since 1970; see `Stake`.
 pub struct SavedStake { pub photo: str, pub at: i64 }
 pub struct SavedHold { pub from: SavedStake, pub to: SavedStake, pub name: str, pub plain: bool, pub also: str }
+pub struct SavedPick { pub photos: Vec<SavedStake>, pub name: str, pub plain: bool }
 /// What the photos of the event that starts with `photo` show; see `Subject`.
 pub struct SavedSubject { pub photo: str, pub n: u64, pub text: str }
 
@@ -65,6 +66,8 @@ CREATE TABLE IF NOT EXISTS animal(photo TEXT NOT NULL, nth INTEGER NOT NULL, pet
 CREATE TABLE IF NOT EXISTS patch(id INTEGER PRIMARY KEY, photo TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS event_line(seq INTEGER PRIMARY KEY, photo TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS event_hold(seq INTEGER PRIMARY KEY, photo TEXT NOT NULL, at INTEGER NOT NULL, last TEXT NOT NULL, last_at INTEGER NOT NULL, name TEXT NOT NULL, plain INTEGER NOT NULL, also TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS event_pick(id INTEGER PRIMARY KEY, name TEXT NOT NULL, plain INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS event_pick_photo(seq INTEGER PRIMARY KEY, pick INTEGER NOT NULL, photo TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS subject(photo TEXT PRIMARY KEY NOT NULL, n INTEGER NOT NULL, text TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS taken(file TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
@@ -372,15 +375,20 @@ pub fn Store.drop_preset(mut s: Store, id: u32) needs { std.sys.Fs } fails { bsq
 // ---- events ----
 
 /// What the user corrected about events: lines, then holds.
-pub fn Store.ties(mut s: Store) -> (Vec<SavedStake>, Vec<SavedHold>) needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn Store.ties(mut s: Store) -> (Vec<SavedStake>, Vec<SavedHold>, Vec<SavedPick>) needs { std.sys.Fs } fails { bsqlite.Error } {
     let lines = s.db.query("SELECT photo, at FROM event_line ORDER BY seq")?
     let holds = s.db.query("SELECT photo, at, last, last_at, name, plain, also FROM event_hold ORDER BY seq")?
+    let picks: Vec<SavedPick> = []
+    for r in s.db.query("SELECT id, name, plain FROM event_pick ORDER BY id")?.rows {
+        let photos = s.db.query_params("SELECT photo, at FROM event_pick_photo WHERE pick = ? ORDER BY seq", [.Int(int_at(r, 0))])?
+        picks.push(SavedPick { photos: [SavedStake { photo: text_at(p, 0), at: int_at(p, 1) } for p in photos.rows], name: text_at(r, 1), plain: int_at(r, 2) == 1 })
+    }
     ([SavedStake { photo: text_at(r, 0), at: int_at(r, 1) } for r in lines.rows],
-        [SavedHold { from: SavedStake { photo: text_at(r, 0), at: int_at(r, 1) }, to: SavedStake { photo: text_at(r, 2), at: int_at(r, 3) }, name: text_at(r, 4), plain: int_at(r, 5) == 1, also: text_at(r, 6) } for r in holds.rows])
+        [SavedHold { from: SavedStake { photo: text_at(r, 0), at: int_at(r, 1) }, to: SavedStake { photo: text_at(r, 2), at: int_at(r, 3) }, name: text_at(r, 4), plain: int_at(r, 5) == 1, also: text_at(r, 6) } for r in holds.rows], picks)
 }
 
 /// Saves these in place of the ones before.
-pub fn Store.set_ties(mut s: Store, lines: [SavedStake], holds: [SavedHold]) needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn Store.set_ties(mut s: Store, lines: [SavedStake], holds: [SavedHold], picks: [SavedPick]) needs { std.sys.Fs } fails { bsqlite.Error } {
     s.db.transaction(|mut tx| {
         let _ = tx.exec("DELETE FROM event_line")?
         let _ = tx.exec("DELETE FROM event_hold")?
@@ -388,6 +396,13 @@ pub fn Store.set_ties(mut s: Store, lines: [SavedStake], holds: [SavedHold]) nee
         for h in holds {
             let _ = tx.exec_params("INSERT INTO event_hold(photo, at, last, last_at, name, plain, also) VALUES(?, ?, ?, ?, ?, ?, ?)",
                 [bsqlite.OwnedVal.text(h.from.photo), .Int(h.from.at), bsqlite.OwnedVal.text(h.to.photo), .Int(h.to.at), bsqlite.OwnedVal.text(h.name), .Int(if h.plain { 1 } else { 0 }), bsqlite.OwnedVal.text(h.also)])?
+        }
+        let _ = tx.exec("DELETE FROM event_pick")?
+        let _ = tx.exec("DELETE FROM event_pick_photo")?
+        for i in 0..picks.len() {
+            let id = i.to_i64() + 1
+            let _ = tx.exec_params("INSERT INTO event_pick(id, name, plain) VALUES(?, ?, ?)", [.Int(id), bsqlite.OwnedVal.text(picks[i].name), .Int(if picks[i].plain { 1 } else { 0 })])?
+            for x in picks[i].photos { let _ = tx.exec_params("INSERT INTO event_pick_photo(pick, photo, at) VALUES(?, ?, ?)", [.Int(id), bsqlite.OwnedVal.text(x.photo), .Int(x.at)])? }
         }
     })?
 }

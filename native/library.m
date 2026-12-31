@@ -19,7 +19,7 @@
 @public
     uint32_t aid;
     BOOL shared;
-    NSString *title;
+    NSString *lid, *title;
     NSData *keys;
 }
 @end
@@ -158,7 +158,8 @@ static void read_library(void) {
             }
             if (k) { uint32_t v = k.unsignedIntValue; [keys appendBytes:&v length:4]; }
         }
-        al->aid = id_for(g_album_id, c.localIdentifier);
+        al->lid = c.localIdentifier;
+        al->aid = id_for(g_album_id, al->lid);
         al->title = c.localizedTitle ?: @"Untitled";
         al->keys = keys;
         [albums addObject:al];
@@ -281,6 +282,7 @@ static BOOL read_stock(void) {
     for (NSString *t in @[@"Around home", @"Cities", @"Coast", @"Mountains and trails"]) {
         SLAlbum *al = [SLAlbum new];
         al->aid = (uint32_t)albums.count + 1;
+        al->lid = [@"stock/album/" stringByAppendingString:t];
         al->title = t;
         NSMutableData *keys = [NSMutableData new];
         for (uint32_t k = al->aid; k <= base.count; k += 4) [keys appendBytes:&k length:4];
@@ -290,6 +292,7 @@ static BOOL read_stock(void) {
     // Three more that are only in a shared album.
     SLAlbum *al = [SLAlbum new];
     al->aid = (uint32_t)albums.count + 1;
+    al->lid = @"stock/album/Family";
     al->title = @"Family";
     al->shared = YES;
     NSMutableData *keys = [NSMutableData new];
@@ -354,6 +357,11 @@ uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap) 
     if (!a) return 0;
     *out = (sl_album){a->aid, (uint32_t)(a->keys.length / 4), (uint32_t)sl_put_text(a->title, title, cap), a->shared};
     return 1;
+}
+
+uint64_t sl_album_lid(uint32_t ix, uint8_t *out, uint64_t cap) {
+    SLAlbum *a = album_at(ix);
+    return a ? sl_put_text(a->lid, out, cap) : 0;
 }
 
 uint64_t sl_album_keys(uint32_t ix, uint32_t *out, uint64_t cap) {
@@ -881,7 +889,7 @@ static void drop_stock(const uint32_t *keys, uint64_t n) {
         NSMutableArray<SLAlbum *> *albums = [NSMutableArray new];
         for (SLAlbum *a in g_albums) {
             SLAlbum *b = [SLAlbum new];
-            b->aid = a->aid; b->shared = a->shared; b->title = a->title;
+            b->aid = a->aid; b->shared = a->shared; b->lid = a->lid; b->title = a->title;
             NSMutableData *left = [NSMutableData new];
             const uint32_t *k = a->keys.bytes;
             for (NSUInteger i = 0; i < a->keys.length / 4; i++) if (![gone containsObject:@(k[i])]) [left appendBytes:&k[i] length:4];

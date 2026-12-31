@@ -1,0 +1,75 @@
+/// The Albums page: a cover for every album, and those the user keeps in the sidebar.
+namespace phos
+
+/// Tiles of the Albums page have keys from here on, those of albums made in Phos from `OWN_KEY` on. Photos' stay
+/// below, events' above.
+pub const ALBUM_KEY: u32 = 0x1000_0000
+pub const OWN_KEY: u32 = 0x1800_0000
+
+/// The list a tile of the page opens.
+pub fn album_source(tile: u32) -> Source { if tile >= OWN_KEY { .Own { id: tile - OWN_KEY } } else { .Album { id: tile - ALBUM_KEY } } }
+
+/// Where the album of a list is, in `State.own` when the first is true or else in `State.albums`.
+pub fn State.album_at(s: State, at: Source) -> Option<(bool, u64)> {
+    match at {
+        .Own { id } => if s.own_ix(id) is .Some(i) { .Some((true, i)) } else { .None }
+        .Album { id } => if s.album_ix(id) is .Some(i) { .Some((false, i)) } else { .None }
+        _ => .None
+    }
+}
+
+/// The page: a tile for each, and where each kind starts. Chooses the covers too.
+fn State.album_tiles(mut s: State) -> (Vec<u32>, Vec<u64>) {
+    let keys: Vec<u32> = []
+    let starts: Vec<u64> = []
+    for i in 0..s.own.len() {
+        if !std.text.contains(s.own[i].fold, s.query_fold) { continue }
+        if keys.is_empty() { starts.push(0) }
+        keys.push(OWN_KEY + s.own[i].id)
+        s.own[i].covers = s.album_covers(s.own[i].keys)
+    }
+    for shared in [false, true] {
+        let first = keys.len()
+        for i in 0..s.albums.len() {
+            if s.albums[i].shared != shared || !std.text.contains(s.albums[i].fold, s.query_fold) { continue }
+            if keys.len() == first { starts.push(first) }
+            keys.push(ALBUM_KEY + s.albums[i].id)
+            s.albums[i].covers = s.album_covers(s.albums[i].keys)
+        }
+    }
+    (keys, starts)
+}
+
+priv fn State.album_covers(s: State, keys: [u32]) -> Vec<u32> { s.covers_of([k for k in keys if s.asset(k) is .Some(_) && !s.archived(k)]) }
+
+pub fn albums_text(n: u64) -> str { if n == 1 { "1 album" } else { "${grouped(n)} albums" } }
+
+// ---- the sidebar ----
+
+/// What an album is pinned under. `id` of one in Photos only lasts until the app quits, `lid` for good.
+pub fn Album.pin(a: Album) -> str { if a.lid.is_empty() { "own/${a.id}" } else { "photos/${a.lid}" } }
+
+/// Whether the album of a list is in the sidebar.
+pub fn State.is_pinned(s: State, at: Source) -> bool {
+    let .Some((own, i)) = s.album_at(at) else { return false }
+    let pin = if own { s.own[i].pin() } else { s.albums[i].pin() }
+    s.pins.any { x => x == pin }
+}
+
+/// The lists of the pinned albums that are there, in the order they were pinned.
+pub fn State.pinned(s: State) -> Vec<Source> {
+    let out: Vec<Source> = []
+    for pin in s.pins {
+        for a in s.own { if a.pin() == pin { out.push(.Own { id: a.id }) } }
+        for a in s.albums { if a.pin() == pin { out.push(.Album { id: a.id }) } }
+    }
+    out
+}
+
+/// Puts the open album in the sidebar, or takes it out.
+fn State.flip_pin(mut s: State) {
+    let .Some((own, i)) = s.album_at(s.source) else { return }
+    let pin = if own { s.own[i].pin() } else { s.albums[i].pin() }
+    if s.is_pinned(s.source) { s.pins.retain { x => x != pin } } else { s.pins.push(move pin) }
+    s.todo.push(.SavePins)
+}

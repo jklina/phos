@@ -164,6 +164,11 @@ pub fn State.change_all(mut s: State, changes: [Change], back: bool, label: str)
                 if !back || !s.own[i].keys.is_empty() { continue }
                 // The boxes of an open "Add to album" stay with their albums.
                 s.checks = [s.checks[j] for j in 0..s.checks.len() if j != i]
+                let pin = "own/${c.id}"
+                if (s.pins.any { x => x == pin }) {
+                    s.pins.retain { x => x != pin }
+                    s.todo.push(.SavePins)
+                }
                 s.own.retain { a => a.id != c.id }
                 s.todo.push(.DropAlbum { id: c.id })
                 if s.source is .Own { id } && id == c.id { s.source = .All }
