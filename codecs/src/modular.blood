@@ -1,0 +1,151 @@
+/// What JPEG XL's lossless pictures and the averages of its lossy ones share: the tree that chooses contexts, and
+/// the predictor that weighs four guesses by how well they did nearby. After libjxl's context_predict.h.
+namespace codecs.modular
+
+/// A place where the tree splits by `property > value`, or a leaf with `property` -1, `value` the caller's
+/// number for it and `yes` the predictor.
+@derive(Copy)
+pub struct Node { pub property: i32, pub value: i32, pub yes: u32, pub no: u32 }
+
+pub const LEFT: u32 = 1
+pub const GRADIENT: u32 = 5
+pub const WEIGHTED: u32 = 6
+
+pub fn leaf(mut t: Vec<Node>, number: u32, predictor: u32) -> u32 {
+    t.push(Node { property: 0 - 1, value: number.to_i32(), yes: predictor, no: 0 })
+    (t.len() - 1).to_u32()
+}
+
+pub fn split(mut t: Vec<Node>, property: i32, value: i32, yes: u32, no: u32) -> u32 {
+    t.push(Node { property: property, value: value, yes: yes, no: no })
+    (t.len() - 1).to_u32()
+}
+
+/// A tree for one property with ascending `cuts`; its leaves are numbered upwards from `first`.
+pub fn ladder(mut t: Vec<Node>, property: i32, cuts: [i32], first: u32, predictor: u32) -> u32 {
+    if cuts.len() == 0 { return leaf(mut t, first, predictor) }
+    let at = cuts.len() / 2
+    let no = ladder(mut t, property, cuts[0..at], first, predictor)
+    let yes = ladder(mut t, property, cuts[at + 1..cuts.len()], first + at.to_u32() + 1, predictor)
+    split(mut t, property, cuts[at], yes, no)
+}
+
+@inline(always) @overflow(wrap)
+pub fn signed(v: i32) -> u32 { ((v << 1) ^ (v >> 31)).to_u32() }
+
+/// Saves the tree. The result has the context for each leaf's number.
+pub fn save(t: [Node], root: u32, leaves: u64, mut out: codecs.bits.Bits) -> Vec<u32> needs { std.tasks.Tasks } {
+    let context: Vec<u32> = Vec.filled(leaves, 0u32)
+    let next: u32 = 0
+    let tokens: Vec<u32> = []
+    let queue: Vec<u32> = [root]
+    let i: u64 = 0
+    while i < queue.len() {
+        let n = t[queue[i]]
+        i += 1
+        tokens.push(1 << 16 | (n.property + 1).to_u32())
+        if n.property < 0 {
+            context[n.value.to_u64()] = next
+            next += 1
+            tokens.push(2 << 16 | n.yes)
+            tokens.push(3 << 16); tokens.push(4 << 16); tokens.push(5 << 16)
+        } else {
+            tokens.push(signed(n.value))
+            queue.push(n.yes); queue.push(n.no)
+        }
+    }
+    let counts: Vec<u32> = Vec.filled(6 * codecs.ans.SYMBOLS, 0u32)
+    for x in tokens { counts[(x >> 16).to_u64() * codecs.ans.SYMBOLS + codecs.ans.symbol(x & 0xffff).to_u64()] += 1 }
+    let c = codecs.ans.code(counts, 6, mut out)
+    c.write(tokens, mut out)
+    context
+}
+
+/// 2^24 / (i + 1)
+priv fn parts() -> [u32; 64] {
+    let out = [0u32; 64]
+    for i in 0..64u32 { out[i] = (1u32 << 24) / (i + 1) }
+    out
+}
+
+/// The weighted predictor's memory of the row before and of this one.
+pub struct Weighted {
+    /// How far off each of the four guesses was, for four places at a time; a pixel's is added to its right neighbor's above.
+    up: Vec<[u32; 4]>, now: Vec<[u32; 4]>,
+    /// The result's own error, in 1/8.
+    off_up: Vec<i32>, off: Vec<i32>,
+    guesses: [i32; 4],
+    guess: i32,
+    part: [u32; 64],
+}
+
+pub fn Weighted.new(w: u64) -> Weighted {
+    Weighted { up: Vec.filled(w + 2, [0u32; 4]), now: Vec.filled(w + 2, [0u32; 4]), off_up: Vec.filled(w + 2, 0i32), off: Vec.filled(w + 2, 0i32), guesses: [0; 4], guess: 0, part: parts() }
+}
+
+@inline(always) @overflow(wrap)
+priv fn far(x: i32) -> i32 { (x ^ (x >> 31)) - (x >> 31) }
+
+/// Before every row but the first.
+pub fn Weighted.row(mut s: Weighted) {
+    std.mem.swap(mut s.up, mut s.now)
+    std.mem.swap(mut s.off_up, mut s.off)
+}
+
+/// The prediction from the neighbors, and the largest error near it, by which contexts are chosen.
+@inline(always) @overflow(wrap)
+pub fn Weighted.next(mut s: Weighted, x: u64, wide: u64, up: i32, left: i32, right_up: i32, left_up: i32) -> (i32, i32) {
+    let e = if x + 1 < wide { x + 1 } else { x }
+    let w = if x > 0 { x - 1 } else { x }
+    let a = s.up[x]; let b = s.up[e]; let c = s.up[w]
+    let weight = [0u32; 4]
+    let sum: u32 = 0
+    for i in 0..4u64 {
+        let bad = a[i] + b[i] + c[i]
+        let log = 31 - (bad + 1).leading_zeros()
+        let shift = if log > 5 { log - 5 } else { 0 }
+        weight[i] = 4 + (((if i == 0 { 13u32 } else { 12 }) * s.part[(bad >> shift) & 63]) >> shift)
+        sum += weight[i]
+    }
+    let n = up << 3; let l = left << 3; let ne = right_up << 3
+    let tw = if x == 0 { 0 } else { s.off[x - 1] }
+    let tn = s.off_up[x]
+    let tnw = s.off_up[w]
+    let tne = s.off_up[e]
+    let p = tw
+    if far(tn) > far(p) { p = tn }
+    if far(tnw) > far(p) { p = tnw }
+    if far(tne) > far(p) { p = tne }
+    s.guesses = [
+        l + ne - n,
+        n - (((tn + tw + tne) * 16) >> 5),
+        l - (((tn + tw + tnw) * 10) >> 5),
+        n - (((tnw + tn + tne) * 7) >> 5),
+    ]
+    let log = 31 - sum.leading_zeros()
+    let less: u32 = 0
+    let total: i32 = 0
+    for i in 0..4u64 {
+        let k = weight[i] >> (log - 4)
+        less += k
+        total += s.guesses[i] * k.to_i32()
+    }
+    total += (less >> 1).to_i32() - 1
+    let g = ((total.to_i64() * s.part[(less - 1) & 63].to_i64()) >> 24).to_i32()
+    if ((tn ^ tw) | (tn ^ tnw)) <= 0 {
+        g = std.num.max(std.num.min(l, std.num.min(ne, n)), std.num.min(std.num.max(l, std.num.max(ne, n)), g))
+    }
+    s.guess = g
+    ((g + 3) >> 3, p)
+}
+
+@inline(always) @overflow(wrap)
+pub fn Weighted.learn(mut s: Weighted, x: u64, value: i32) {
+    let v = value << 3
+    s.off[x] = s.guess - v
+    let e = [0u32; 4]
+    for i in 0..4u64 { e[i] = ((far(s.guesses[i] - v) + 3) >> 3).to_u32() }
+    s.now[x] = e
+    let r = s.up[x + 1]
+    s.up[x + 1] = [r[0] + e[0], r[1] + e[1], r[2] + e[2], r[3] + e[3]]
+}

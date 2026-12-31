@@ -1,0 +1,43 @@
+/// JPEG XL files.
+namespace codecs.jxl
+
+/// A JPEG XL file of 8-bit sRGB pixels, four bytes each, the fourth ignored. `exif`: a TIFF file with the photo's
+/// data, or empty.
+pub fn encode(px: [u8], w: u32, h: u32, stride: u64, quality: u32, exif: [u8]) -> Vec<u8>
+    needs { std.tasks.Tasks }
+    requires w > 0 && h > 0 && quality <= 100
+{
+    let b = codecs.bits.Bits.new(1 << 16)
+    b.put(0x0aff, 16)
+    b.put(0, 1)
+    size(mut b, h)
+    b.put(0, 3)
+    size(mut b, w)
+    b.put(1, 1)   // 8 bits, sRGB, saved in JPEG XL's own colors
+    b.put(1, 1)
+    b.align()
+    codecs.vardct.frame(px, w.to_u64(), h.to_u64(), stride, quality, mut b)
+    let data = b.done()
+    if exif.len() == 0 { data } else { boxed(data, exif) }
+}
+
+priv fn size(mut b: codecs.bits.Bits, n: u32) {
+    let v = (n - 1).to_u64()
+    if v < 512 { b.put(0, 2); b.put(v, 9) }
+    else if v < 8192 { b.put(1, 2); b.put(v, 13) }
+    else if v < 262_144 { b.put(2, 2); b.put(v, 18) }
+    else { b.put(3, 2); b.put(v, 30) }
+}
+
+/// The picture in a container with the photo's data.
+priv fn boxed(data: [u8], exif: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + exif.len() + 64)
+    out.push_bytes(b"\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a\x00\x00\x00\x14ftypjxl \x00\x00\x00\x00jxl ")
+    out.push_u32_be((exif.len() + 12).to_u32())
+    out.push_bytes(b"Exif\x00\x00\x00\x00")
+    out.push_bytes(exif)
+    out.push_u32_be((data.len() + 8).to_u32())
+    out.push_bytes(b"jxlc")
+    out.push_bytes(data)
+    out
+}

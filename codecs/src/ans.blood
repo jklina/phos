@@ -1,0 +1,491 @@
+/// JPEG XL's entropy coder: tokens with a context each, contexts grouped into at most 128 distributions, and
+/// asymmetric numeral systems (ANS) to write with them. After libjxl's enc_ans.cc.
+///
+/// A token is `context << 16 | value`. Values from 16 on are split into a symbol, which has the highest three bits,
+/// and the other bits as they are.
+namespace codecs.ans
+
+/// Symbols a value below 65,536 can give.
+pub const SYMBOLS: u64 = 64
+
+priv const FULL: u32 = 4096
+priv const MOST: u64 = 128
+
+@inline(always) @overflow(wrap)
+pub fn symbol(v: u32) -> u32 {
+    if v < 16 { v } else { let n = 31 - v.leading_zeros(); (n << 2) + ((v >> (n - 2)) & 3) }
+}
+
+/// One symbol in one distribution. `by`: 2^44 / `freq`, rounded up; `at`: where its places start in `places`.
+@derive(Copy)
+priv struct Sym { by: u64, freq: u32, at: u32 }
+
+pub struct Code {
+    map: Vec<u8>,
+    syms: Vec<Sym>,
+    places: Vec<u16>,
+}
+
+/// n * log2(n)
+@inline @overflow(wrap)
+priv fn n_log(logs: [f32], n: u32) -> f32 {
+    if n < 4096 { return logs[n] }
+    // 12 bits of it are exact enough.
+    let k = 20 - n.leading_zeros()
+    let f = (n >> k).to_f32()
+    n.to_f32() * (logs[n >> k] / f + k.to_f32())
+}
+
+priv fn table() -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(4096u64, 0.0f32)
+    for i in 1..4096u64 { out[i] = (i.to_f64() * std.f64.log2(i.to_f64())).to_f32() }
+    out
+}
+
+/// Bits that the counted symbols take with a distribution of their own.
+priv fn bits_of(logs: [f32], c: [u32]) -> f32 {
+    let sum: u32 = 0
+    let own: f32 = 0.0
+    for n in c { sum += n; own += n_log(logs, n) }
+    n_log(logs, sum) - own
+}
+
+/// Roughly what saving a distribution takes.
+priv fn header(c: [u32]) -> f32 {
+    let n: u32 = 0
+    for x in c { if x != 0 { n += 1 } }
+    if n <= 1 { 8.0 } else { 14.0 + 5.5 * n.to_f32() }
+}
+
+@inline(always)
+priv fn dot(a: [f32], b: [f32], n: u64) -> f32 {
+    let s = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < n {
+        s = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, i), s)
+        i += 8
+    }
+    std.simd.f32x8.reduce_add(s)
+}
+
+/// What each symbol costs with the distribution of `c`. Symbols it hasn't seen cost about 13 bits.
+priv fn prices(logs: [f32], c: [u32], mut out: [f32]) {
+    let sum: u32 = 0
+    for n in c { sum += n }
+    let all = if sum == 0 { 0.0f32 } else { n_log(logs, sum) / sum.to_f32() }
+    for i in 0..SYMBOLS {
+        out[i] = if c[i] == 0 { std.num.max(all + 2.0, 13.0f32) } else { std.num.min(all - n_log(logs, c[i]) / c[i].to_f32(), 12.0f32) }
+    }
+}
+
+/// For each context its group, numbered by first use, and the groups' counts.
+priv fn groups(counts: [u32], contexts: u64, logs: [f32]) -> (Vec<u8>, Vec<u32>) needs { std.tasks.Tasks } {
+    let map: Vec<u8> = Vec.filled(contexts, 0u8)
+    let used: Vec<u32> = []
+    let wide: u64 = 8
+    for i in 0..contexts {
+        let last: u64 = 0
+        let c: [u32] = counts[i * SYMBOLS..(i + 1) * SYMBOLS]
+        for s in 0..SYMBOLS { if c[s] != 0 { last = s + 1 } }
+        if last > 0 { used.push(i.to_u32()); wide = std.num.max(wide, (last + 7) / 8 * 8) }
+    }
+    let m = used.len()
+    if m == 0 { return (map, Vec.filled(SYMBOLS, 0u32)) }
+    let a: Vec<f32> = Vec.filled(m * SYMBOLS, 0.0f32)
+    let own: Vec<f32> = Vec.filled(m, 0.0f32)
+    let far: Vec<f32> = Vec.filled(m, 1.0e30f32)
+    let first: u64 = 0
+    let largest: u32 = 0
+    for i in 0..m {
+        let c: [u32] = counts[used[i].to_u64() * SYMBOLS..(used[i].to_u64() + 1) * SYMBOLS]
+        let sum: u32 = 0
+        for s in 0..SYMBOLS { a[i * SYMBOLS + s] = c[s].to_f32(); sum += c[s] }
+        own[i] = bits_of(logs, c)
+        if sum > largest { largest = sum; first = i }
+    }
+    // Starts with the largest, then always takes the one that fits those so far worst.
+    let sums: Vec<u32> = []
+    let price: Vec<f32> = Vec.filled(MOST * SYMBOLS, 0.0f32)
+    let k: u64 = 0
+    while k < MOST {
+        let from = used[first].to_u64() * SYMBOLS
+        for s in 0..SYMBOLS { sums.push(counts[from + s]) }
+        prices(logs, counts[from..from + SYMBOLS], mut price[k * SYMBOLS..(k + 1) * SYMBOLS])
+        k += 1
+        let worst: f32 = 0.0
+        for i in 0..m {
+            let d = dot(a[i * SYMBOLS..(i + 1) * SYMBOLS], price[(k - 1) * SYMBOLS..k * SYMBOLS], wide) - own[i]
+            if d < far[i] { far[i] = d }
+            if far[i] > worst { worst = far[i]; first = i }
+        }
+        if worst < 48.0 { break }
+    }
+    let to: Vec<u8> = Vec.filled(m, 0u8)
+    for _ in 0..4 {
+        let a_: [f32] = a[..]
+        let price_: [f32] = price[..]
+        std.tasks.par_for_chunks_mut(mut to[..], 64) { at, part =>
+            let last: u64 = MOST
+            for j in 0..part.len() {
+                let i = at * 64 + j
+                let least: f32 = 1.0e30
+                for g in 0..k {
+                    // Another group than the last context's has to be said.
+                    let d = dot(a_[i * SYMBOLS..(i + 1) * SYMBOLS], price_[g * SYMBOLS..(g + 1) * SYMBOLS], wide) + (if g == last { 0.0 } else { 5.0 })
+                    if d < least { least = d; part[j] = g.to_u8() }
+                }
+                last = part[j].to_u64()
+            }
+        }
+        std.slice.fill(mut sums[..], 0u32)
+        for i in 0..m {
+            let from = used[i].to_u64() * SYMBOLS
+            let into = to[i].to_u64() * SYMBOLS
+            for s in 0..wide { sums[into + s] += counts[from + s] }
+        }
+        for g in 0..k { prices(logs, sums[g * SYMBOLS..(g + 1) * SYMBOLS], mut price[g * SYMBOLS..(g + 1) * SYMBOLS]) }
+    }
+    // Joins two as long as that saves more than it costs.
+    let into: Vec<u64> = Vec.with_capacity(k)
+    let cost: Vec<f32> = Vec.with_capacity(k)
+    for g in 0..k {
+        into.push(g)
+        let c: [u32] = sums[g * SYMBOLS..(g + 1) * SYMBOLS]
+        cost.push(bits_of(logs, c) + header(c))
+    }
+    let gain: Vec<f32> = Vec.filled(k * k, 0.0f32)
+    for g in 0..k { for h in 0..g { gain[g * k + h] = joined(logs, sums, cost, g, h) } }
+    loop {
+        let best: f32 = 0.0
+        let pair: (u64, u64) = (0, 0)
+        for g in 0..k { for h in 0..g { if gain[g * k + h] > best { best = gain[g * k + h]; pair = (g, h) } } }
+        if best <= 0.0 { break }
+        let (g, h) = pair
+        for s in 0..SYMBOLS { let n = sums[g * SYMBOLS + s]; sums[h * SYMBOLS + s] += n; sums[g * SYMBOLS + s] = 0 }
+        for i in 0..k { if into[i] == g { into[i] = h } }
+        let c: [u32] = sums[h * SYMBOLS..(h + 1) * SYMBOLS]
+        cost[h] = bits_of(logs, c) + header(c)
+        for i in 0..k {
+            if i < g { gain[g * k + i] = 0.0 }
+            if i > g { gain[i * k + g] = 0.0 }
+            if into[i] != i || i == h { continue }
+            gain[std.num.max(i, h) * k + std.num.min(i, h)] = joined(logs, sums, cost, i, h)
+        }
+    }
+    // Contexts that never occur go with the one before.
+    let number: Vec<u64> = Vec.filled(k, 999u64)
+    let out: Vec<u32> = []
+    let next: u64 = 0
+    let last: u8 = 0
+    let i: u64 = 0
+    for c in 0..contexts {
+        if i < m && used[i].to_u64() == c {
+            let g = into[to[i].to_u64()]
+            if number[g] == 999 {
+                number[g] = next
+                next += 1
+                for s in 0..SYMBOLS { out.push(sums[g * SYMBOLS + s]) }
+            }
+            last = number[g].to_u8()
+            i += 1
+        }
+        map[c] = last
+    }
+    (map, out)
+}
+
+/// What joining two groups saves.
+priv fn joined(logs: [f32], sums: [u32], cost: [f32], g: u64, h: u64) -> f32 {
+    let c = [0u32; 64]
+    for s in 0..SYMBOLS { c[s] = sums[g * SYMBOLS + s] + sums[h * SYMBOLS + s] }
+    cost[g] + cost[h] - bits_of(logs, c) - header(c)
+}
+
+/// A number up to 255.
+priv fn small(mut out: codecs.bits.Bits, n: u64) {
+    if n == 0 { out.put(0, 1); return }
+    let k = 63 - n.leading_zeros()
+    out.put(1, 1)
+    out.put(k, 3)
+    out.put(n - (1u64 << k), k)
+}
+
+/// How many of the bits below the highest are saved.
+priv fn exact(log: u32, shift: u32) -> u32 {
+    let less = (12 - log) >> 1
+    if less >= shift { 0 } else { std.num.min(log, shift - less) }
+}
+
+@inline(always)
+priv fn top(x: u32) -> u32 { 31 - x.leading_zeros() }
+
+priv const WIDTHS: [u8; 14] = [5, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 6, 7, 7]
+priv const WIDTH_CODES: [u8; 14] = [17, 11, 15, 3, 9, 7, 4, 2, 5, 6, 0, 33, 1, 65]
+
+/// Scales counts so that they add up to 4,096, and saves them; gives the scaled ones.
+priv fn saved(logs: [f32], c: [u32], mut out: codecs.bits.Bits) -> [u32; 64] {
+    let n: u64 = 0
+    let some: Vec<u64> = []
+    let sum: u64 = 0
+    for s in 0..SYMBOLS { if c[s] != 0 { n = s + 1; some.push(s); sum += c[s].to_u64() } }
+    let r = [0u32; 64]
+    out.room(512)
+    if some.len() <= 1 {
+        let s = if some.len() == 0 { 0u64 } else { some[0] }
+        r[s] = FULL
+        out.put(1, 1); out.put(0, 1)
+        small(mut out, s)
+        return r
+    }
+    if some.len() == 2 {
+        let x = std.num.clamp((c[some[0]].to_u64() * 4096 + sum / 2) / sum, 1, 4095).to_u32()
+        r[some[0]] = x; r[some[1]] = FULL - x
+        out.put(1, 1); out.put(1, 1)
+        small(mut out, some[0]); small(mut out, some[1])
+        out.put(x.to_u64(), 12)
+        return r
+    }
+    let least: f32 = 1.0e30
+    let best = codecs.bits.Bits.new(0)
+    for shift in [12u32, 9, 7, 5, 3, 0] {
+        let (x, rest) = scaled(logs, c, n, sum, shift)
+        if x[rest] == 0 { continue }
+        let b = codecs.bits.Bits.new(512)
+        distribution(x, n, rest, shift, mut b)
+        let cost: f32 = b.len().to_f32()
+        for s in some { cost += c[s].to_f32() * (12.0 - logs[x[s]] / x[s].to_f32()) }
+        if cost < least { least = cost; r = x; best = b }
+    }
+    out.join(best)
+    r
+}
+
+/// The scaled counts, rounded to what `shift` can say, and which of them is what's left of 4,096.
+priv fn scaled(logs: [f32], c: [u32], n: u64, sum: u64, shift: u32) -> ([u32; 64], u64) {
+    let x = [0u32; 64]
+    let rest: u64 = 0
+    let left: i32 = 4096
+    for s in 0..n {
+        if c[s] == 0 { continue }
+        if c[s] > c[rest] { rest = s }
+        let t = std.num.clamp((c[s].to_u64() * 4096 + sum / 2) / sum, 1, 4095).to_u32()
+        let drop = top(t) - exact(top(t), shift)
+        x[s] = std.num.min(((t + ((1u32 << drop) >> 1)) >> drop) << drop, 4095u32)
+        if x[s] == 4095 { x[s] = (4095u32 >> drop) << drop }
+        left -= x[s].to_i32()
+    }
+    left += x[rest].to_i32()
+    // Moves a step between one of the others and the rest where that helps most.
+    for _ in 0..200 {
+        let best: f32 = 0.0
+        let at: u64 = 64
+        let to: u32 = 0
+        let big = c[rest].to_f32()
+        for s in 0..n {
+            if x[s] == 0 || s == rest { continue }
+            let step = 1u32 << (top(x[s]) - exact(top(x[s]), shift))
+            // Down, over a power of two as well.
+            if x[s] > 1 {
+                let low = x[s] - 1
+                let drop = top(low) - exact(top(low), shift)
+                let y = (low >> drop) << drop
+                let g = if left < 1 { 1.0e20f32 / (c[s].to_f32() + 1.0) * x[s].to_f32() }
+                    else { big * (log(logs, left.to_u32() + x[s] - y) - log(logs, left.to_u32())) - c[s].to_f32() * (log(logs, x[s]) - log(logs, y)) }
+                if g > best { best = g; at = s; to = y }
+            }
+            if left > step.to_i32() && x[s] + step < 4096 {
+                let y = x[s] + step
+                let g = c[s].to_f32() * (log(logs, y) - log(logs, x[s])) - big * (log(logs, left.to_u32()) - log(logs, left.to_u32() - step))
+                if g > best { best = g; at = s; to = y }
+            }
+        }
+        if at == 64 || best < 0.5 { break }
+        left += x[at].to_i32() - to.to_i32()
+        x[at] = to
+    }
+    if left < 1 { x[rest] = 0; return (x, rest) }
+    // The rest must be the first of the longest.
+    for s in 0..rest {
+        if x[s] >= 2048 { x[rest] = x[s]; x[s] = left.to_u32(); return (x, s) }
+    }
+    x[rest] = left.to_u32()
+    (x, rest)
+}
+
+@inline(always)
+priv fn log(logs: [f32], n: u32) -> f32 { if n >= 4096 { 12.0 } else { logs[n] / n.to_f32() } }
+
+priv fn distribution(x: [u32; 64], n: u64, rest: u64, shift: u32, mut out: codecs.bits.Bits) {
+    out.put(0, 2)
+    let method = std.num.min(shift, 11) + 1
+    let log = top(method)
+    out.put((1u64 << log.to_u64()) - 1, log.to_u64())
+    if log != 3 { out.put(0, 1) }
+    out.put((method - (1u32 << log)).to_u64(), log.to_u64())
+    small(mut out, n - 3)
+    let same = [0u64; 65]
+    let last: u64 = 0
+    for i in 1..n + 1 {
+        if i == n || i == rest || i == rest + 1 || x[i] != x[last] { same[last] = i - last; last = i }
+    }
+    let width = [0u32; 64]
+    let longest: u32 = 10
+    for i in 0..n {
+        if i != rest && x[i] > 0 { width[i] = top(x[i]) + 1; longest = std.num.max(longest, width[i] + (if i < rest { 1 } else { 0 })) }
+    }
+    width[rest] = longest
+    let i: u64 = 0
+    while i < n {
+        out.put(WIDTH_CODES[width[i]].to_u64(), WIDTHS[width[i]].to_u64())
+        if same[i] >= 5 {
+            out.put(65, 7)
+            small(mut out, same[i] - 5)
+            i += same[i] - 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < n {
+        if width[i] > 1 && i != rest {
+            let keep = exact(width[i] - 1, shift)
+            let drop = width[i] - 1 - keep
+            out.put(((x[i] >> drop) - (1u32 << keep)).to_u64(), keep.to_u64())
+        }
+        if same[i] >= 5 { i += same[i] - 1 }
+        i += 1
+    }
+}
+
+/// Which places of the 4,096 are each symbol's, as the decoder's alias table has them.
+priv fn placed(x: [u32; 64], log_size: u64, mut syms: [Sym], mut places: [u16], base: u32) {
+    let size = 1u64 << log_size
+    let each = FULL >> log_size.to_u32()
+    let at: u32 = 0
+    for s in 0..SYMBOLS {
+        syms[s] = Sym { by: if x[s] == 0 { 0 } else { ((1u64 << 44) + x[s].to_u64() - 1) / x[s].to_u64() }, freq: x[s], at: base + at }
+        if x[s] == FULL { for i in 0..4096u64 { places[i] = i.to_u16() }; syms[s].at = base; return }
+        at += x[s]
+    }
+    let cut = [0u32; 256]; let other = [0u64; 256]; let from = [0u32; 256]
+    let over: Vec<u64> = []
+    let under: Vec<u64> = []
+    for i in 0..size {
+        cut[i] = if i < SYMBOLS { x[i] } else { 0 }
+        if cut[i] > each { over.push(i) } else if cut[i] < each { under.push(i) }
+    }
+    while over.len() > 0 {
+        let o = over.pop() ?? 0
+        let u = under.pop() ?? 0
+        cut[o] -= each - cut[u]
+        other[u] = o
+        from[u] = cut[o]
+        if cut[o] < each { under.push(o) } else if cut[o] > each { over.push(o) }
+    }
+    for i in 0..size {
+        for p in 0..each {
+            let whole = cut[i] == each
+            let (s, offset) = if whole || p < cut[i] { (i, p) } else { (other[i], from[i] - cut[i] + p) }
+            places[(syms[s].at - base + offset).to_u64()] = (i.to_u32() * each + p).to_u16()
+        }
+    }
+}
+
+/// Makes a code for tokens counted by context and symbol, and saves it.
+pub fn code(counts: [u32], contexts: u64, mut out: codecs.bits.Bits) -> Code needs { std.tasks.Tasks } {
+    let logs = table()
+    out.room(1 << 16)
+    out.put(0, 1)   // nothing about repeats
+    code_with(counts, contexts, logs, mut out)
+}
+
+/// Saves a list of which group each of some things is in.
+pub fn map(of: [u8], groups: u64, mut out: codecs.bits.Bits) needs { std.tasks.Tasks } { save_map(of, groups, table(), mut out) }
+
+priv fn code_with(counts: [u32], contexts: u64, logs: [f32], mut out: codecs.bits.Bits) -> Code needs { std.tasks.Tasks } {
+    let (map, sums) = groups(counts, contexts, logs)
+    let k = sums.len() / SYMBOLS
+    if contexts > 1 { save_map(map, k, logs, mut out) }
+    let last: u64 = 0
+    for i in 0..sums.len() { if sums[i] != 0 { last = std.num.max(last, i % SYMBOLS) } }
+    let log_size: u64 = if last < 32 { 5 } else { 6 }
+    out.room(k * 600 + 64)
+    out.put(0, 1)
+    out.put(log_size - 5, 2)
+    for _ in 0..k { out.put(4, 3); out.put(2, 3); out.put(0, 2) }
+    let c = Code { map: map, syms: Vec.filled(k * SYMBOLS, Sym { by: 0, freq: 0, at: 0 }), places: Vec.filled(k * 4096, 0u16) }
+    for g in 0..k {
+        let x = saved(logs, sums[g * SYMBOLS..(g + 1) * SYMBOLS], mut out)
+        placed(x, log_size, mut c.syms[g * SYMBOLS..(g + 1) * SYMBOLS], mut c.places[g * 4096..(g + 1) * 4096], (g * 4096).to_u32())
+    }
+    c
+}
+
+/// Which distribution each context has. The most recent ones get the lowest numbers.
+priv fn save_map(map: [u8], k: u64, logs: [f32], mut out: codecs.bits.Bits) needs { std.tasks.Tasks } {
+    out.room(map.len() * 2 + 4096)
+    if k == 1 { out.put(1, 1); out.put(0, 2); return }
+    if k <= 8 && map.len() <= 64 {
+        let n: u64 = if k <= 2 { 1 } else if k <= 4 { 2 } else { 3 }
+        out.put(1, 1); out.put(n, 2)
+        for m in map { out.put(m.to_u64(), n) }
+        return
+    }
+    let recent = [0u8; 256]
+    for i in 0..256u64 { recent[i] = i.to_u8() }
+    let tokens: Vec<u32> = Vec.with_capacity(map.len())
+    let counts = [0u32; 64]
+    for m in map {
+        let at: u64 = 0
+        while recent[at] != m { at += 1 }
+        let i = at
+        while i > 0 { recent[i] = recent[i - 1]; i -= 1 }
+        recent[0] = m
+        tokens.push(at.to_u32())
+        counts[symbol(at.to_u32())] += 1
+    }
+    out.put(0, 1); out.put(1, 1); out.put(0, 1)
+    let c = code_with(counts, 1, logs, mut out)
+    c.write(tokens, mut out)
+}
+
+/// The tokens' bits. ANS writes the last one first, so they're put together from the end.
+@overflow(wrap)
+pub fn Code.write(c: Code, tokens: [u32], mut out: codecs.bits.Bits) {
+    let room = tokens.len() * 4 + 16
+    let buf: Vec<u8> = Vec.filled(room, 0u8)
+    let at = room
+    let acc: u64 = 0
+    let have: u64 = 0
+    let state: u64 = 0x130000
+    let map: [u8] = c.map[..]; let syms: [Sym] = c.syms[..]; let places: [u16] = c.places[..]
+    let i = tokens.len()
+    while i > 0 {
+        i -= 1
+        let t = tokens[i]
+        let v = t & 0xffff
+        let s = symbol(v)
+        let y = syms[map[t >> 16].to_u64() * SYMBOLS + s.to_u64()]
+        if v >= 16 {
+            let n = (29 - v.leading_zeros()).to_u64()
+            acc = (acc << n) | (v.to_u64() & ((1u64 << n) - 1))
+            have += n
+        }
+        let f = y.freq.to_u64()
+        if (state >> 20) >= f {
+            acc = (acc << 16) | (state & 0xffff)
+            have += 16
+            state = state >> 16
+        }
+        let q = (state * y.by) >> 44
+        state = (q << 12) + places[y.at.to_u64() + (state - q * f)].to_u64()
+        if have >= 32 {
+            have -= 32
+            at -= 4
+            std.bytes.store_u32_le_slice(mut buf[..], at, (acc >> have).to_u32())
+        }
+    }
+    out.room(room - at + 16)
+    out.put(state, 32)
+    out.put(acc & ((1u64 << have) - 1), have)
+    while at + 4 <= room { out.put(std.bytes.load_u32_le(buf, at).to_u64(), 32); at += 4 }
+}
