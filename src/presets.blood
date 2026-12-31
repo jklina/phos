@@ -447,6 +447,7 @@ pub fn State.end_import(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let added = std.mem.take(mut s.intake.added)
     let photos = s.intake.new.len()
     s.intake.busy = false
+    s.imported(s.intake.new.clone())
     s.intake.show = s.intake.new.clone()
     s.show_added()
     let notes = false

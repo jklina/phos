@@ -12,18 +12,24 @@ pub const YEAR_H: f32 = 34.0
 pub const COVER_GAP: f32 = 14.0
 priv const COVER_W: f32 = 240.0
 
+/// The row of a month's everyday photos: how high, the space to the next, what is said at its left and right, and
+/// the space between its photos.
+pub const STRIP_H: f32 = 64.0
+pub const STRIP_UNDER: f32 = 28.0
+pub const STRIP_NAME: f32 = 168.0
+pub const STRIP_MORE: f32 = 90.0
+pub const STRIP_GAP: f32 = 4.0
+
 /// Photos `first..end` of the shown list, `y` down from the top, `h` tall without the line below. `head` is the
-/// room above them, for a heading.
+/// room above them, for a heading, and `under` what is between them and the next row.
 @derive(Copy, Eq, Show)
-pub struct Row { pub first: u64, pub end: u64, pub y: f64, pub h: f32, pub head: f32 = 0.0 }
+pub struct Row { pub first: u64, pub end: u64, pub y: f64, pub h: f32, pub head: f32 = 0.0, pub under: f32 = 0.0 }
 
 pub struct Grid {
     pub rows: Vec<Row> = []
     /// Width over height of each shown photo.
     pub ratios: Vec<f32> = []
     pub height: f64 = 0.0
-    /// What is under each row, down to the next.
-    pub under: f32 = 38.0
 }
 
 /// Width over height, kept sane for damaged files and extreme panoramas.
@@ -44,16 +50,17 @@ pub fn Grid.days(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) 
     Grid.stacked(rows_of(ratios, width, target, starts), move ratios, PHOTO_GAP, starts)
 }
 
-/// Puts rows under each other, `under` apart, with room for a heading above those that begin at one of `heads`.
+/// Puts rows under each other, `under` apart unless they say otherwise, with room for a heading above those that begin at one of `heads`.
 priv fn Grid.stacked(move rows: Vec<Row>, move ratios: Vec<f32>, under: f32, heads: [u64]) -> Grid {
-    let g = Grid { ratios, under }
+    let g = Grid { ratios }
     let next: u64 = 0
     for row in rows {
         let x = row
         while next < heads.len() && heads[next] < x.first { next += 1 }
         if next < heads.len() && heads[next] == x.first { x.head = YEAR_H }
+        if x.under == 0.0 { x.under = under }
         x.y = g.height
-        g.height += g.tall(x).to_f64()
+        g.height += x.tall().to_f64()
         g.rows.push(x)
     }
     g
@@ -84,26 +91,37 @@ priv fn rows_of(ratios: [f32], width: f32, target: f32, starts: [u64]) -> Vec<Ro
     rows
 }
 
-/// Covers of `n` events, all the same size, with a heading and a new row at each of `starts`.
-pub fn Grid.covers(n: u64, width: f32, starts: [u64]) -> Grid {
-    if width <= 0.0 { return Grid { under: COVER_UNDER } }
+/// Covers of `n` events, all the same size, with a heading and a new row at each of `starts`. Those in `strips`,
+/// in order, are everyday photos instead: a thin row each.
+pub fn Grid.covers(n: u64, width: f32, starts: [u64], strips: [u64]) -> Grid {
+    if width <= 0.0 { return Grid {} }
     let across = std.num.max(std.f32.floor((width + COVER_GAP) / (COVER_W + COVER_GAP)), 1.0)
     // A little less, or rounding could make a row too wide.
     let w = std.num.max((width + COVER_GAP) / across - COVER_GAP - 0.01, 1.0)
     let h = std.f32.round(w * 0.63)
     let rows: Vec<Row> = []
+    let ratios = Vec.filled<f32>(n, w / h)
     let first: u64 = 0
+    let next: u64 = 0
     while first < n {
+        if next < strips.len() && strips[next] == first {
+            ratios[first] = width / STRIP_H
+            rows.push(Row { first, end: first + 1, y: 0.0, h: STRIP_H, under: STRIP_UNDER })
+            first += 1
+            next += 1
+            continue
+        }
         let end = std.num.min(first + across.to_u64(), n)
+        if next < strips.len() { end = std.num.min(end, strips[next]) }
         for x in starts { if x > first && x < end { end = x } }
         rows.push(Row { first, end, y: 0.0, h })
         first = end
     }
-    Grid.stacked(move rows, Vec.filled<f32>(n, w / h), COVER_UNDER, starts)
+    Grid.stacked(move rows, move ratios, COVER_UNDER, starts)
 }
 
 /// How tall a row is with what is above and under it.
-pub fn Grid.tall(g: Grid, row: Row) -> f32 { row.head + row.h + g.under }
+pub fn Row.tall(row: Row) -> f32 { row.head + row.h + row.under }
 
 /// The row that offset `y` falls in, or the nearest one; 0 when there are none.
 pub fn Grid.row_at(g: Grid, y: f64) -> u64 {
@@ -139,7 +157,7 @@ pub fn Grid.max_scroll(g: Grid, view: f64) -> f64 { std.num.max(0.0, g.height - 
 pub fn Grid.reveal(g: Grid, r: u64, top: f64, view: f64) -> f64 {
     if r >= g.rows.len() { return top }
     let row = g.rows[r]
-    let bottom = row.y + g.tall(row).to_f64()
+    let bottom = row.y + row.tall().to_f64()
     let to = if row.y < top { row.y } else if bottom > top + view { std.num.min(row.y, bottom - view) } else { top }
     std.num.clamp(to, 0.0, g.max_scroll(view))
 }

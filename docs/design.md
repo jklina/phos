@@ -57,7 +57,7 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 | Presets | list 348 wide, two tiles across with 12 between |
 | Histogram | 92 high |
 | Grid | 8 between photos, 12 between rows, 26 for the line under each photo |
-| Events | covers at least 240 wide, 14 apart, 0.63 as high, 3 between their photos; 62 under each for two lines and space; 34 for a year |
+| Events | covers at least 240 wide, 14 apart, 0.63 as high, 3 between their photos; 62 under each for two lines and space; 34 for a year. A month's everyday photos: a row of squares 64 high, 4 apart, 28 under it, 168 at the left for its name |
 | Stage | 20 of space around the photo |
 | Progress mark | 16 across, between name and count: a ring of 2 that fills, with a pause sign when paused; ten dots while a group waits |
 | Section heading | 40 high |

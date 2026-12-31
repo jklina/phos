@@ -38,6 +38,8 @@ pub enum Source {
     Picks
     Rejected
     Archived
+    /// What Phos added to Apple Photos the last time.
+    Latest
     /// Pictures that are there more than once.
     Duplicates
     /// Shots of the same scene, taken one after the other.
@@ -158,6 +160,8 @@ pub enum Todo {
     StopTaking
     /// Saves that a photo was imported, by `sl_shot_text`.
     SaveTaken { seen: str }
+    /// Saves `State.latest`.
+    SaveLatest
     WipeShots { camera: u32, keys: Vec<u32> }
     Eject { id: u32 }
     /// Saves what the user chose for a camera.
@@ -395,6 +399,9 @@ pub struct State {
     pub toast: str = ""
     pub toast_n: u32 = 0
     pub toast_show: Shows = .None
+    /// What the last import added, and how many of those are still there.
+    pub latest: Vec<u32> = []
+    pub latest_n: u64 = 0
     /// Shown until it stops being true, such as when changes can't be saved.
     pub trouble: str = ""
     pub prefs_n: u32 = 0
@@ -535,6 +542,7 @@ pub fn State.title(s: State) -> str {
         .Duplicates => "Duplicates"
         .Similar => "Similar shots"
         .Screenshots => "Screenshots"
+        .Latest => "Last import"
         .People => "People"
         .Person { id } => s.people.name(id)
         .Pets => "Pets"
@@ -605,6 +613,7 @@ fn State.refilter(mut s: State) {
         .Own { id } => if s.own_ix(id) is .Some(i) { positions(s.own[i].keys, s.at.len()) } else { [] }
         .Event { .. } => if s.event() is .Some(i) { positions(s.events.list[i].keys, s.at.len()) } else { [] }
         .Tag { id } => if s.tag_ix(id) is .Some(i) { positions(s.tags[i].keys, s.at.len()) } else { [] }
+        .Latest => positions(s.latest, s.at.len())
         _ => []
     }
     let found = s.search()
@@ -623,6 +632,7 @@ fn State.refilter(mut s: State) {
             .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => with[key.to_u64()]
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } | .Event { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
+            .Latest => member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
             .Rejected => s.mark(key).flag is .Reject
             .Edited => s.is_edited(key)
@@ -722,6 +732,7 @@ fn State.recount(mut s: State) {
     let edited: u64 = 0
     for key in s.edits.keys_view() { if s.is_edited(key) && s.asset(key) is .Some(_) && !s.archived(key) { edited += 1 } }
     s.edited = edited
+    s.count_latest()
     s.count_people()
     s.count_pets()
     // Only the page needs the covers.
@@ -746,7 +757,7 @@ priv fn State.anchor(s: State) -> (u32, f64) {
     if s.scroll <= 0.0 || s.grid.rows.is_empty() { return (0, 0.0) }
     let row = s.grid.rows[s.grid.row_at(s.scroll)]
     if row.first >= s.shown.len() { return (0, 0.0) }
-    (s.shown[row.first], (s.scroll - row.y) / s.grid.tall(row).to_f64())
+    (s.shown[row.first], (s.scroll - row.y) / row.tall().to_f64())
 }
 
 /// Lays the grid out again, keeping the photo at the top where it is.
@@ -776,7 +787,7 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
     let w = s.grid_w()
     s.grid = match s.source {
         .Camera { .. } => Grid.days(move ratios, w, s.target, s.starts)
-        .Events => Grid.covers(s.shown.len(), w, s.starts)
+        .Events => Grid.covers(s.shown.len(), w, s.starts, [i for i in 0..s.shown.len() if s.is_strip(s.shown[i])])
         .People | .Pets => Grid.sets(move ratios, w, person_w(w), s.starts)
         _ => Grid.sets(move ratios, w, s.target, s.starts)
     }
@@ -784,7 +795,7 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
         let row = s.grid.rows[s.grid.row_of(i)]
-        to = row.y + part * s.grid.tall(row).to_f64()
+        to = row.y + part * row.tall().to_f64()
     } else if hold >= EVENT_KEY && s.on_tiles() { to = s.scroll }
     s.scroll = std.num.clamp(to, 0.0, s.grid.max_scroll(s.grid_h().to_f64()))
 }
@@ -833,7 +844,7 @@ fn State.start_over(mut s: State) {
     s.relayout_at(0, 0.0)
 }
 
-priv fn State.clear_filters(mut s: State) {
+fn State.clear_filters(mut s: State) {
     s.min_stars = 0
     s.flag_by = .Any
     s.query = ""
@@ -889,6 +900,19 @@ pub fn State.set_library(mut s: State, move assets: Vec<Asset>, move albums: Vec
 }
 
 // ---- selection ----
+
+/// Remembers what an import added. One that added nothing leaves the one before.
+pub fn State.imported(mut s: State, keys: [u32]) {
+    if keys.is_empty() { return }
+    s.latest = keys.to_vec()
+    s.count_latest()
+    s.todo.push(.SaveLatest)
+}
+
+fn State.count_latest(mut s: State) {
+    s.latest_n = 0
+    for k in s.latest { if s.asset(k) is .Some(_) && !s.archived(k) { s.latest_n += 1 } }
+}
 
 /// Selects the photos that were just added, once all of them are in the library.
 fn State.show_added(mut s: State) {

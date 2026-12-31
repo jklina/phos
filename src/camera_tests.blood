@@ -69,12 +69,14 @@ test "importing goes one by one, oldest first, and asks nothing when deleting is
     assert next_take(mut s) == 0 && s.haul_done() && s.cams.list[0].fresh == 0
     tell(mut s, .Camera { do: .End })
     assert s.dialog is .None && s.toast == "Imported 5 photos from EOS R6" && s.toast_show is .Taken && s.shown.is_empty()
+    assert s.latest.len() == 5 && s.todo.contains(.SaveLatest)
     assert asked_to_wipe(mut s).is_empty()
-    // Show waits for the library to have them.
+    // They show up once the library has them.
+    s.todo.clear()
     tell(mut s, .Camera { do: .Show })
-    assert s.source is .Camera { .. }
+    assert s.source is .Latest && s.shown.is_empty() && s.latest_n == 0
     s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..15], [])
-    assert s.source is .All && s.picked.len() == 5
+    assert s.shown.len() == 5 && s.latest_n == 5
 }
 
 test "only what was imported just now, and may go, is offered for deleting, and only after a yes" {

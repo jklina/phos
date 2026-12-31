@@ -72,7 +72,7 @@ test "a party, everyday photos and a trip are told apart" {
         assert told(s) == "Kyoto and Tokyo, June 10–14: 52 / Lisbon, June 6: 40 / Everyday, June 2026: 6 / Everyday, May 2026: 4 / Everyday, April 2026: 4"
         // The Events page has a tile for each, and the year above the first.
         s.visit(.Events)
-        assert s.shown.len() == 5 && s.starts == [0u64].to_vec() && s.events.n == 5 && s.picked.is_empty() && s.title() == "Events"
+        assert s.shown.len() == 5 && s.starts == [0u64].to_vec() && s.events.n == 2 && s.picked.is_empty() && s.title() == "Events"
         assert s.events.list[0].covers.len() == 3 && s.grid.rows[0].head == YEAR_H
         tell_events(mut s, .All)
         tell_events(mut s, .Archive)
@@ -247,7 +247,7 @@ test "a name from the photos is only kept when it fits them" {
 
 test "covers fill the page and each other's rooms" {
     for w in [180.0f32, 500.0, 832.0, 1300.0] {
-        let g = Grid.covers(23, w, [0, 5])
+        let g = Grid.covers(23, w, [0, 5], [])
         assert g.rows[0].head == YEAR_H && g.ratios.len() == 23
         let next: u64 = 0
         for row in g.rows {
@@ -267,6 +267,55 @@ test "covers fill the page and each other's rooms" {
         }
         // All but the seams.
         assert std.f32.abs(sum - (247.0 * 158.0 - 3.0 * 82.0)) < 200.0
+    }
+}
+
+test "everyday photos get a thin row of their own" {
+    for w in [180.0f32, 832.0, 1300.0] {
+        // One in the middle, one that starts a year, and the last.
+        let g = Grid.covers(12, w, [0, 6], [3, 6, 11])
+        let next: u64 = 0
+        let y: f64 = 0.0
+        for row in g.rows {
+            assert row.first == next && row.y == y
+            next = row.end
+            y += row.tall().to_f64()
+            let thin = row.first == 3 || row.first == 6 || row.first == 11
+            assert (row.h == STRIP_H) == thin && (!thin || (row.end == row.first + 1 && std.f32.abs(g.ratios[row.first] * row.h - w) < 0.1))
+            assert (row.head == YEAR_H) == (row.first == 0 || row.first == 6)
+        }
+        assert next == 12 && g.height == y
+    }
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        s.visit(.Events)
+        let at = s.events.list.find_index { e => e.daily } ?? 0
+        let e = s.events.list[at]
+        // The newest first, squares, as many as fit and are there.
+        assert e.covers[0] == e.keys[e.keys.len() - 1] && s.is_strip(EVENT_KEY + e.id)
+        let some = s.cover(at, STRIP_NAME + STRIP_MORE + 2.5 * (STRIP_H + STRIP_GAP), STRIP_H)
+        assert some.len() == std.num.min(2, e.n) && some[0].1 == ui.Size { w: STRIP_H, h: STRIP_H }
+        assert s.cover(at, 100.0, STRIP_H).is_empty()
+        // Only events are counted.
+        assert s.events.n == (s.events.list.filter { x => !x.daily }).len()
+    }
+}
+
+test "the last import has a list of its own" {
+    provide { std.sys.SystemFs } {
+        let s = state_of([at_home()])?
+        s.imported([])
+        assert s.latest.is_empty() && !s.todo.contains(.SaveLatest)
+        s.imported([2, 5, 999])
+        assert s.latest_n == 2 && s.todo.contains(.SaveLatest)
+        s.visit(.Latest)
+        assert s.shown == [5u32, 2].to_vec() && s.title() == "Last import"
+        s.only(5)
+        tell_events(mut s, .Archive)
+        assert s.latest_n == 1 && s.shown == [2u32].to_vec()
+        // An import that added nothing leaves it.
+        s.imported([])
+        assert s.latest.len() == 3
     }
 }
 

@@ -370,6 +370,9 @@ fn stage_scene(mut s: State, scene: str) {
     } else if scene == "twins" || scene == "similar" || scene == "screenshots" {
         s.source = if scene == "twins" { .Duplicates } else if scene == "similar" { .Similar } else { .Screenshots }
         s.refresh()
+    } else if scene == "latest" {
+        s.imported([s.shown[2], s.shown[5]])
+        s.visit(.Latest)
     } else if scene == "sort" {
         s.menu = .Sort
     } else if scene == "limited" {

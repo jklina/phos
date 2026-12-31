@@ -250,6 +250,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         heading(mut v, "Library")
         source(s, mut v, "events", .Events, "calendar", "Events", s.events.n)
         source(s, mut v, "all", .All, "photo", "All photos", s.mine - std.num.min(s.archive, s.mine))
+        if !s.latest.is_empty() { source(s, mut v, "latest", .Latest, "square.and.arrow.down", "Last import", s.latest_n) }
         source(s, mut v, "fav", .Favorites, "heart", "Favorites", s.favorites)
         source(s, mut v, "edited", .Edited, "slider.horizontal.3", "Edited", s.edited)
         source(s, mut v, "picks", .Picks, "flag", "Picks", s.picks)
@@ -380,7 +381,7 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
             words(mut v, s.title(), 20.0, ui.FACE_SEMIBOLD, TEXT)
             v.describe_heading()
             let busy = s.sort is .Name && s.names_busy
-            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else if s.camera() is .Some(i) { s.cams.list[i].text() } else if s.source is .Events { events_text(s.shown.len()) } else if s.source is .Event { .. } { s.event_text() } else if s.source is .People { s.people_text() } else if s.source is .Pets { s.pets_text() } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else if s.camera() is .Some(i) { s.cams.list[i].text() } else if s.source is .Events { events_text((s.shown.filter { k => !s.is_strip(k) }).len()) } else if s.source is .Event { .. } { s.event_text() } else if s.source is .People { s.people_text() } else if s.source is .Pets { s.pets_text() } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
         }
         if s.camera() is .Some(i) { camera_head(s, mut v, s.cams.list[i]) }
         if s.on_tiles() { return }
@@ -488,6 +489,7 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
                 .Album { .. } => "This album has no photos in it."
                 .Duplicates => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No picture is in your library more than once." }
                 .Similar => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No shots of the same scene were taken within a minute of each other." }
+                .Latest => "Photos from your last import show up here, except ones you archived or deleted."
                 .Screenshots => "Screenshots in Apple Photos show up here."
                 .People => if s.people.finds.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.people.finds.left)} to go." } else { "Someone shows up here once they are in 3 photos." }
                 .Person { .. } => "No photo shows this person now."
@@ -535,7 +537,7 @@ priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
     if s.source is .Events { return cover_row(s, mut v, r) }
     if s.source is .Camera { .. } { return shot_row(s, mut v, r) }
-    v.row_ix(r, ui.Box { h: pt(s.grid.tall(row)) }) { mut v =>
+    v.row_ix(r, ui.Box { h: pt(row.tall()) }) { mut v =>
         for i in row.first..row.end { if s.shown[i] >= PERSON_KEY { person_tile(s, mut v, s.shown[i], row.h) } else { tile(s, mut v, i, s.grid.ratios[i] * row.h, row.h) } }
     }
 }
@@ -543,13 +545,13 @@ priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
 /// A row of the Events page, with the year above the first of each.
 priv fn cover_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
-    v.col_ix(r, ui.Box { h: pt(s.grid.tall(row)) }) { mut v =>
+    v.col_ix(r, ui.Box { h: pt(row.tall()) }) { mut v =>
         if row.head > 0.0 && s.event_at(s.shown[row.first]) is .Some(i) {
             v.row("year", ui.Box { h: pt(row.head), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => words(mut v, "${s.events.list[i].year}", 15.0, ui.FACE_SEMIBOLD, TEXT) }
             v.describe_heading()
         }
         v.row("covers", ui.Box { h: .Hug, gap: COVER_GAP - 2.0 * EDGE }) { mut v =>
-            for i in row.first..row.end { event_tile(s, mut v, s.shown[i], s.grid.ratios[i] * row.h, row.h) }
+            for i in row.first..row.end { if s.is_strip(s.shown[i]) { event_strip(s, mut v, s.shown[i], s.grid.ratios[i] * row.h) } else { event_tile(s, mut v, s.shown[i], s.grid.ratios[i] * row.h, row.h) } }
         }
     }
 }
@@ -579,6 +581,24 @@ priv fn event_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
         }
     }
     v.describe_label(if known { "${e.title()}, ${e.full()}, ${photos_text(e.n)}" } else { "${e.full()}, ${photos_text(e.n)}" })
+}
+
+/// The everyday photos of a month, in one thin row.
+priv fn event_strip(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
+    let .Some(i) = s.event_at(key) else { return }
+    let e = s.events.list[i]
+    let at = v.id_at("event", key.to_u64())
+    v.row_at("event", key.to_u64(), ui.Box { align: .Center, pad: ui.Insets.all(EDGE), style: ring(mut v, at), ..fixed(w + 2.0 * EDGE, STRIP_H + 2.0 * EDGE) }) { mut v =>
+        v.on_click(.Show { source: .Event { id: e.id } })
+        v.col("about", ui.Box { w: pt(STRIP_NAME), h: .Hug, gap: 1.0 }) { mut v =>
+            words(mut v, "Everyday", 13.0, ui.FACE_REGULAR, TEXT)
+            words(mut v, "${e.month}, ${photos_text(e.n)}", 13.0, ui.FACE_REGULAR, MUTED)
+        }
+        let parts = s.cover(i, w, STRIP_H)
+        v.row("photos", ui.Box { w: .Fill, h: pt(STRIP_H), gap: STRIP_GAP }) { mut v => for p in parts { filled(s, mut v, p) } }
+        if e.n > parts.len() { words(mut v, "${grouped(e.n - parts.len())} more", 13.0, ui.FACE_REGULAR, MUTED) }
+    }
+    v.describe_label("${e.full()}, ${photos_text(e.n)}")
 }
 
 /// A photo that fills its room, cut off at the edges.

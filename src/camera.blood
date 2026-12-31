@@ -268,6 +268,7 @@ pub fn State.haul_done(s: State) -> bool { s.cams.haul.busy && s.cams.haul.now =
 priv fn State.end_haul(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.cams.haul.busy = false
     let n = s.cams.haul.got.len()
+    s.imported(s.cams.haul.new.clone())
     s.cams.haul.spare = []
     if s.camera_ix(s.cams.haul.camera) is .Some(i) {
         let got: Set<u32> = Set.new()
@@ -322,8 +323,10 @@ fn State.on_camera(mut s: State, m: CameraMsg, mut cmds: ui.Cmds<Msg>) {
             s.toast = ""
             s.toast_show = .None
             s.go(.Library)
-            s.intake.show = s.cams.haul.new.clone()
-            s.show_added()
+            s.clear_filters()
+            s.picked.clear()
+            s.active = 0
+            s.visit(.Latest)
             return
         }
         _ => {}
@@ -402,7 +405,7 @@ fn Camera.empty(c: Camera, all: bool) -> (str, str) {
 
 fn shot_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
-    v.col_ix(r, ui.Box { h: pt(s.grid.tall(row)) }) { mut v =>
+    v.col_ix(r, ui.Box { h: pt(row.tall()) }) { mut v =>
         if row.head > 0.0 && s.shot_of(s.shown[row.first]) is .Some(x) {
             let end = s.shown.len()
             for at in s.starts { if at > row.first && at < end { end = at } }

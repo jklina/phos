@@ -266,6 +266,16 @@ priv fn recall_events(mut s: State, mut st: Store) needs { Native, std.sys.Fs } 
     }
 }
 
+/// What the last import added, unless there was another since.
+priv fn recall_latest(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    if !s.latest.is_empty() { return }
+    for photo in std.text.split(st.pref("latest")?, "\n") {
+        let k = key_for(photo)
+        if k != 0 { s.latest.push(k) }
+    }
+    s.count_latest()
+}
+
 priv fn stake_of(x: SavedStake) -> Stake needs { Native } { Stake { photo: x.photo.clone(), key: key_for(x.photo), at: x.at.to_f64() / 1000.0 } }
 
 /// The other way round.
@@ -345,6 +355,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_members(id, ids, inside)?
         }
         .SaveTaken { seen } => st.add_taken(seen)?
+        .SaveLatest => st.set_pref("latest", std.text.join([id_of(k) for k in s.latest], "\n"))?
         .SaveCamera { id } => if s.camera_ix(id) is .Some(i) {
             let c = s.cams.list[i].clone()
             st.set_pref("camera/${c.pid}", "${if c.auto { "auto" } else { "" }}${if c.wipe { " wipe" } else { "" }}")?
@@ -439,6 +450,7 @@ fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
         if first {
             recall_acts(mut s, mut st)?
             recall_events(mut s, mut st)?
+            recall_latest(mut s, mut st)?
             recall_presets(mut s, mut st)?
         }
         done = true

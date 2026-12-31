@@ -59,6 +59,7 @@ pub struct Event {
     pub year: i32 = 0
     /// The few photos of a month that are in no event.
     pub daily: bool = false
+    pub month: str = ""
     /// What else it can be found by: names it had, and where its towns are. `fold` is all of it, without case or
     /// accents, and empty until that is worked out.
     pub words: str = ""
@@ -394,7 +395,7 @@ pub fn State.draw_events(mut s: State) {
             let (y, m, d) = date_of(t.day)
             if daily == 0 || daily_month != (y, m) {
                 let dates = "${month(m)} $y"
-                list.push(Event { id: t.key, place: "Everyday", dated: dates.clone(), dates, year: y, daily: true, order: (t.day - d + 1) * 2 })
+                list.push(Event { id: t.key, place: "Everyday", dated: dates.clone(), dates, year: y, daily: true, month: month(m), order: (t.day - d + 1) * 2 })
                 daily = list.len()
                 daily_month = (y, m)
             }
@@ -496,6 +497,10 @@ pub fn State.count_events(mut s: State) {
     for i in 0..s.events.list.len() {
         let there: Vec<u32> = [k for k in s.events.list[i].keys if s.asset(k) is .Some(_) && !s.archived(k)]
         s.events.list[i].n = there.len()
+        if s.events.list[i].daily {
+            s.events.list[i].covers = [there[there.len() - 1 - k] for k in 0..std.num.min(there.len(), STRIP_MOST)]
+            continue
+        }
         s.events.list[i].covers = s.covers_of(there)
         if !there.is_empty() { s.events.n += 1 }
     }
@@ -527,28 +532,43 @@ pub fn State.event_at(s: State, tile: u32) -> Option<u64> { if tile < EVENT_KEY 
 pub fn State.event(s: State) -> Option<u64> { if s.source is .Event { id } { s.events.with(id) } else { .None } }
 
 /// The photos on an event's cover, `w` by `h` points in all: the room each gets, and how large it is drawn to fill
-/// that. One takes all of it, two share it, and of three the first takes two thirds.
+/// that. One takes all of it, two share it, and of three the first takes two thirds. Everyday photos are squares in
+/// a row instead, as many as fit.
 pub fn State.cover(s: State, i: u64, w: f32, h: f32) -> Vec<(u32, ui.Size, ui.Size)> {
     let keys = s.events.list[i].covers.clone()
+    if s.events.list[i].daily {
+        let fit = std.num.max((w - STRIP_NAME - STRIP_MORE + STRIP_GAP) / (h + STRIP_GAP), 0.0).to_u64()
+        return [s.filling(k, ui.Size { w: h, h }) for k in keys[0..std.num.min(fit, keys.len())]]
+    }
     let wide = if keys.len() == 1 { w } else if keys.len() == 2 { (w - COVER_SEAM) / 2.0 } else { std.f32.round((w - COVER_SEAM) * 2.0 / 3.0) }
     let out: Vec<(u32, ui.Size, ui.Size)> = []
     for n in 0..keys.len() {
         let room = if n == 0 || keys.len() < 3 { ui.Size { w: if n == 0 { wide } else { w - COVER_SEAM - wide }, h } } else { ui.Size { w: w - COVER_SEAM - wide, h: (h - COVER_SEAM) / 2.0 } }
-        let ratio: f32 = 1.0
-        if s.asset(keys[n]) is .Some(a) {
-            let (pw, ph) = s.size_of(a)
-            ratio = ratio_of(pw, ph)
-        }
-        let whole = if ratio > room.w / room.h { ui.Size { w: room.h * ratio, h: room.h } } else { ui.Size { w: room.w, h: room.w / ratio } }
-        out.push((keys[n], room, whole))
+        out.push(s.filling(keys[n], room))
     }
     out
 }
 
+/// A photo, the room it gets, and how large it is drawn to fill that.
+priv fn State.filling(s: State, key: u32, room: ui.Size) -> (u32, ui.Size, ui.Size) {
+    let ratio: f32 = 1.0
+    if s.asset(key) is .Some(a) {
+        let (w, h) = s.size_of(a)
+        ratio = ratio_of(w, h)
+    }
+    (key, room, if ratio > room.w / room.h { ui.Size { w: room.h * ratio, h: room.h } } else { ui.Size { w: room.w, h: room.w / ratio } })
+}
+
+/// The most everyday photos of a month that are shown in a row.
+priv const STRIP_MOST: u64 = 40
+
+/// Whether a tile of the Events page is a month's everyday photos.
+fn State.is_strip(s: State, tile: u32) -> bool { s.event_at(tile) is .Some(i) && s.events.list[i].daily }
+
 /// Between the photos of a cover.
 pub const COVER_SEAM: f32 = 3.0
 
-pub fn events_text(n: u64) -> str { if n == 1 { "1 event" } else { "${grouped(n)} events" } }
+pub fn events_text(n: u64) -> str { if n == 0 { "No events" } else if n == 1 { "1 event" } else { "${grouped(n)} events" } }
 
 /// The line under the title of an open event.
 fn State.event_text(s: State) -> str {
