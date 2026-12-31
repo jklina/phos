@@ -15,6 +15,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 ## What it does
 
 - **Organize.** Stars, picks and rejects, albums, tags, titles, and an archive for cleaning up.
+- **Events.** Photos are grouped by when and where they were taken, and named after the place, the date and what they show. Rename, merge or divide them as you like.
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
 - **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
@@ -122,6 +123,8 @@ Phos is under the [MIT License](LICENSE). The models and the stock photos aren't
 | Search | MobileCLIP-S2 by Apple, word list from OpenAI's CLIP | [Apple's own terms, and MIT](native/Search-LICENSE.txt) |
 | People | AuraFace by fal | [Apache 2.0](native/Face-LICENSE.txt) |
 | Pets | DINOv2 Small by Meta, trained further for Phos | [Apache 2.0](native/pet-model/Pet-LICENSE.txt) |
+| Places | Lists of towns from [GeoNames](https://www.geonames.org) | [CC BY 4.0](native/places/Places-LICENSE.txt) |
+| Event names | Apple's on-device model, part of macOS 27 | |
 | Quick repair | LaMa | [Apache 2.0](native/Repair-LICENSE.txt) |
 | Generate | FLUX.2 klein 4B by Black Forest Labs | Apache 2.0 |
 

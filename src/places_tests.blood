@@ -1,0 +1,60 @@
+namespace phos
+
+priv fn atlas() -> Atlas needs { std.sys.Fs } fails { std.sys.IoError } { Atlas.open(std.sys.Fs.read("native/places/Places.bin")?) ?? Atlas {} }
+
+priv fn spot(lat: f64, lon: f64) -> (i32, i32) { (std.f64.round(lat * 100_000.0).to_i32(), std.f64.round(lon * 100_000.0).to_i32()) }
+
+priv fn named(a: Atlas, lat: f64, lon: f64) -> str {
+    let (y, x) = spot(lat, lon)
+    a.full(a.town(y, x))
+}
+
+test "photos are placed in the town they were taken in" {
+    provide { std.sys.SystemFs } {
+        let a = atlas()?
+        let want: [(f64, f64, str); 13] = [
+            (38.7139, -9.1335, "Lisbon, Portugal")
+            (48.8584, 2.2945, "Paris, Île-de-France, France")
+            (35.6595, 139.7005, "Tokyo, Japan")
+            (40.7580, -73.9855, "Manhattan, New York, United States")
+            // Across the river, in another state.
+            (40.7440, -74.0324, "Hoboken, New Jersey, United States")
+            (37.7599, -122.4148, "San Francisco, California, United States")
+            (46.0207, 7.7491, "Zermatt, Valais, Switzerland")
+            // Either side of the equator and of Greenwich.
+            (-33.8568, 151.2153, "Sydney, New South Wales, Australia")
+            (-22.9519, -43.2105, "Rio de Janeiro, Brazil")
+            (51.4779, -0.0015, "London, England, United Kingdom")
+            // Near the date line, seen from the other side of it.
+            (-16.8, -179.95, "Savusavu, Northern, Fiji")
+            // The middle of the Atlantic, and no location.
+            (30.0, -40.0, "")
+            (0.0, 0.0, "")
+        ]
+        let wrong = ""
+        for (lat, lon, name) in want {
+            let got = named(a, lat, lon)
+            if got != name { wrong = "$wrong [$got, not $name]" }
+        }
+        assert wrong == ""
+    }
+}
+
+test "a list that isn't one is refused" {
+    assert Atlas.open([]) is .None && Atlas.open(Vec.filled<u8>(2000, 7)) is .None
+    let cut = Vec.filled<u8>(740, 0)
+    for (i, b) in [(0u64, 0x53u8), (1, 0x4c), (2, 0x50), (3, 0x31), (4, 9)] { cut[i] = b }
+    assert Atlas.open(move cut) is .None
+}
+
+test "thousands of different spots are placed quickly" {
+    provide { std.sys.SystemFs } {
+        let a = atlas()?
+        let start = std.perf.now_ns()
+        let none: u64 = 0
+        // All over the middle of Europe, where towns are closest.
+        for i in 0u64..5000 { if a.town(4_600_000 + (i * 7919 % 600_000).to_i32(), 200_000 + (i * 104_729 % 1_200_000).to_i32()) == 0 { none += 1 } }
+        let ms = (std.perf.now_ns() - start) / 1_000_000
+        assert none == 0 && ms < 5000
+    }
+}

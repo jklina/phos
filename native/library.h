@@ -10,6 +10,7 @@
     NSString *path, *name;  // only for the developer stock library
     NSDate *date;
     uint32_t w, h;
+    int32_t lat, lon;       // where it was taken, in 1/100,000 degree; both 0 when not known
     BOOL favorite, shot;    // shot: a screenshot
     BOOL shared;            // only in a shared album, often someone else's
 }

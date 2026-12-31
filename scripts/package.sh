@@ -17,13 +17,15 @@ app=$to/Phos/Phos.app
 [ -f native/repair-model/Repair-LICENSE.txt ] || scripts/get-repair-model.sh
 [ -f native/face-model/Face-LICENSE.txt ] || scripts/get-face-model.sh
 rm -rf "$to"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+scripts/build-title.sh "$app/Contents/Frameworks/libPhosTitle.dylib"
 blood build --release phos.main -o "$app/Contents/MacOS/Phos"
 blood build --release phos.helper.main -o "$app/Contents/MacOS/phos-mcp"
 strip -S -x "$app/Contents/MacOS/Phos" "$app/Contents/MacOS/phos-mcp"
 cp native/Info.plist "$app/Contents/Info.plist"
 cp native/Phos.icns "$app/Contents/Resources/"
 for m in depth search repair face pet; do cp -R "native/$m-model/" "$app/Contents/Resources/"; done
+cp -R native/places/ "$app/Contents/Resources/"
 cp native/share-note.txt "$to/Phos/Read me first.txt"
 cp LICENSE "$to/Phos/License.txt"
 xattr -cr "$app"
@@ -34,6 +36,7 @@ plutil -insert PhosModels -string "$models" "$app/Contents/Info.plist"
 id=${PHOS_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/^ *1\)/ {print $2}')}
 [ -n "$id" ] || { echo "package.sh: no code signing certificate found" >&2; exit 1; }
 codesign --force --sign "$id" "$app/Contents/MacOS/phos-mcp"
+codesign --force --sign "$id" "$app/Contents/Frameworks/libPhosTitle.dylib"
 codesign --force --sign "$id" "$app"
 codesign --verify --strict --deep "$app"
 ditto -c -k --norsrc --keepParent "$to/Phos" "$to/Phos.zip"

@@ -16,7 +16,7 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["sl_*"]
         macos: Link {
-            c_sources: ["native/phos.m", "native/shared.m", "native/library.m", "native/render.m", "native/depth.m", "native/search.m", "native/faces.m", "native/repair.m", "native/fill.m", "native/export.m", "native/update.m"]
+            c_sources: ["native/phos.m", "native/shared.m", "native/library.m", "native/render.m", "native/depth.m", "native/search.m", "native/faces.m", "native/title.m", "native/repair.m", "native/fill.m", "native/export.m", "native/update.m"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "AVFoundation", "CoreGraphics", "CoreML", "CoreVideo", "Foundation", "ImageIO", "IOSurface", "Metal", "Photos", "QuartzCore", "Security", "UniformTypeIdentifiers", "Vision"]

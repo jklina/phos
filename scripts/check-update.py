@@ -2,7 +2,7 @@
 """Checks that Phos updates itself, and refuses what it should. Run scripts/package.sh first.
 
 Makes a pretend version 99.0.0 of the packaged app, serves it on this Mac only, and has copies of the
-packaged app update from it, with stock photos and a database of their own. Windows open for a moment.
+packaged app update from it, with stock photos and a database of their own. Their windows stay behind the others.
 Nothing is installed: all of it happens in a temporary folder. Takes about a minute.
 """
 import functools, http.server, json, os, pathlib, plistlib, re, shutil, subprocess, sys, tempfile, threading, time

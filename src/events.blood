@@ -1,0 +1,672 @@
+/// Photos grouped into events: taken around the same time and in the same place. Where one ends and the next
+/// begins is worked out again whenever the library changes. What the user corrected is kept as lines before
+/// photos and holds over them, so that it lasts when photos are added. AI apps have no way here.
+namespace phos
+
+/// Events have keys from here on in the grid, that of their first photo added; photos' stay below, people's above.
+pub const EVENT_KEY: u32 = 0x2000_0000
+
+/// Hours. A pause ends an event when it is `PAUSE_TIMES` as long as is usual among the `PAUSE_NEAR` before and
+/// after it, but never under `PAUSE_LEAST`, and always from `PAUSE_MOST` on: with a photo every few hours no
+/// pause would ever stand out. After a move farther than `MOVED` kilometers `PAUSE_MOVED` is enough.
+priv const PAUSE_TIMES: f64 = 17.0
+priv const PAUSE_NEAR: u64 = 10
+priv const PAUSE_LEAST: f64 = 2.0
+priv const PAUSE_MOST: f64 = 8.0
+priv const PAUSE_MOVED: f64 = 0.5
+priv const MOVED: f64 = 30.0
+/// Photos this many kilometers from every home are a trip, which goes on until home or this many hours without photos.
+priv const AWAY: f64 = 80.0
+priv const TRIP_PAUSE: f64 = 48.0
+/// A home is where photos were taken in this many different weeks. The place with the most is one with `HOME_FEW`.
+priv const HOME_WEEKS: u32 = 12
+priv const HOME_FEW: u32 = 2
+/// Fewer photos than this near home aren't an event: they gather by month.
+priv const EVENT_LEAST: u64 = 8
+
+/// When and where a photo was taken. `at` is in seconds and `day` in days since 1970; `town` as `Atlas.town` says.
+@derive(Copy)
+pub struct Taken { pub key: u32, pub at: f64, pub day: i32, pub lat: i32 = 0, pub lon: i32 = 0, pub town: u32 = 0 }
+
+/// A photo a correction is tied to. When it is gone, `at` says where it was. `photo` is what it's saved under,
+/// and `key` is 0 while it isn't in the library.
+@derive(Eq, Show)
+pub struct Stake { pub photo: str = "", pub key: u32 = 0, pub at: f64 = 0.0 }
+
+/// These photos, and any between them, are one event. `plain`: the user wants its place and date for a name.
+/// `also` has names of events that were merged into it, for searching.
+@derive(Eq, Show)
+pub struct Hold { pub from: Stake, pub to: Stake, pub name: str = "", pub plain: bool = false, pub also: str = "" }
+
+/// Everything the user corrected.
+@derive(Eq, Show)
+pub struct Ties { pub lines: Vec<Stake> = [], pub holds: Vec<Hold> = [] }
+
+pub struct Event {
+    /// The key of its first photo. Any other photo in it finds it too.
+    pub id: u32
+    /// Oldest first, archived ones too.
+    pub keys: Vec<u32> = []
+    /// Given by the user, and found by looking at the photos.
+    pub name: str = ""
+    pub subject: str = ""
+    /// "Tokyo" or empty, "November 8–9" and "November 8–9, 2026".
+    pub place: str = ""
+    pub dates: str = ""
+    pub dated: str = ""
+    pub year: i32 = 0
+    /// The few photos of a month that are in no event.
+    pub daily: bool = false
+    /// What it can be found by, and that without case or accents.
+    pub words: str = ""
+    pub fold: str = ""
+    /// Photos that aren't archived, and up to three to show.
+    pub n: u64 = 0
+    pub covers: Vec<u32> = []
+    /// Where it is in `taken`, and in `ties.holds`, plus 1.
+    first: u64 = 0
+    end: u64 = 0
+    hold: u64 = 0
+    order: i32 = 0
+}
+
+/// What the photos of an event show, "" when that isn't clear, and how many it had then.
+pub struct Subject { pub n: u64, pub text: str }
+
+pub struct Events {
+    pub atlas: Atlas = Atlas {}
+    /// The app has no list of towns.
+    pub townless: bool = false
+    /// The library changed.
+    pub old: bool = false
+    /// Photos were archived, starred or edited since `n` and `covers` were worked out.
+    pub stale: bool = false
+    /// The newest first, and how many have photos to show.
+    pub list: Vec<Event> = []
+    pub n: u64 = 0
+    pub taken: Vec<Taken> = []
+    pub ties: Ties = Ties {}
+    /// What `ties` was, for Undo, and the same until the message about it shows.
+    pub undo: Option<Ties> = .None
+    pub was: Option<Ties> = .None
+    /// Where a photo is in `taken` and its event in `list`, by key, plus 1.
+    ix: Vec<u32> = []
+    of: Vec<u32> = []
+    /// Whether a new event could start at each of `taken`, before trips are put together.
+    cut: Vec<bool> = []
+    known: Map<u64, u32> = Map.new()
+    pub subjects: Map<u32, Subject> = Map.new()
+    /// The event whose photos are being looked at for a name, and the name being checked.
+    pub asking: u32 = 0
+    pub asking_n: u64 = 0
+    pub checking: str = ""
+    /// This Mac can't find names, and nothing is left to look at.
+    pub speechless: bool = false
+    pub done: bool = false
+}
+
+// ---- dates ----
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// Year, month from 1 and day of `day` days since 1970, after Howard Hinnant's `civil_from_days`.
+fn date_of(day: i32) -> (i32, i32, i32) {
+    let z = day.to_i64() + 719_468
+    let era = if z >= 0 { z / 146_097 } else { (z - 146_096) / 146_097 }
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    ((yoe + era * 400 + if m <= 2 { 1 } else { 0 }).to_i32(), m.to_i32(), (doy - (153 * mp + 2) / 5 + 1).to_i32())
+}
+
+priv fn month(m: i32) -> str { MONTHS[(m - 1).to_u64()].clone() }
+
+/// "November 8–9" and "November 8–9, 2026".
+fn dates_text(from: i32, to: i32) -> (str, str) {
+    let (y1, m1, d1) = date_of(from)
+    let (y2, m2, d2) = date_of(to)
+    let a = "${month(m1)} $d1"
+    if y1 != y2 { return ("$a–${month(m2)} $d2", "$a, $y1–${month(m2)} $d2, $y2") }
+    let text = if from == to { a } else if m1 == m2 { "$a–$d2" } else { "$a–${month(m2)} $d2" }
+    let full = "$text, $y1"
+    (text, full)
+}
+
+// ---- places ----
+
+priv fn Taken.placed(t: Taken) -> bool { t.lat != 0 || t.lon != 0 }
+
+/// Kilometers between two places, near enough for comparing.
+priv fn apart(lat: i32, lon: i32, lat2: i32, lon2: i32) -> f64 {
+    let turn = std.num.max(lon.to_i64(), lon2.to_i64()) - std.num.min(lon.to_i64(), lon2.to_i64())
+    let east = std.num.min(turn, AROUND - turn).to_f64() * std.f64.cos((lat.to_f64() + lat2.to_f64()) * 0.000005 * std.f64.PI / 180.0)
+    std.f64.hypot(east * KM, (lat.to_i64() - lat2.to_i64()).to_f64() * KM)
+}
+
+/// The middle of each square of a tenth of a degree the user lives in.
+priv fn homes(t: [Taken]) -> Vec<(i32, i32)> {
+    // For each square how many weeks have photos, and the last of them.
+    let weeks: Map<u64, (u32, i32)> = Map.new()
+    for x in t {
+        if !x.placed() { continue }
+        let square = ((x.lat + 9_000_000) / 10_000).to_u64() * 10_000 + ((x.lon + 18_000_000) / 10_000).to_u64()
+        let week = x.day / 7
+        let (n, last) = weeks.get(square) ?? (0, -1_000_000)
+        if week != last { weeks.insert(square, (n + 1, week)) }
+    }
+    let most: u32 = 0
+    for k in weeks.keys_view() { most = std.num.max(most, (weeks.get(k) ?? (0, 0)).0) }
+    let out: Vec<(i32, i32)> = []
+    for k in weeks.keys_view() {
+        let n = (weeks.get(k) ?? (0, 0)).0
+        if n >= HOME_WEEKS || (n == most && n >= HOME_FEW) { out.push(((k / 10_000).to_i32() * 10_000 - 8_995_000, (k % 10_000).to_i32() * 10_000 - 17_995_000)) }
+    }
+    out
+}
+
+/// What to call where these photos were taken: a town, two, or the region or country with nearly all of them.
+fn Atlas.sum_up(a: Atlas, towns: [u32]) -> str {
+    if a.towns == 0 { return "" }
+    let all: u64 = 0
+    // By how much it takes in: towns, regions, countries.
+    let counts: [Vec<(str, u64)>; 3] = [[], [], []]
+    let ids: Map<u32, u64> = Map.new()
+    for t in towns { if t != 0 {
+        ids.insert(t, (ids.get(t) ?? 0) + 1)
+        all += 1
+    } }
+    if all == 0 { return "" }
+    for t in ids.keys_view() {
+        let n = ids.get(t) ?? 0
+        let id = t
+        while id != 0 {
+            let (name, up) = a.about(id)
+            let at: u64 = if id >= COUNTRIES { 2 } else if id >= REGIONS { 1 } else { 0 }
+            let seen = false
+            for i in 0..counts[at].len() { if counts[at][i].0 == name {
+                counts[at][i].1 += n
+                seen = true
+            } }
+            if !seen { counts[at].push((name, n)) }
+            id = up
+        }
+    }
+    for at in 0u64..3 { counts[at].sort_by { (x: (str, u64), y: (str, u64)) -> std.Ordering => if x.1 != y.1 { y.1.cmp(x.1) } else { std.text.cmp(x.0, y.0) } } }
+    let top = counts[0][0].clone()
+    if top.1 * 10 >= all * 6 { return top.0 }
+    if counts[0].len() > 1 && (top.1 + counts[0][1].1) * 10 >= all * 7 { return "${top.0} and ${counts[0][1].0}" }
+    for at in 1u64..3 { if !counts[at].is_empty() && counts[at][0].1 * 10 >= all * 8 { return counts[at][0].0.clone() } }
+    if counts[2].len() > 1 && (counts[2][0].1 + counts[2][1].1) * 10 >= all * 8 { return "${counts[2][0].0} and ${counts[2][1].0}" }
+    top.0
+}
+
+// ---- lines ----
+
+/// Where the pauses between photos say an event starts: at the first photo, and after each long pause.
+priv fn cuts(t: [Taken]) -> Vec<bool> {
+    let out = Vec.filled<bool>(t.len(), false)
+    if t.is_empty() { return out }
+    out[0] = true
+    // `logs[i]` sums the logarithms of the pauses before photos 1 to i.
+    let logs: Vec<f64> = [0.0]
+    for i in 1..t.len() { logs.push(logs[i - 1] + std.f64.ln(std.f64.max((t[i].at - t[i - 1].at) / 3600.0, 0.02))) }
+    let more = std.f64.ln(PAUSE_TIMES)
+    for i in 1..t.len() {
+        let pause = (t[i].at - t[i - 1].at) / 3600.0
+        if pause <= PAUSE_MOVED { continue }
+        let lo = if i > PAUSE_NEAR { i - PAUSE_NEAR } else { 1 }
+        let hi = std.num.min(i + PAUSE_NEAR, t.len() - 1)
+        let usual = (logs[hi] - logs[lo - 1]) / (hi - lo + 1).to_f64()
+        let long = pause >= PAUSE_MOST || (pause >= PAUSE_LEAST && std.f64.ln(pause) > usual + more)
+        // A photo without a location never says that the place changed.
+        let (a, b) = (t[i - 1], t[i])
+        out[i] = long || (a.placed() && b.placed() && apart(a.lat, a.lon, b.lat, b.lon) > MOVED)
+    }
+    out
+}
+
+/// Photos `first..end` of `taken`. `far`: away from home. `last` is when the last one away from home was taken.
+@derive(Copy)
+priv struct Stretch { first: u64, end: u64, hold: u64 = 0, far: bool = false, last: f64 = 0.0 }
+
+priv fn Events.where_is(e: Events, k: u32) -> Option<u64> { if k == 0 || k.to_u64() >= e.ix.len() || e.ix[k.to_u64()] == 0 { .None } else { .Some(e.ix[k.to_u64()].to_u64() - 1) } }
+
+/// Where in `taken` a stake is: at its photo, or when that is gone, at the first one after it or, for the
+/// end of a hold, the last one before.
+priv fn Events.find(e: Events, x: Stake, ends: bool) -> Option<u64> {
+    if e.where_is(x.key) is .Some(i) { return .Some(i) }
+    let after: u64 = 0
+    while after < e.taken.len() && (e.taken[after].at < x.at || (ends && e.taken[after].at == x.at)) { after += 1 }
+    if ends { if after == 0 { .None } else { .Some(after - 1) } } else if after == e.taken.len() { .None } else { .Some(after) }
+}
+
+/// Divides all of `taken` into stretches, with trips put together.
+priv fn Events.divide(mut e: Events) -> Vec<Stretch> {
+    let n = e.taken.len()
+    e.cut = cuts(e.taken)
+    let forced = Vec.filled<bool>(n, false)
+    for x in e.ties.lines { if e.find(x, false) is .Some(i) { forced[i] = true } }
+    let held = Vec.filled<u32>(n, 0)
+    for h in 0..e.ties.holds.len() {
+        let x = e.ties.holds[h].clone()
+        let .Some(a) = e.find(x.from, false) else { continue }
+        let .Some(b) = e.find(x.to, true) else { continue }
+        for i in a..b + 1 {
+            held[i] = h.to_u32() + 1
+            if i > a { e.cut[i] = false }
+        }
+    }
+    let home = homes(e.taken)
+    let out: Vec<Stretch> = []
+    // Where in `out` the trip going on is, plus 1.
+    let trip: u64 = 0
+    let first: u64 = 0
+    while first < n {
+        let end = first + 1
+        while end < n {
+            // Two events the user touched never become one by themselves.
+            if held[end] != 0 && held[end] != held[end - 1] && (held[end - 1] != 0) { e.cut[end] = true }
+            if forced[end] { e.cut[end] = true }
+            if e.cut[end] { break }
+            end += 1
+        }
+        let x = Stretch { first, end }
+        let near: u64 = 0
+        let away: u64 = 0
+        for i in first..end {
+            if held[i] != 0 { x.hold = held[i].to_u64() }
+            let t = e.taken[i]
+            if !t.placed() || home.is_empty() { continue }
+            if (home.any { h => apart(t.lat, t.lon, h.0, h.1) <= AWAY }) { near += 1 } else {
+                away += 1
+                x.last = t.at
+            }
+        }
+        x.far = away > near
+        if forced[first] || x.hold != 0 || (near > 0 && !x.far) { trip = 0 }
+        if x.far && trip != 0 && e.taken[first].at - out[trip - 1].last < TRIP_PAUSE * 3600.0 {
+            // What lies between belongs to it too: those photos have no location.
+            out[trip - 1].end = end
+            out[trip - 1].last = x.last
+            out.truncate(trip)
+        } else {
+            out.push(x)
+            if x.far && x.hold == 0 { trip = out.len() }
+        }
+        first = end
+    }
+    out
+}
+
+// ---- events ----
+
+/// The name by itself, without what the user or a model called it: "Tokyo, November 8–9".
+pub fn Event.plain(e: Event) -> str { if e.place.is_empty() { e.dates.clone() } else { "${e.place}, ${e.dates}" } }
+
+/// The same with the year.
+pub fn Event.full(e: Event) -> str { if e.place.is_empty() { e.dated.clone() } else { "${e.place}, ${e.dated}" } }
+
+/// What it is called.
+pub fn Event.title(e: Event) -> str { if !e.name.is_empty() { e.name.clone() } else if !e.subject.is_empty() { e.subject.clone() } else { e.plain() } }
+
+/// Whether every word of `query` is in what it can be found by. Both are folded.
+pub fn Event.fits(e: Event, query: str) -> bool {
+    for w in std.text.split_whitespace(query) { if !std.text.contains(e.fold, w) { return false } }
+    true
+}
+
+/// The event a photo is in, by where it is in `list`.
+pub fn Events.with(e: Events, key: u32) -> Option<u64> {
+    let k = key.to_u64()
+    if k >= e.of.len() || e.of[k] == 0 { .None } else { .Some(e.of[k].to_u64() - 1) }
+}
+
+/// Notes when and where every photo was taken; `when` and `days` have that by key, 0 when unknown. Left out are
+/// photos without a date, screenshots, and what is only in a shared album.
+pub fn State.take_times(mut s: State, when: [f64], days: [i32]) {
+    s.events.taken.clear()
+    for a in s.assets {
+        let k = a.key.to_u64()
+        if when[k] == 0.0 || a.shared == 1 || a.shot == 1 { continue }
+        let town: u32 = 0
+        if a.lat != 0 || a.lon != 0 {
+            // The same to about 100 meters.
+            let (lat, lon) = (a.lat / 100 * 100, a.lon / 100 * 100)
+            let spot = (lat.to_i64() + 9_000_000).to_u64() * 100_000_000 + (lon.to_i64() + 18_000_000).to_u64()
+            if s.events.known.get_view(spot) is .Some(t) { town = t } else {
+                town = s.events.atlas.town(lat, lon)
+                s.events.known.insert(spot, town)
+            }
+        }
+        s.events.taken.push(Taken { key: a.key, at: when[k], day: days[k], lat: a.lat, lon: a.lon, town })
+    }
+    s.events.taken.sort_by { (a: Taken, b: Taken) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    s.events.ix = Vec.filled<u32>(s.at.len(), 0)
+    for i in 0..s.events.taken.len() { s.events.ix[s.events.taken[i].key.to_u64()] = i.to_u32() + 1 }
+    s.draw_events()
+}
+
+/// Puts the events together from `taken` and `ties`.
+pub fn State.draw_events(mut s: State) {
+    s.events.old = false
+    s.events.done = false
+    let list: Vec<Event> = []
+    // Where the everyday photos of the month being looked at are in `list`, plus 1.
+    let daily: u64 = 0
+    let daily_month: (i32, i32) = (0, 0)
+    for x in s.events.divide() {
+        let t = s.events.taken[x.first]
+        let keys: Vec<u32> = [s.events.taken[i].key for i in x.first..x.end]
+        if x.hold == 0 && !x.far && keys.len() < EVENT_LEAST {
+            let (y, m, d) = date_of(t.day)
+            if daily == 0 || daily_month != (y, m) {
+                let dates = "${month(m)} $y"
+                list.push(Event { id: t.key, place: "Everyday", dated: dates.clone(), dates, year: y, daily: true, order: (t.day - d + 1) * 2 })
+                daily = list.len()
+                daily_month = (y, m)
+            }
+            for k in keys { list[daily - 1].keys.push(k) }
+            continue
+        }
+        let (dates, dated) = dates_text(t.day, std.num.max(t.day, s.events.taken[x.end - 1].day))
+        let place = s.events.atlas.sum_up([s.events.taken[i].town for i in x.first..x.end])
+        let ev = Event { id: t.key, place, dates, dated, year: date_of(t.day).0, first: x.first, end: x.end, hold: x.hold, order: t.day * 2 + 1 }
+        let plain = false
+        if x.hold != 0 {
+            let h = s.events.ties.holds[x.hold - 1].clone()
+            ev.name = h.name
+            ev.words = h.also
+            plain = h.plain
+        }
+        if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.n <= keys.len() * 2 && keys.len() <= j.n * 2 { ev.subject = j.text.clone() }
+        ev.keys = keys
+        let towns: Set<u32> = Set.new()
+        for i in x.first..x.end { let _ = towns.insert(s.events.taken[i].town) }
+        for id in towns.items_view() { if id != 0 { ev.words = "${ev.words} ${s.events.atlas.full(id)}" } }
+        list.push(ev)
+    }
+    for i in 0..list.len() { list[i].words = "${list[i].name} ${list[i].subject} ${list[i].place} ${list[i].dated} ${list[i].words}" }
+    // The sort keeps the order of equals, so those of one day are turned round first.
+    list.reverse()
+    list.sort_by { (a: Event, b: Event) -> std.Ordering => b.order.cmp(a.order) }
+    s.events.of = Vec.filled<u32>(s.at.len(), 0)
+    for i in 0..list.len() { for k in list[i].keys { s.events.of[k.to_u64()] = i.to_u32() + 1 } }
+    s.events.list = move list
+    s.todo.push(.FoldEvents)
+    s.count_events()
+    if s.source is .Event { id } && s.events.with(id) is .None { s.source = .Events }
+}
+
+/// How much the user cares about a photo, for choosing covers.
+priv fn State.liking(s: State, key: u32) -> u32 {
+    let m = s.mark(key)
+    if m.flag is .Reject { return 0 }
+    1 + m.rating.to_u32() + if s.favorite(key) { 4 } else { 0 } + if m.flag is .Pick { 3 } else { 0 } + if s.is_edited(key) { 2 } else { 0 }
+}
+
+/// Up to three of `keys` from its beginning, middle and end, the most liked first.
+priv fn State.covers_of(s: State, keys: [u32]) -> Vec<u32> {
+    let parts = std.num.min(keys.len(), 3)
+    let best: Vec<(u32, u32)> = []
+    for p in 0..parts {
+        let (from, to) = (keys.len() * p / parts, keys.len() * (p + 1) / parts)
+        let at = (from + to) / 2
+        for i in from..to { if s.liking(keys[i]) > s.liking(keys[at]) { at = i } }
+        best.push((s.liking(keys[at]), keys[at]))
+    }
+    best.sort_by { (a: (u32, u32), b: (u32, u32)) -> std.Ordering => b.0.cmp(a.0) }
+    [x.1 for x in best]
+}
+
+/// Counts the photos of every event again, and chooses which to show.
+pub fn State.count_events(mut s: State) {
+    s.events.stale = false
+    s.events.n = 0
+    for i in 0..s.events.list.len() {
+        let there: Vec<u32> = [k for k in s.events.list[i].keys if s.asset(k) is .Some(_) && !s.archived(k)]
+        s.events.list[i].n = there.len()
+        s.events.list[i].covers = s.covers_of(there)
+        if !there.is_empty() { s.events.n += 1 }
+    }
+}
+
+/// Marks the photos of every event with the search text in its names.
+fn Events.search(e: Events, text: str, mut out: Vec<bool>) {
+    for x in e.list { if x.fits(text) { for k in x.keys { if k.to_u64() < out.len() { out[k.to_u64()] = true } } } }
+}
+
+/// The Events page: a tile for each, and where each year starts.
+fn State.event_tiles(s: State) -> (Vec<u32>, Vec<u64>) {
+    let keys: Vec<u32> = []
+    let starts: Vec<u64> = []
+    let year: i32 = 0
+    for e in s.events.list {
+        if e.n == 0 || !e.fits(s.query_fold) { continue }
+        if keys.is_empty() || e.year != year { starts.push(keys.len()) }
+        year = e.year
+        keys.push(EVENT_KEY + e.id)
+    }
+    (keys, starts)
+}
+
+/// The one a tile stands for.
+pub fn State.event_at(s: State, tile: u32) -> Option<u64> { if tile < EVENT_KEY || tile >= PERSON_KEY { .None } else { s.events.with(tile - EVENT_KEY) } }
+
+/// The one looked at now.
+pub fn State.event(s: State) -> Option<u64> { if s.source is .Event { id } { s.events.with(id) } else { .None } }
+
+/// The photos on an event's cover, `w` by `h` points in all: the room each gets, and how large it is drawn to fill
+/// that. One takes all of it, two share it, and of three the first takes two thirds.
+pub fn State.cover(s: State, i: u64, w: f32, h: f32) -> Vec<(u32, ui.Size, ui.Size)> {
+    let keys = s.events.list[i].covers.clone()
+    let wide = if keys.len() == 1 { w } else if keys.len() == 2 { (w - COVER_SEAM) / 2.0 } else { std.f32.round((w - COVER_SEAM) * 2.0 / 3.0) }
+    let out: Vec<(u32, ui.Size, ui.Size)> = []
+    for n in 0..keys.len() {
+        let room = if n == 0 || keys.len() < 3 { ui.Size { w: if n == 0 { wide } else { w - COVER_SEAM - wide }, h } } else { ui.Size { w: w - COVER_SEAM - wide, h: (h - COVER_SEAM) / 2.0 } }
+        let ratio: f32 = 1.0
+        if s.asset(keys[n]) is .Some(a) {
+            let (pw, ph) = s.size_of(a)
+            ratio = ratio_of(pw, ph)
+        }
+        let whole = if ratio > room.w / room.h { ui.Size { w: room.h * ratio, h: room.h } } else { ui.Size { w: room.w, h: room.w / ratio } }
+        out.push((keys[n], room, whole))
+    }
+    out
+}
+
+/// Between the photos of a cover.
+pub const COVER_SEAM: f32 = 3.0
+
+pub fn events_text(n: u64) -> str { if n == 1 { "1 event" } else { "${grouped(n)} events" } }
+
+/// The line under the title of an open event.
+fn State.event_text(s: State) -> str {
+    let .Some(i) = s.event() else { return "" }
+    let e = s.events.list[i].clone()
+    if e.daily { return photos_text(s.shown.len()) }
+    if e.name.is_empty() { "${e.full()}. ${photos_text(s.shown.len())}" } else { "Originally ${e.full()}. ${photos_text(s.shown.len())}" }
+}
+
+// ---- corrections ----
+
+priv fn Events.stake(e: Events, i: u64) -> Stake { Stake { key: e.taken[i].key, at: e.taken[i].at } }
+
+/// Has `ties` saved and everything put together again. `was` is for Undo.
+priv fn State.retied(mut s: State, move text: str, move was: Ties) {
+    s.events.was = .Some(was)
+    s.to_say = move text
+    s.redraw_events()
+}
+
+fn State.redraw_events(mut s: State) {
+    s.todo.push(.SaveEvents)
+    s.draw_events()
+    s.refresh()
+}
+
+/// The hold over an event, made when there is none. Returns where it is.
+priv fn State.hold_on(mut s: State, i: u64) -> u64 {
+    let (first, end, hold) = (s.events.list[i].first, s.events.list[i].end, s.events.list[i].hold)
+    if hold == 0 {
+        s.events.ties.holds.push(Hold { from: s.events.stake(first), to: s.events.stake(end - 1) })
+        return s.events.ties.holds.len() - 1
+    }
+    // Photos may have joined it since.
+    s.events.ties.holds[hold - 1].from = s.events.stake(first)
+    s.events.ties.holds[hold - 1].to = s.events.stake(end - 1)
+    hold - 1
+}
+
+/// Gives the open event the typed name. No name, or the one it had, brings back its place and date.
+pub fn State.name_event(mut s: State, move name: str) {
+    s.dialog = .None
+    let .Some(i) = s.event() else { return }
+    let e = s.events.list[i].clone()
+    if e.daily || name == e.title() { return }
+    let was = s.events.ties.clone()
+    let h = s.hold_on(i)
+    let plain = name.is_empty() || name == e.plain() || name == e.full()
+    s.events.ties.holds[h].plain = plain
+    s.events.ties.holds[h].name = if plain { "" } else { move name }
+    s.retied(if plain { "Named after its place and date again" } else { "Renamed" }, was)
+}
+
+/// The event before the open one in time, which it can be merged with.
+pub fn State.event_before(s: State) -> Option<u64> {
+    let i = s.event()?
+    if s.events.list[i].daily { return .None }
+    let first = s.events.list[i].first
+    let best: Option<u64> = .None
+    let end: u64 = 0
+    for k in 0..s.events.list.len() {
+        let e = s.events.list[k].clone()
+        if !e.daily && e.end <= first && e.end > end {
+            end = e.end
+            best = .Some(k)
+        }
+    }
+    best
+}
+
+/// Makes the open event one with the one before, and with what was taken between them.
+pub fn State.merge_event(mut s: State) {
+    let .Some(i) = s.event() else { return }
+    let .Some(k) = s.event_before() else { return }
+    let (b, a) = (s.events.list[i].clone(), s.events.list[k].clone())
+    let was = s.events.ties.clone()
+    let between = b.first - a.end
+    let also: Vec<str> = []
+    for h in [a.hold, b.hold] { if h != 0 && !s.events.ties.holds[h - 1].also.is_empty() { also.push(s.events.ties.holds[h - 1].also.clone()) } }
+    // The larger one's name stays, and the other still finds it.
+    let (name, other) = if b.name.is_empty() || (!a.name.is_empty() && a.keys.len() >= b.keys.len()) { (a.name.clone(), b.name.clone()) } else { (b.name.clone(), a.name.clone()) }
+    if !other.is_empty() { also.push(other) }
+    let old = std.mem.replace(mut s.events.ties, Ties {})
+    for x in old.lines { if !(s.events.find(x, false) is .Some(p) && p > a.first && p < b.end) { s.events.ties.lines.push(x.clone()) } }
+    for h in 0..old.holds.len() { if h + 1 != a.hold && h + 1 != b.hold { s.events.ties.holds.push(old.holds[h].clone()) } }
+    s.events.ties.holds.push(Hold { from: s.events.stake(a.first), to: s.events.stake(b.end - 1), name, also: std.text.join(also, " ") })
+    s.retied(if between == 0 { "Merged with ${a.title()}" } else { "Merged with ${a.title()} and ${photos_text(between)} taken in between" }, was)
+}
+
+/// Where the event that would start at the selected photo ends, when one can start there.
+priv fn State.split_at(s: State) -> Option<(u64, u64)> {
+    let i = s.event()?
+    if s.picked.len() != 1 || s.index(s.active) is .None { return .None }
+    let at = s.events.where_is(s.active)?
+    let e = s.events.list[i].clone()
+    if !e.daily { return if at > e.first && at < e.end { .Some((at, e.end)) } else { .None } }
+    // Of the everyday photos only those taken soon after go along.
+    let end = at + 1
+    while end < s.events.taken.len() && !s.events.cut[end] { end += 1 }
+    .Some((at, end))
+}
+
+pub fn State.can_split(s: State) -> bool { s.split_at() is .Some(_) }
+
+/// Starts a new event at the selected photo, and opens it.
+pub fn State.split_event(mut s: State) {
+    let .Some(i) = s.event() else { return }
+    let .Some((at, end)) = s.split_at() else { return }
+    let was = s.events.ties.clone()
+    if !s.events.list[i].daily {
+        let h = s.hold_on(i)
+        s.events.ties.holds[h].to = s.events.stake(at - 1)
+    }
+    s.events.ties.lines.push(s.events.stake(at))
+    s.events.ties.holds.push(Hold { from: s.events.stake(at), to: s.events.stake(end - 1) })
+    s.source = .Event { id: s.active }
+    s.retied("Started a new event", was)
+}
+
+/// Takes the last correction back.
+fn State.undo_event(mut s: State) {
+    let .Some(was) = s.events.undo.take() else { return }
+    s.events.ties = was
+    s.redraw_events()
+}
+
+// ---- what the photos show ----
+
+/// How well a name has to fit an event's photos on average, as `Sight` measures it.
+priv const SUBJECT_LEAST: f32 = 0.2
+/// Photos needed to look for a name, and how many are looked at.
+priv const SUBJECT_PHOTOS: u64 = 3
+priv const SUBJECT_LOOKS: u64 = 4
+
+/// The photos to find a name from now, of the newest event that needs one. Empty when there is nothing to do:
+/// it waits until search is ready, as that checks the names.
+pub fn State.next_subject(mut s: State) -> Vec<u32> {
+    if s.events.rests() || s.sight.off || s.sight.broken || s.sight.left > 0 { return [] }
+    for x in s.events.list {
+        if x.daily || !x.name.is_empty() || x.n < SUBJECT_PHOTOS { continue }
+        if x.hold != 0 && s.events.ties.holds[x.hold - 1].plain { continue }
+        if s.events.subjects.get_view(x.id) is .Some(j) && j.n <= x.keys.len() * 2 && x.keys.len() <= j.n * 2 { continue }
+        let there: Vec<u32> = [k for k in x.keys if !s.archived(k) && s.sight.has(k)]
+        if there.len() < SUBJECT_PHOTOS { continue }
+        s.events.asking = x.id
+        s.events.asking_n = x.keys.len()
+        let n = std.num.min(there.len(), SUBJECT_LOOKS)
+        return [there[(i * 2 + 1) * there.len() / (n * 2)] for i in 0..n]
+    }
+    s.events.done = true
+    []
+}
+
+/// Whether there is no name to look for now.
+priv fn Events.rests(e: Events) -> bool { e.speechless || e.done || e.old || e.asking != 0 || e.list.is_empty() }
+
+/// What came of it: a name to check, empty when there is none. `how` is 0 when it can't be done on this Mac now.
+pub fn State.subject_found(mut s: State, how: u32, move text: str) {
+    if how == 0 {
+        s.events.speechless = true
+        s.events.asking = 0
+    } else if text.is_empty() || s.sight.broken { s.settle_subject("") } else {
+        s.events.checking = text.clone()
+        if s.sight.knows(text) { s.check_subject() } else { s.todo.push(.ReadText { text: move text }) }
+    }
+}
+
+/// Keeps the name being checked if it fits the photos.
+fn State.check_subject(mut s: State) {
+    if s.events.checking.is_empty() { return }
+    let text = s.events.checking.clone()
+    let keys: Vec<u32> = if s.events.with(s.events.asking) is .Some(i) { s.events.list[i].keys.clone() } else { [] }
+    s.settle_subject(if s.sight.fits(text, keys) >= SUBJECT_LEAST { text } else { "" })
+}
+
+priv fn State.settle_subject(mut s: State, move text: str) {
+    let id = s.events.asking
+    s.events.asking = 0
+    s.events.checking = ""
+    s.events.subjects.insert(id, Subject { n: s.events.asking_n, text: text.clone() })
+    s.todo.push(.SaveSubject { key: id })
+    if text.is_empty() { return }
+    let .Some(i) = s.events.with(id) else { return }
+    // It may have been changed while its photos were looked at.
+    if s.events.list[i].id != id { return }
+    s.events.list[i].subject = text.clone()
+    s.events.list[i].words = "${s.events.list[i].words} $text"
+    s.events.list[i].fold = ""
+    s.todo.push(.FoldEvents)
+}

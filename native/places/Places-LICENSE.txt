@@ -1,0 +1,4 @@
+Places.bin is made from the lists of towns, regions and countries of GeoNames (https://www.geonames.org),
+downloaded on 30 December 2026 from https://download.geonames.org/export/dump/. They are licensed under the
+Creative Commons Attribution 4.0 License, https://creativecommons.org/licenses/by/4.0/. Changes: only names,
+coordinates and sizes were kept, quarters of cities and farms were left out.

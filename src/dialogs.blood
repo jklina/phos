@@ -29,6 +29,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .Tags => tag_photos(s, mut v)
                     .NamePerson => ask_name(s, mut v, "Name this person", "Name", "Save", .PersonName)
                     .NamePet => ask_name(s, mut v, if s.pet() != 0 { "Rename pet" } else { "Name this pet" }, "Name", "Save", .PetName)
+                    .NameEvent => name_event(s, mut v)
                     .Ai => ai_access(s, mut v)
                     .Updates => updates(s, mut v)
                     .None => {}
@@ -56,6 +57,17 @@ priv fn ask_name(s: State, mut v: ui.View<Msg>, heading: str, label: str, does: 
     title(mut v, heading)
     name_box(s, mut v, label)
     ends(mut v, if s.album_back { .Albums } else { .None }, does, msg)
+}
+
+/// An event keeps its place and date next to the name typed here.
+priv fn name_event(s: State, mut v: ui.View<Msg>) {
+    let .Some(i) = s.event() else { return }
+    let e = s.events.list[i].clone()
+    title(mut v, "Rename event")
+    name_box(s, mut v, "Name")
+    note(mut v, "kept", "Its place and date, ${e.full()}, are kept. Search finds the event by both.", MUTED)
+    if e.title() != e.plain() { v.row("plain", ui.Box { h: .Hug }) { mut v => button(mut v, "plain", "Use place and date", ButtonLook {}, .EventPlain) } }
+    ends(mut v, .None, "Save", .EventName)
 }
 
 /// Only a Done button.

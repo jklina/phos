@@ -126,6 +126,25 @@ pub fn Sight.alike(g: Sight, a: u32, b: u32) -> f32 {
     sum.to_f32() / (g.long[i] * g.long[j])
 }
 
+/// How well `keys` fit a description that was asked for, on average over those looked at; 0 when none were.
+pub fn Sight.fits(g: Sight, text: str, keys: [u32]) -> f32 {
+    let sum: f32 = 0.0
+    let n: u64 = 0
+    for h in g.heard {
+        if h.text != text || h.v.len() != SIGHT_N { continue }
+        for key in keys {
+            if !g.placed(key) { continue }
+            let r = g.row_at[key.to_u64()].to_u64() - 1
+            let along: f32 = 0.0
+            for i in 0..SIGHT_N { along += (g.rows[r * SIGHT_N + i].to_f32() - 128.0) * h.v[i] }
+            sum += along / g.long[r]
+            n += 1
+        }
+        break
+    }
+    if n == 0 { 0.0 } else { sum / n.to_f32() }
+}
+
 // ---- descriptions ----
 
 pub fn Sight.knows(g: Sight, text: str) -> bool {

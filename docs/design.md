@@ -57,6 +57,7 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 | Presets | list 348 wide, two tiles across with 12 between |
 | Histogram | 92 high |
 | Grid | 8 between photos, 12 between rows, 26 for the line under each photo |
+| Events | covers at least 240 wide, 14 apart, 0.63 as high, 3 between their photos; 62 under each for two lines and space; 34 for a year |
 | Stage | 20 of space around the photo |
 | Section heading | 40 high |
 | Dialog | 400 wide, 24 padding |

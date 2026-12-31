@@ -1,0 +1,119 @@
+/// Where photos were taken, by the names of towns, regions and countries. The names come from a list
+/// inside the app (scripts/make-places.py says how it is laid out), so no location leaves the Mac.
+namespace phos
+
+priv const TOWNS_AT: u64 = 16 + 181 * 4
+priv const TOWN_SIZE: u64 = 16
+/// Farther than this from any town, in kilometers, a photo gets no place.
+priv const FAR: f64 = 100.0
+/// Kilometers in 1/100,000 degree of latitude.
+const KM: f64 = 0.00111195
+const AROUND: i64 = 36_000_000
+/// Ids of places: a town's is its number in the list plus 1, those of regions and countries start here.
+const REGIONS: u32 = 0x100_0000
+const COUNTRIES: u32 = 0x200_0000
+/// A country with at most this many towns shows them without its regions between.
+priv const FEW: u64 = 12
+
+/// The list of names.
+pub struct Atlas { bytes: Vec<u8> = [], towns: u64 = 0, regions: u64 = 0, countries: u64 = 0 }
+
+priv fn whole(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn half(b: [u8], at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) }
+
+/// Nothing when `bytes` isn't such a list.
+pub fn Atlas.open(move bytes: Vec<u8>) -> Option<Atlas> {
+    if bytes.len() < TOWNS_AT || whole(bytes, 0) != 0x3150_4c53 { return .None }
+    let a = Atlas { towns: whole(bytes, 4).to_u64(), regions: whole(bytes, 8).to_u64(), countries: whole(bytes, 12).to_u64(), bytes }
+    if a.names_at() >= a.bytes.len() { .None } else { .Some(a) }
+}
+
+priv fn Atlas.regions_at(a: Atlas) -> u64 { TOWNS_AT + a.towns * TOWN_SIZE }
+priv fn Atlas.names_at(a: Atlas) -> u64 { a.regions_at() + a.regions * 8 + a.countries * 4 }
+
+priv fn Atlas.name(a: Atlas, n: u32) -> str {
+    let at = a.names_at() + n.to_u64()
+    std.text.from_utf8_lossy(a.bytes[at + 1..at + 1 + a.bytes[at].to_u64()])
+}
+
+/// The first town at or after `lon` among those from `lo` to `hi`, which are sorted by it.
+priv fn Atlas.first(a: Atlas, from: u64, to: u64, lon: i64) -> u64 {
+    let lo = from
+    let hi = to
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if whole(a.bytes, TOWNS_AT + mid * TOWN_SIZE + 4).to_i64() < lon { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The id of the town a photo was taken in or near, 0 for none. A large town reaches farther than a
+/// small one, so the nearest is the one with the fewest of its own reaches in between.
+pub fn Atlas.town(a: Atlas, lat: i32, lon: i32) -> u32 {
+    if a.towns == 0 || (lat == 0 && lon == 0) { return 0 }
+    let y = lat.to_i64() + 9_000_000
+    let x = lon.to_i64() + AROUND / 2
+    let thin = std.f64.max(0.01, std.f64.cos(lat.to_f64() * 0.00001 * std.f64.PI / 180.0))
+    let wide = std.num.min((FAR / KM / thin).to_i64(), AROUND / 2)
+    let tall = (FAR / KM).to_i64()
+    let best = std.f64.MAX
+    let found: u32 = 0
+    let band = std.num.clamp(y / 100_000, 0, 179)
+    for b in std.num.max(0, band - 1)..std.num.min(180, band + 2) {
+        let from = whole(a.bytes, 16 + b.to_u64() * 4).to_u64()
+        let to = whole(a.bytes, 20 + b.to_u64() * 4).to_u64()
+        // Once more on the other side of the date line.
+        for turn in [0i64, -AROUND, AROUND] {
+            let lo = x + turn - wide
+            let hi = x + turn + wide
+            if hi < 0 || lo > AROUND { continue }
+            for i in a.first(from, to, lo)..to {
+                let at = TOWNS_AT + i * TOWN_SIZE
+                let tx = whole(a.bytes, at + 4).to_i64()
+                if tx > hi { break }
+                let dy = whole(a.bytes, at).to_i64() - y
+                if dy > tall || dy < -tall { continue }
+                let km_x = (tx - x - turn).to_f64() * KM * thin
+                let km_y = dy.to_f64() * KM
+                let far = km_x * km_x + km_y * km_y
+                if far > FAR * FAR { continue }
+                let reach = half(a.bytes, at + 14).to_f64() * 0.01
+                let score = far / (reach * reach)
+                if score < best {
+                    best = score
+                    found = i.to_u32() + 1
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The name of a place, and the id of what it is in: a town's region, a region's country.
+fn Atlas.about(a: Atlas, id: u32) -> (str, u32) {
+    if id >= COUNTRIES { return (a.name(whole(a.bytes, a.regions_at() + a.regions * 8 + (id - COUNTRIES).to_u64() * 4)), 0) }
+    if id >= REGIONS {
+        let at = a.regions_at() + (id - REGIONS).to_u64() * 8
+        return (a.name(whole(a.bytes, at)), COUNTRIES + whole(a.bytes, at + 4))
+    }
+    let at = TOWNS_AT + (id.to_u64() - 1) * TOWN_SIZE
+    let part = half(a.bytes, at + 12)
+    let of = a.regions_at() + part.to_u64() * 8
+    let nameless = a.bytes[a.names_at() + whole(a.bytes, of).to_u64()] == 0
+    (a.name(whole(a.bytes, at + 8)), if nameless { COUNTRIES + whole(a.bytes, of + 4) } else { REGIONS + part })
+}
+
+/// "Lisbon, Portugal": the names of a town and what it is in, each once.
+pub fn Atlas.full(a: Atlas, town: u32) -> str {
+    let out: Vec<str> = []
+    let id = town
+    while id != 0 {
+        let (name, up) = a.about(id)
+        if !out.contains(name) { out.push(name) }
+        id = up
+    }
+    joined(out)
+}

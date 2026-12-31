@@ -33,6 +33,7 @@ pub const EV_PINCH: u32 = 24
 pub const EV_ADDED: u32 = 25
 pub const EV_FACES: u32 = 26
 pub const EV_UPDATE: u32 = 27
+pub const EV_TITLE: u32 = 28
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1
@@ -44,8 +45,9 @@ pub const DEPTH_READY: u32 = 2
 pub const DEPTH_FIRST: u32 = 3
 
 /// One photo, `sl_asset` in C. `shared` is 1 for one that is only in a shared album. `key` is 1 and up and lasts until the app quits.
+/// `lat` and `lon` are where it was taken, in 1/100,000 degree, both 0 when Photos doesn't know.
 @repr(C) @derive(Copy, Eq)
-pub struct Asset { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub favorite: u32 = 0, pub shot: u32 = 0, pub shared: u32 = 0 }
+pub struct Asset { pub key: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub favorite: u32 = 0, pub shot: u32 = 0, pub shared: u32 = 0, pub lat: i32 = 0, pub lon: i32 = 0 }
 
 @repr(C) @derive(Copy, Eq)
 pub struct AlbumHead { pub id: u32 = 0, pub count: u32 = 0, pub title_len: u32 = 0, pub shared: u32 = 0 }
@@ -72,6 +74,7 @@ pub extern service Native {
     fn photo_name(key: u32, mut out: [u8]) -> u64 = "sl_photo_name"
     fn taken(key: u32, mut out: [u8]) -> u64 = "sl_taken"
     fn when(key: u32) -> f64 = "sl_when"
+    fn day(key: u32) -> i32 = "sl_day"
     fn fold(text: [u8], mut out: [u8]) -> u64 = "sl_fold"
     fn name_put(key: u32, name: [u8]) = "sl_name_put"
     fn names_load() = "sl_names_load"
@@ -115,6 +118,8 @@ pub extern service Native {
     fn face_thumb(tile: u32, key: u32, x: f32, y: f32, w: f32, h: f32, side: u32) = "sl_face_thumb"
     fn text_want(tokens: [i32], ask: u32) = "sl_text_want"
     fn text_take(ask: u32, mut out: [f32]) -> u32 = "sl_text_take"
+    fn title_want(keys: [u32]) = "sl_title_want"
+    fn title_take(mut out: [u8]) -> u64 = "sl_title_take"
     fn render_ms() -> f64 = "sl_render_ms"
     fn export_open(key: u32) -> u32 = "sl_export_open"
     fn export_save(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: [u8], stem: [u8], png: u32, quality: f32) = "sl_export_save"

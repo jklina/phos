@@ -86,6 +86,12 @@ static PHFetchOptions *images_by_date(void) {
     return fo;
 }
 
+static void put_at(SLItem *it, double lat, double lon) {
+    if (!(fabs(lat) <= 90 && fabs(lon) <= 180)) return;
+    it->lat = (int32_t)lround(lat * 1e5);
+    it->lon = (int32_t)lround(lon * 1e5);
+}
+
 static SLItem *item_of(PHAsset *a) {
     SLItem *it = [SLItem new];
     it->lid = a.localIdentifier;
@@ -95,6 +101,8 @@ static SLItem *item_of(PHAsset *a) {
     it->w = (uint32_t)a.pixelWidth;
     it->h = (uint32_t)a.pixelHeight;
     it->favorite = a.favorite;
+    CLLocation *at = a.location;
+    if (at) put_at(it, at.coordinate.latitude, at.coordinate.longitude);
     it->shot = (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) != 0;
     return it;
 }
@@ -165,6 +173,7 @@ static void read_library(void) {
 }
 
 static BOOL same(id a, id b) { return a == b || [a isEqual:b]; }
+static BOOL same_place(CLLocation *a, CLLocation *b) { return a == b || (a && b && [a distanceFromLocation:b] < 1); }
 
 // Whether a change shows. Photos also reports ones that don't, such as whenever an original is opened.
 // Takes *r along to the state after the change.
@@ -179,7 +188,7 @@ static BOOL shows(PHChange *c, PHFetchResult *__strong *r) {
         if ([x isKindOfClass:PHAsset.class]) {
             PHAsset *a = x, *b = y;
             hit = a.favorite != b.favorite || a.pixelWidth != b.pixelWidth || a.pixelHeight != b.pixelHeight
-                || !same(a.creationDate, b.creationDate) || !same(a.modificationDate, b.modificationDate);
+                || !same_place(a.location, b.location) || !same(a.creationDate, b.creationDate) || !same(a.modificationDate, b.modificationDate);
         } else {
             hit = !same([x localizedTitle], [y localizedTitle]);
         }
@@ -227,7 +236,7 @@ static SLItem *file_item(NSString *path) {
     return it->w && it->h ? it : nil;
 }
 
-// Developer library: a file with "path <tab> yyyy-mm-dd <tab> favorite 0/1 <tab> name" lines (and <tab> 1 for a screenshot), repeated
+// Developer library: a file with "path <tab> yyyy-mm-dd <tab> favorite 0/1 <tab> name" lines (and <tab> 1 for a screenshot, <tab> latitude, <tab> longitude), repeated
 // up to -stock-count photos. Paths start from the file's own folder. It never touches Photos.
 static BOOL read_stock(void) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
@@ -248,6 +257,7 @@ static BOOL read_stock(void) {
         it->favorite = f[2].boolValue;
         it->name = f[3];
         it->shot = f.count > 4 && f[4].boolValue;
+        if (f.count > 6) put_at(it, f[5].doubleValue, f[6].doubleValue);
         [base addObject:it];
     }
     if (!base.count) return NO;
@@ -258,7 +268,7 @@ static BOOL read_stock(void) {
     for (NSUInteger i = 0; i < n; i++) {
         SLItem *b = base[i % base.count], *it = [SLItem new];
         it->path = b->path; it->date = b->date; it->favorite = b->favorite; it->name = b->name; it->shot = b->shot;
-        it->w = b->w; it->h = b->h;
+        it->w = b->w; it->h = b->h; it->lat = b->lat; it->lon = b->lon;
         it->lid = [NSString stringWithFormat:@"stock/%lu", i];
         it->key = id_for(g_key_of, it->lid);
         [items addObject:it];
@@ -319,7 +329,7 @@ uint64_t sl_library_copy(sl_asset *out, uint64_t cap) {
     uint64_t i = 0;
     for (SLItem *it in items) {
         if (i >= cap) break;
-        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite, it->shot, it->shared};
+        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite, it->shot, it->shared, it->lat, it->lon};
     }
     return items.count;
 }
@@ -451,6 +461,19 @@ double sl_when(uint32_t key) {
     @autoreleasepool {
         SLItem *it = sl_item(key);
         return it && it->date ? it->date.timeIntervalSince1970 : 0;
+    }
+}
+
+int32_t sl_day(uint32_t key) {
+    @autoreleasepool {
+        SLItem *it = sl_item(key);
+        if (!it || !it->date) return 0;
+        time_t t = (time_t)floor(it->date.timeIntervalSince1970);
+        struct tm m;
+        if (!localtime_r(&t, &m)) return 0;
+        // Midnight sharp is a date without a time, such as a scan has.
+        BOOL late = m.tm_hour < 4 && (m.tm_hour || m.tm_min || m.tm_sec);
+        return (int32_t)floor((t + m.tm_gmtoff) / 86400.0) - late;
     }
 }
 

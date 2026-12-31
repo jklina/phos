@@ -35,6 +35,12 @@ pub struct SavedPet { pub id: u32, pub name: str, pub auto: bool }
 /// Someone with a name or hidden.
 pub struct SavedPerson { pub id: u32, pub name: str, pub hidden: bool }
 
+/// A photo and when it was taken, in milliseconds since 1970; see `Stake`.
+pub struct SavedStake { pub photo: str, pub at: i64 }
+pub struct SavedHold { pub from: SavedStake, pub to: SavedStake, pub name: str, pub plain: bool, pub also: str }
+/// What the photos of the event that starts with `photo` show; see `Subject`.
+pub struct SavedSubject { pub photo: str, pub n: u64, pub text: str }
+
 /// History steps kept for each photo.
 pub const STEPS_KEPT: u64 = 200
 
@@ -57,6 +63,9 @@ CREATE TABLE IF NOT EXISTS apart(a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY
 CREATE TABLE IF NOT EXISTS pet(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS animal(photo TEXT NOT NULL, nth INTEGER NOT NULL, pet INTEGER NOT NULL, yes INTEGER NOT NULL, PRIMARY KEY(photo, nth, pet)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS patch(id INTEGER PRIMARY KEY, photo TEXT NOT NULL, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS event_line(seq INTEGER PRIMARY KEY, photo TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS event_hold(seq INTEGER PRIMARY KEY, photo TEXT NOT NULL, at INTEGER NOT NULL, last TEXT NOT NULL, last_at INTEGER NOT NULL, name TEXT NOT NULL, plain INTEGER NOT NULL, also TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS subject(photo TEXT PRIMARY KEY NOT NULL, n INTEGER NOT NULL, text TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pref(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) WITHOUT ROWID;
 "
 
@@ -347,6 +356,38 @@ pub fn Store.rename_preset(mut s: Store, id: u32, name: str) needs { std.sys.Fs 
 /// Forgets the preset. Photos may still use its look, so that stays until `tidy_looks`.
 pub fn Store.drop_preset(mut s: Store, id: u32) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = s.db.exec_params("DELETE FROM preset WHERE id = ?", [.Int(id.to_i64())])?
+}
+
+// ---- events ----
+
+/// What the user corrected about events: lines, then holds.
+pub fn Store.ties(mut s: Store) -> (Vec<SavedStake>, Vec<SavedHold>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let lines = s.db.query("SELECT photo, at FROM event_line ORDER BY seq")?
+    let holds = s.db.query("SELECT photo, at, last, last_at, name, plain, also FROM event_hold ORDER BY seq")?
+    ([SavedStake { photo: text_at(r, 0), at: int_at(r, 1) } for r in lines.rows],
+        [SavedHold { from: SavedStake { photo: text_at(r, 0), at: int_at(r, 1) }, to: SavedStake { photo: text_at(r, 2), at: int_at(r, 3) }, name: text_at(r, 4), plain: int_at(r, 5) == 1, also: text_at(r, 6) } for r in holds.rows])
+}
+
+/// Saves these in place of the ones before.
+pub fn Store.set_ties(mut s: Store, lines: [SavedStake], holds: [SavedHold]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    s.db.transaction(|mut tx| {
+        let _ = tx.exec("DELETE FROM event_line")?
+        let _ = tx.exec("DELETE FROM event_hold")?
+        for x in lines { let _ = tx.exec_params("INSERT INTO event_line(photo, at) VALUES(?, ?)", [bsqlite.OwnedVal.text(x.photo), .Int(x.at)])? }
+        for h in holds {
+            let _ = tx.exec_params("INSERT INTO event_hold(photo, at, last, last_at, name, plain, also) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                [bsqlite.OwnedVal.text(h.from.photo), .Int(h.from.at), bsqlite.OwnedVal.text(h.to.photo), .Int(h.to.at), bsqlite.OwnedVal.text(h.name), .Int(if h.plain { 1 } else { 0 }), bsqlite.OwnedVal.text(h.also)])?
+        }
+    })?
+}
+
+pub fn Store.subjects(mut s: Store) -> Vec<SavedSubject> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = s.db.query("SELECT photo, n, text FROM subject")?
+    [SavedSubject { photo: text_at(r, 0), n: std.num.max(int_at(r, 1), 0).to_u64(), text: text_at(r, 2) } for r in rows.rows]
+}
+
+pub fn Store.set_subject(mut s: Store, x: SavedSubject) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = s.db.exec_params("INSERT OR REPLACE INTO subject(photo, n, text) VALUES(?, ?, ?)", [bsqlite.OwnedVal.text(x.photo), .Int(x.n.to_i64()), bsqlite.OwnedVal.text(x.text)])?
 }
 
 // ---- looks ----

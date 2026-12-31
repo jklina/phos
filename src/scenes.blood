@@ -301,6 +301,23 @@ fn stage_pets(mut s: State, scene: str) needs { Native } {
     if scene == "petguess" { s.visit(.Guesses { id: s.pet() }) } else if scene == "pets" { s.visit(.Pets) }
 }
 
+/// Events once their photos were looked at: "events", "event", "eventrename", "eventsearch".
+fn stage_events(mut s: State, scene: str) needs { Native } {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    log("events: ${std.text.join(["${e.title()} (${e.plain()})" for e in s.events.list], " / ")}")
+    s.visit(.Events)
+    if s.events.list.is_empty() { return }
+    s.visit(.Event { id: s.events.list[1].id })
+    s.name_event("Rainy week in Shinjuku")
+    if scene == "events" { s.visit(.Events) } else if scene == "eventsearch" {
+        s.visit(.Events)
+        s.query = "Portugal 2026"
+    } else {
+        if s.shown.len() > 4 { s.only(s.shown[4]) }
+        if scene == "eventrename" { on(mut s, .Ask { dialog: .NameEvent }, mut cmds) }
+    }
+}
+
 /// Developer scenes for `-snapshot`, matching `docs/screens`.
 fn stage_scene(mut s: State, scene: str) {
     if scene == "multi" {

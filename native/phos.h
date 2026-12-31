@@ -33,6 +33,7 @@ enum {
     SL_EV_ADDED = 25,    // count: the ix given to sl_add_photo; status: one of SL_ADD_*; total: the new photo's key
     SL_EV_FACES = 26,    // sl_faces_next has something
     SL_EV_UPDATE = 27,   // status: SL_UP_*, from SL_UP_INFO on; count of total bytes with SL_UP_GETTING
+    SL_EV_TITLE = 28,    // status: 0 when names can't be found on this Mac now; sl_title_take has the name
 };
 enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4 };
 // Access, in PHAuthorizationStatus order.
@@ -54,7 +55,8 @@ void     sl_photos_open_settings(void);
 // ---- the library ----
 // A photo is known by its key, 1 and up, which stays the same until the app quits.
 
-typedef struct { uint32_t key, w, h, favorite, shot, shared; } sl_asset;  // shared: only in a shared album
+// shared: only in a shared album. lat, lon: where it was taken, in 1/100,000 degree; both 0 when not known.
+typedef struct { uint32_t key, w, h, favorite, shot, shared; int32_t lat, lon; } sl_asset;
 typedef struct { uint32_t id, count, title_len, shared; } sl_album;
 typedef struct { uint32_t key, w, h, rough; } sl_thumb;   // rough: a sharper one follows
 
@@ -70,6 +72,7 @@ uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap);   // its localIdent
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap);   // its original filename
 uint64_t sl_taken(uint32_t key, uint8_t *out, uint64_t cap);  // "2026-12-29 14:05", or nothing
 double   sl_when(uint32_t key);                              // when it was taken, seconds since 1970; 0 if unknown
+int32_t  sl_day(uint32_t key);                               // the local day it was taken, days since 1970; one starts at 4 in the morning
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap);  // no case, no accents
 void     sl_name_put(uint32_t key, const uint8_t *name, uint64_t len);  // a name read in an earlier run
 void     sl_names_load(void);                               // reads the names not known yet
@@ -103,6 +106,12 @@ uint32_t sl_seen_next(uint32_t *key, uint32_t *how, float *out, uint64_t cap, ui
 // How many photos are looked at at once: 0 to stop for now. heat: NSProcessInfoThermalState, 0 to 3;
 // saving: Low Power Mode. Followed by itself; here for the tests.
 uint32_t sl_seen_workers(uint32_t cores, uint32_t heat, uint32_t saving);
+
+// ---- naming events (title.m) ----
+// Finds a name for what these photos, of one event, show, with Apple's model on this Mac. One at a time; ends
+// with SL_EV_TITLE. The name is "" when there is none.
+void     sl_title_want(const uint32_t *keys, uint64_t n);
+uint64_t sl_title_take(uint8_t *out, uint64_t cap);
 
 // ---- finding who is in photos (faces.m) ----
 // Looks for faces in one photo in the background, like sl_see. Each takes SL_FACE_SIZE bytes: left, top, width

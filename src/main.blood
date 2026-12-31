@@ -53,6 +53,40 @@ priv fn photo_name(key: u32) -> str needs { Native } {
     if name.is_empty() { "Photo" } else { name }
 }
 
+/// The key of a photo that was saved under `photo`, 0 when it isn't in the library.
+priv fn key_for(photo: str) -> u32 needs { Native } { if photo.is_empty() { 0 } else { Native.key_of(std.bytes.of_str(photo).view_of()) } }
+
+fn State.found_again(s: State, x: Stake) -> Stake needs { Native } {
+    if s.asset(x.key) is .Some(_) { x.clone() } else { Stake { photo: x.photo.clone(), key: key_for(x.photo), at: x.at } }
+}
+
+/// Works the events out. The first time, reads the list of towns.
+priv fn find_events(mut s: State) needs { Native, std.sys.Fs } {
+    let start = std.perf.now_ns()
+    if s.events.atlas.towns == 0 && !s.events.townless {
+        let bytes: Vec<u8> = try { std.sys.Fs.read("${app_path()}/Contents/Resources/Places.bin")? } catch { e => { log("places: $e"); [] } }
+        if Atlas.open(move bytes) is .Some(a) { s.events.atlas = a } else {
+            s.events.townless = true
+            log("places: no list of towns")
+        }
+    }
+    // Photos may have come back since their ties were read.
+    for i in 0..s.events.ties.lines.len() { s.events.ties.lines[i] = s.found_again(s.events.ties.lines[i]) }
+    for i in 0..s.events.ties.holds.len() {
+        s.events.ties.holds[i].from = s.found_again(s.events.ties.holds[i].from)
+        s.events.ties.holds[i].to = s.found_again(s.events.ties.holds[i].to)
+    }
+    let when = Vec.filled<f64>(s.at.len(), 0.0)
+    let days = Vec.filled<i32>(s.at.len(), 0)
+    for a in s.assets {
+        when[a.key.to_u64()] = Native.when(a.key)
+        days[a.key.to_u64()] = Native.day(a.key)
+    }
+    s.take_times(when, days)
+    if s.source is .Events | .Event { .. } || !s.query_fold.is_empty() { s.refresh() }
+    log("events: ${s.events.list.len()} after ${(std.perf.now_ns() - start) / 1_000_000} ms")
+}
+
 priv fn learn_name(mut s: State, key: u32, name: str) needs { Native } {
     let k = key.to_u64()
     if k >= s.names.len() { return }  // not in the library any more
@@ -219,6 +253,24 @@ priv fn recall_pets(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fa
     s.pets.old = true
 }
 
+/// What the user corrected about events, and what their photos were found to show.
+priv fn recall_events(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
+    let (lines, holds) = st.ties()?
+    s.events.ties = Ties {
+        lines: [stake_of(x) for x in lines]
+        holds: [Hold { from: stake_of(h.from), to: stake_of(h.to), name: h.name.clone(), plain: h.plain, also: h.also.clone() } for h in holds]
+    }
+    for x in st.subjects()? {
+        let k = key_for(x.photo)
+        if k != 0 { s.events.subjects.insert(k, Subject { n: x.n, text: x.text.clone() }) }
+    }
+}
+
+priv fn stake_of(x: SavedStake) -> Stake needs { Native } { Stake { photo: x.photo.clone(), key: key_for(x.photo), at: x.at.to_f64() / 1000.0 } }
+
+/// The other way round.
+priv fn saved_stake(x: Stake) -> SavedStake needs { Native } { SavedStake { photo: if x.photo.is_empty() { id_of(x.key) } else { x.photo.clone() }, at: std.f64.floor(x.at * 1000.0).to_i64() } }
+
 priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
     let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
     s.ai = st.pref("ai")? == "on"
@@ -284,6 +336,9 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             let called: Vec<SavedPet> = [SavedPet { id, name: s.pets.name(id), auto: s.pets.pet(id) is .Some(i) && s.pets.list[i].auto } for id in names]
             st.set_pets(rows, called, merged)?
         }
+        .SaveEvents => st.set_ties([saved_stake(x) for x in s.events.ties.lines],
+            [SavedHold { from: saved_stake(h.from), to: saved_stake(h.to), name: h.name.clone(), plain: h.plain, also: h.also.clone() } for h in s.events.ties.holds])?
+        .SaveSubject { key } => if s.events.subjects.get_view(key) is .Some(x) { st.set_subject(SavedSubject { photo: id_of(key), n: x.n, text: x.text.clone() })? }
         .SaveMembers { id, keys, inside } => {
             let ids: Vec<str> = []
             for k in keys { ids.push(id_of(k)) }
@@ -378,6 +433,7 @@ fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
         recall(mut s, mut st)?
         if first {
             recall_acts(mut s, mut st)?
+            recall_events(mut s, mut st)?
             recall_presets(mut s, mut st)?
         }
         done = true
@@ -727,6 +783,14 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 let name = tidy(s.album_name)
                 let folded = fold(name)
                 s.name_pet(name, folded)
+            }
+            .NameEvent => {
+                let name = tidy(s.album_name)
+                s.name_event(name)
+            }
+            .FoldEvents => {
+                for i in 0..s.events.list.len() { if s.events.list[i].fold.is_empty() { s.events.list[i].fold = fold(s.events.list[i].words) } }
+                if s.source is .Events | .Event { .. } || !s.query_fold.is_empty() { s.refresh() }
             }
             .SavePeople => {
                 let faces = std.mem.take(mut s.people.owed)
@@ -1108,6 +1172,11 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_FILES { take_dropped(mut s) }
         if ev.kind == EV_SEEN { take_seen(mut s, mut d, mut fresh) }
         if ev.kind == EV_FACES { take_faces(mut s, mut d, mut fresh) }
+        if ev.kind == EV_TITLE {
+            let buf = Vec.filled<u8>(256, 0)
+            let n = Native.title_take(mut buf)
+            s.subject_found(ev.status, tidy(text_of(buf, n)))
+        }
         if ev.kind == EV_TEXT {
             let v = Vec.filled<f32>(SIGHT_N, 0.0)
             if Native.text_take(ev.status, mut v) == 0 { v.clear() }
@@ -1339,6 +1408,14 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         let (more, news) = meet(mut s, mut counted)
         if more { r.wake_now() }
         if news { r.invalidate(ui.app.MAIN) }
+        if s.events.old && s.recalled {
+            find_events(mut s)
+            r.invalidate(ui.app.MAIN)
+        }
+        if s.open && s.recalled {
+            let look = s.next_subject()
+            if !look.is_empty() { Native.title_want(look) }
+        }
         if s.recalled && s.twins_due() {
             let start = std.perf.now_ns()
             s.find_twins()
@@ -1414,11 +1491,12 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         if !shot.is_empty() && (s.open || settled > 0) {
             if settled == 0 { stage_scene(mut s, scene) }
             // Faces are looked for after everything else.
-            if !(settled == 399 && scene.starts_with("pe") && s.people.finds.left + s.pets.finds.left > 0) { settled += 1 }
+            if !(settled == 399 && ((scene.starts_with("pe") && s.people.finds.left + s.pets.finds.left > 0) || (scene.starts_with("event") && !s.events.done && !s.events.speechless))) { settled += 1 }
             r.invalidate(ui.app.MAIN)
             r.wake_now()
             if settled == 5 { stage_later(mut s, scene) }
             if settled == 400 && scene.starts_with("pe") { if scene.starts_with("pet") { stage_pets(mut s, scene) } else { stage_people(mut s, scene) } }
+            if settled == 400 && scene.starts_with("event") { stage_events(mut s, scene) }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
             if scene == "updateall" {
                 stage_update(mut s)
@@ -1428,7 +1506,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
-            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("pe") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editrays" || scene == "editlamp" { 480 } else { 90 } {
+            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("pe") || scene.starts_with("event") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editrays" || scene == "editlamp" { 480 } else { 90 } {
                 let done = false
                 // There may be no finished frame to take right now.
                 if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }

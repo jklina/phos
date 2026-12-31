@@ -94,7 +94,7 @@ def db(sql):
 
 
 def start():
-    app = subprocess.Popen([BIN + "Phos", "-stock", stock, "-data", data], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    app = subprocess.Popen([BIN + "Phos", "-stock", stock, "-data", data, "-quiet", "1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return app
 
 

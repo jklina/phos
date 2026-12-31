@@ -1,0 +1,299 @@
+namespace phos
+
+/// A photo taken `hour` hours into 1 June 2026, UTC, at `place`: 0 unknown, 1 home in Lisbon, 2 across town,
+/// 3 Porto, 4 Tokyo, 5 Kyoto.
+@derive(Copy)
+priv struct Snap { hour: f64, place: u64 }
+
+priv const SPOTS: [(i32, i32); 6] = [(0, 0), (3_871_390, -913_350), (3_873_000, -914_500), (4_114_960, -861_100), (3_565_950, 13_970_050), (3_501_160, 13_576_810)]
+/// 1 June 2026 in days since 1970.
+priv const JUNE: i32 = 20605
+
+priv fn spread(from: f64, to: f64, n: u64, place: u64) -> Vec<Snap> { [Snap { hour: from + (to - from) * i.to_f64() / (n - 1).to_f64(), place } for i in 0..n] }
+
+/// A month at home: a photo at noon every Monday of April and May, so that it is known to be home.
+priv fn at_home() -> Vec<Snap> { [Snap { hour: -24.0 * 7.0 * i.to_f64() + 12.0, place: 1 } for i in 1u64..9] }
+
+priv fn state_of(groups: [Vec<Snap>]) -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<Snap> = []
+    for g in groups { for x in g { all.push(x) } }
+    all.sort_by { (a: Snap, b: Snap) -> std.Ordering => if a.hour < b.hour { .Less } else if a.hour > b.hour { .Greater } else { .Equal } }
+    let s = State { access: .Allowed }
+    s.events.atlas = Atlas.open(std.sys.Fs.read("native/places/Places.bin")?) ?? Atlas {}
+    s.set_library([Asset { key: i.to_u32() + 1, w: 1200, h: 800, lat: SPOTS[all[i].place].0, lon: SPOTS[all[i].place].1 } for i in 0..all.len()], [])
+    let when: Vec<f64> = [0.0]
+    let days: Vec<i32> = [0]
+    for x in all {
+        when.push(JUNE.to_f64() * 86400.0 + x.hour * 3600.0)
+        days.push(JUNE + std.f64.floor((x.hour - 4.0) / 24.0).to_i32())
+    }
+    s.take_times(when, days)
+    folded(mut s)
+    s
+}
+
+/// What `main.blood` does for `FoldEvents`.
+priv fn folded(mut s: State) { for i in 0..s.events.list.len() { s.events.list[i].fold = s.events.list[i].words.lower() } }
+
+priv fn tell_events(mut s: State, move m: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, move m, mut cmds)
+    if !s.to_say.is_empty() { on(mut s, .Say, mut cmds) }
+    folded(mut s)
+    s.refresh()
+}
+
+/// "Lisbon, June 5: 12 / …", newest first.
+priv fn told(s: State) -> str { std.text.join([ "${e.title()}: ${e.n}" for e in s.events.list], " / ") }
+
+test "dates are written as people do" {
+    assert date_of(0) == (1970, 1, 1) && date_of(-1) == (1969, 12, 31) && date_of(JUNE) == (2026, 6, 1) && date_of(19782) == (2024, 2, 29) && date_of(-25508) == (1900, 3, 1)
+    assert dates_text(JUNE, JUNE) == ("June 1", "June 1, 2026")
+    assert dates_text(JUNE, JUNE + 2) == ("June 1–3", "June 1–3, 2026")
+    assert dates_text(JUNE - 1, JUNE + 2) == ("May 31–June 3", "May 31–June 3, 2026")
+    assert dates_text(JUNE + 212, JUNE + 215) == ("December 30–January 2", "December 30, 2026–January 2, 2027")
+}
+
+test "a party, everyday photos and a trip are told apart" {
+    provide { std.sys.SystemFs } {
+        let s = state_of([
+            at_home()
+            // Two photos on the 5th, a party on the 6th that ends after midnight, and three photos the day after.
+            [Snap { hour: 4.0 * 24.0 + 9.0, place: 1 }, Snap { hour: 4.0 * 24.0 + 18.0, place: 1 }]
+            spread(5.0 * 24.0 + 19.0, 5.0 * 24.0 + 25.5, 40, 2)
+            spread(6.0 * 24.0 + 15.0, 6.0 * 24.0 + 16.0, 3, 1)
+            // Five days in Japan, by train to Kyoto on the third, some of it with a camera that knows no places.
+            spread(9.0 * 24.0 + 10.0, 9.0 * 24.0 + 20.0, 20, 4)
+            spread(10.0 * 24.0 + 9.0, 10.0 * 24.0 + 12.0, 9, 0)
+            spread(11.0 * 24.0 + 9.0, 11.0 * 24.0 + 20.0, 19, 5)
+            spread(13.0 * 24.0 + 9.0, 13.0 * 24.0 + 13.0, 4, 5)
+            [Snap { hour: 15.0 * 24.0 + 12.0, place: 1 }]
+        ])?
+        assert told(s) == "Kyoto and Tokyo, June 10–14: 52 / Lisbon, June 6: 40 / Everyday, June 2026: 6 / Everyday, May 2026: 4 / Everyday, April 2026: 4"
+        // The Events page has a tile for each, and the year above the first.
+        s.visit(.Events)
+        assert s.shown.len() == 5 && s.starts == [0u64].to_vec() && s.events.n == 5 && s.picked.is_empty() && s.title() == "Events"
+        assert s.events.list[0].covers.len() == 3 && s.grid.rows[0].head == YEAR_H
+        tell_events(mut s, .All)
+        tell_events(mut s, .Archive)
+        assert s.picked.is_empty() && s.archive == 0
+        // Any of its photos leads to an event.
+        let k = s.events.list[1].keys[7]
+        s.visit(.Event { id: k })
+        assert s.shown.len() == 40 && s.title() == "Lisbon, June 6" && s.event_text() == "Lisbon, June 6, 2026. 40 photos"
+        // Archived photos stay in it, unseen.
+        s.only(k)
+        tell_events(mut s, .Archive)
+        assert s.shown.len() == 39 && s.events.list[1].n == 39 && s.events.list[1].keys.len() == 40
+    }
+}
+
+test "a photo now and then never grows into one long event" {
+    provide { std.sys.SystemFs } {
+        // One every five hours by day, for a month.
+        let all: Vec<Snap> = []
+        for d in 0u64..28 { for h in [8.0f64, 13.0, 18.0] { all.push(Snap { hour: d.to_f64() * 24.0 + h, place: 1 }) } }
+        let s = state_of([all])?
+        assert told(s) == "Everyday, June 2026: 84"
+    }
+}
+
+test "a missing home or place list only makes names plainer" {
+    provide { std.sys.SystemFs } {
+        let s = state_of([spread(10.0, 12.0, 12, 0)])?
+        assert told(s) == "June 1: 12"
+        let none = state_of([spread(10.0, 12.0, 12, 4)])?
+        none.events.atlas = Atlas {}
+        none.events.known = Map.new()
+        assert told(none) == "Tokyo, June 1: 12"
+        let empty = state_of([])?
+        empty.visit(.Events)
+        assert empty.shown.is_empty() && empty.events.n == 0
+    }
+}
+
+/// A morning, an afternoon and the next day, at home.
+priv fn weekend() -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    state_of([at_home(), spread(33.0, 34.0, 10, 1), spread(42.0, 43.0, 12, 2), spread(58.0, 60.0, 15, 1)])?
+}
+
+test "renaming keeps the place and date, finds both, and can be undone" {
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        assert told(s).starts_with("Lisbon, June 3: 15 / Lisbon, June 2: 12 / Lisbon, June 2: 10 / ")
+        s.visit(.Event { id: s.events.list[1].id })
+        tell_events(mut s, .Ask { dialog: .NameEvent })
+        assert s.album_name == "Lisbon, June 2"
+        s.name_event("Ana’s birthday")
+        tell_events(mut s, .Noop)
+        assert s.dialog is .None && s.title() == "Ana’s birthday" && s.event_text() == "Originally Lisbon, June 2, 2026. 12 photos"
+        assert s.todo.contains(.SaveEvents)
+        s.visit(.Events)
+        for (text, n) in [("birthday", 1u64), ("portugal june", 3), ("lisbon 2026 ana", 1), ("porto", 0)] {
+            s.query = text.clone()
+            s.query_fold = text.clone()
+            s.refresh()
+            assert s.shown.len() == n
+        }
+        // In All photos the name finds its photos.
+        s.query_fold = "birthday"
+        s.visit(.All)
+        assert s.shown.len() == 12
+        s.query_fold = ""
+        s.visit(.Event { id: s.events.list[1].id })
+        // A photo that turns up later in between doesn't change it.
+        tell_events(mut s, .EventPlain)
+        assert s.title() == "Lisbon, June 2" && s.can_take_back()
+        tell_events(mut s, .UndoBatch)
+        assert s.title() == "Ana’s birthday" && !s.can_take_back()
+    }
+}
+
+test "events can be merged and divided, and stay that way" {
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        s.visit(.Event { id: s.events.list[1].id })
+        s.name_event("Beach")
+        s.visit(.Event { id: s.events.list[0].id })
+        s.name_event("Market")
+        tell_events(mut s, .EventMerge)
+        assert s.title() == "Market" && s.shown.len() == 27 && s.toast == "Merged with Beach"
+        assert s.events.list[0].fits("beach") && s.event_text() == "Originally Lisbon, June 2–3, 2026. 27 photos"
+        // Divided at another photo: the first part keeps the name.
+        let at = s.events.list[0].keys[20]
+        s.only(s.events.list[0].keys[0])
+        assert !s.can_split()
+        s.only(at)
+        assert s.can_split()
+        tell_events(mut s, .EventSplit)
+        assert s.title() == "Lisbon, June 3" && s.shown.len() == 7 && s.active == at
+        assert told(s).starts_with("Lisbon, June 3: 7 / Market: 20 / ")
+        // Worked out again from what was saved, with a photo in the middle gone.
+        let gone = s.events.list[1].keys[19]
+        for h in 0..s.events.ties.holds.len() { if s.events.ties.holds[h].to.key == gone { s.events.ties.holds[h].to.key = 0 } }
+        s.events.taken.retain { t => t.key != gone }
+        for i in 0..s.events.ix.len() { s.events.ix[i] = 0 }
+        for i in 0..s.events.taken.len() { s.events.ix[s.events.taken[i].key.to_u64()] = i.to_u32() + 1 }
+        s.draw_events()
+        assert told(s).starts_with("Lisbon, June 3: 7 / Market: 19 / ")
+        // Together again, and that undone.
+        tell_events(mut s, .EventMerge)
+        assert told(s).starts_with("Market: 26 / ")
+        tell_events(mut s, .UndoBatch)
+        assert told(s).starts_with("Lisbon, June 3: 7 / Market: 19 / ")
+    }
+}
+
+test "everyday photos can become an event, with those taken right after" {
+    provide { std.sys.SystemFs } {
+        let s = state_of([at_home(), spread(33.0, 34.0, 4, 1), spread(80.0, 81.0, 3, 1)])?
+        assert told(s).starts_with("Everyday, June 2026: 7 / ")
+        s.visit(.Event { id: s.events.list[0].id })
+        assert s.event_before() is .None
+        s.only(s.events.list[0].keys[1])
+        tell_events(mut s, .EventSplit)
+        assert s.title() == "Lisbon, June 2" && s.shown.len() == 3
+        assert told(s).starts_with("Lisbon, June 2: 3 / Everyday, June 2026: 4 / ")
+        tell_events(mut s, .UndoBatch)
+        assert s.title() == "Everyday, June 2026" && s.shown.len() == 7
+    }
+}
+
+test "a name from the photos is only kept when it fits them" {
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        s.recalled = true
+        // Every photo says the same to the search model, but those of the morning.
+        for k in 1u32..s.at.len().to_u32() {
+            let v = Vec.filled<f32>(SIGHT_N, 0.0)
+            v[if s.events.list[2].keys.contains(k) { 1 } else { 0 }] = 1.0
+            s.sight.learn(k, pack_seen(v))
+            s.sight.prints.learn(k, Vec.filled<u8>(PRINT_N, 9))
+        }
+        s.sight.left = 0
+        let look = s.next_subject()
+        assert look.len() == 4 && (look.all { k => s.events.list[0].keys.contains(k) })
+        // One at a time.
+        assert s.next_subject().is_empty()
+        let fits = Vec.filled<f32>(SIGHT_N, 0.0)
+        fits[0] = 0.3
+        s.subject_found(1, "Fruit market")
+        s.todo.clear()
+        let ask = s.sight.ask("Fruit market")
+        s.heard(ask, fits.clone())
+        folded(mut s)
+        assert s.events.list[0].title() == "Fruit market" && s.events.list[0].fits("lisbon fruit") && s.todo.contains(.SaveSubject { key: s.events.list[0].id })
+        let _ = s.next_subject()
+        s.subject_found(1, "")
+        assert s.events.list[1].title() == "Lisbon, June 2"
+        let _ = s.next_subject()
+        s.subject_found(1, "Fruit market")
+        assert s.events.list[2].title() == "Lisbon, June 2" && s.next_subject().is_empty() && s.events.done
+        // It is there again after the library was read, and gives way to the user's.
+        s.draw_events()
+        assert s.events.list[0].title() == "Fruit market" && s.next_subject().is_empty()
+        s.visit(.Event { id: s.events.list[0].id })
+        tell_events(mut s, .EventPlain)
+        assert s.title() == "Lisbon, June 3" && s.next_subject().is_empty()
+        // A Mac without the model isn't asked again.
+        s.events.subjects = Map.new()
+        s.draw_events()
+        assert !s.next_subject().is_empty()
+        s.subject_found(0, "")
+        assert s.next_subject().is_empty() && s.events.speechless
+    }
+}
+
+test "covers fill the page and each other's rooms" {
+    for w in [180.0f32, 500.0, 832.0, 1300.0] {
+        let g = Grid.covers(23, w, [0, 5])
+        assert g.rows[0].head == YEAR_H && g.ratios.len() == 23
+        let next: u64 = 0
+        for row in g.rows {
+            assert row.first == next && row.h == g.rows[0].h
+            let n = (row.end - row.first).to_f32()
+            assert n * g.ratios[0] * row.h + (n - 1.0) * COVER_GAP <= w
+            next = row.end
+        }
+        assert next == 23 && (g.rows.any { r => r.first == 5 && r.head == YEAR_H })
+    }
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        let sum: f32 = 0.0
+        for (_, room, whole) in s.cover(0, 250.0, 158.0) {
+            sum += room.w * room.h
+            assert whole.w >= room.w - 0.01 && whole.h >= room.h - 0.01
+        }
+        // All but the seams.
+        assert std.f32.abs(sum - (247.0 * 158.0 - 3.0 * 82.0)) < 200.0
+    }
+}
+
+test "fifty thousand photos are divided quickly" {
+    provide { std.sys.SystemFs } {
+        let all: Vec<Snap> = []
+        for i in 0u64..50_000 { all.push(Snap { hour: (i / 25).to_f64() * 24.0 + 10.0 + (i % 25).to_f64() * 0.05, place: if i / 25 % 40 > 36 { 4 } else { 1 } }) }
+        let s = state_of([all])?
+        let start = std.perf.now_ns()
+        s.draw_events()
+        let ms = (std.perf.now_ns() - start) / 1_000_000
+        assert s.events.list.len() == 2000 && ms < 3000
+    }
+}
+
+test "corrections and names are saved" {
+    provide { std.sys.SystemFs } {
+        let st = Store.in_memory()?
+        defer st.close()
+        let hold = SavedHold { from: SavedStake { photo: "A", at: 1 }, to: SavedStake { photo: "B", at: -5 }, name: "Ana’s birthday", plain: true, also: "beach" }
+        st.set_ties([SavedStake { photo: "X", at: 9 }], [hold.clone()])?
+        st.set_ties([SavedStake { photo: "C", at: 7 }], [hold])?
+        st.set_subject(SavedSubject { photo: "A", n: 3, text: "Dogs" })?
+        st.set_subject(SavedSubject { photo: "A", n: 4, text: "Cats" })?
+        let (lines, holds) = st.ties()?
+        assert lines.len() == 1 && lines[0].photo == "C" && lines[0].at == 7 && holds.len() == 1
+        assert holds[0].to.at == -5 && holds[0].name == "Ana’s birthday" && holds[0].plain && holds[0].also == "beach"
+        let all = st.subjects()?
+        assert all.len() == 1 && all[0].text == "Cats" && all[0].n == 4
+    }
+}

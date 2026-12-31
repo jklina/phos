@@ -1,5 +1,6 @@
 // Events and Photos access for Phos. READ ONLY towards Photos: nothing here may change the
 // library or open files inside its package.
+#import <objc/runtime.h>
 #import <AppKit/AppKit.h>
 #import <Photos/Photos.h>
 #include <fcntl.h>
@@ -20,11 +21,30 @@ void sl_push_event(sl_event ev) {
     (void)!write(g_pipe[1], &b, 1);  // a full pipe already means a wake is pending
 }
 
+// Developer runs that only take a picture or answer a script (-snapshot, -quiet 1) stay behind the other windows
+// and leave the keyboard to the app that has it. Blood's window always asks to be in front.
+static void stay_back(void) {
+    void (^put)(Class, SEL, id) = ^(Class c, SEL s, id block) {
+        Method m = class_getInstanceMethod(c, s);
+        if (m) method_setImplementation(m, imp_implementationWithBlock(block));
+    };
+    [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    put(NSApplication.class, @selector(setActivationPolicy:), ^BOOL(id a, NSInteger p) { return YES; });
+    put(NSApplication.class, @selector(activateIgnoringOtherApps:), ^(id a, BOOL b) {});
+    put(NSApplication.class, @selector(activate), ^(id a) {});
+    for (NSString *s in @[@"makeKeyAndOrderFront:", @"orderFront:"])
+        put(NSWindow.class, NSSelectorFromString(s), ^(NSWindow *w, id from) { [w orderBack:nil]; });
+    put(NSWindow.class, @selector(orderFrontRegardless), ^(NSWindow *w) { [w orderBack:nil]; });
+    put(NSWindow.class, @selector(makeKeyWindow), ^(id w) {});
+}
+
 int32_t sl_init(void) {
     signal(SIGPIPE, SIG_IGN);  // an AI app that hangs up early must not end Phos
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         g_events = [NSMutableArray new];
+        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        if ([ud stringForKey:@"stock"] && ([ud stringForKey:@"snapshot"] || [ud boolForKey:@"quiet"])) stay_back();
         if (pipe(g_pipe) != 0) { g_pipe[0] = g_pipe[1] = -1; return; }
         for (int i = 0; i < 2; i++) {
             fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
@@ -170,7 +190,7 @@ enum { CMD = NSEventModifierFlagCommand, SHIFT = NSEventModifierFlagShift, OPT =
 - (void)about:(id)sender {
     NSDictionary *font = @{NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize], NSForegroundColorAttributeName: NSColor.labelColor};
     [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits:
-        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Phos. Your Photos library only changes when you drop photos on the window or delete archived ones.\n\nDepth light uses Depth Anything V2 Small by Lihe Yang et al., in Apple’s Core ML version, under the Apache License 2.0. Search uses MobileCLIP by Apple. Repair uses LaMa by Roman Suvorov et al. and FLUX.2 klein by Black Forest Labs. People uses AuraFace by fal, Pets uses DINOv2 by Meta. Their licenses are inside the app." attributes:font]}];
+        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Phos. Your Photos library only changes when you drop photos on the window or delete archived ones.\n\nDepth light uses Depth Anything V2 Small by Lihe Yang et al., in Apple’s Core ML version, under the Apache License 2.0. Search uses MobileCLIP by Apple. Repair uses LaMa by Roman Suvorov et al. and FLUX.2 klein by Black Forest Labs. People uses AuraFace by fal, Pets uses DINOv2 by Meta. Places come from GeoNames, under CC BY 4.0. Their licenses are inside the app." attributes:font]}];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
     if (!i.tag) return YES;

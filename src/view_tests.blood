@@ -107,7 +107,7 @@ test "the wheel stops at both ends" {
 
 test "the sidebar and the sort menu work with the mouse" {
     let r = Rig.new(photos_of(40))
-    r.click(80.0, 137.0)
+    r.click(80.0, 169.0)
     assert r.s.source == .Favorites && r.s.shown.len() == 20
     r.click(876.0, 88.0)
     assert r.s.menu == .Sort
@@ -184,7 +184,7 @@ test "a dialog keeps clicks and shortcuts from what is behind it" {
 }
 
 test "every dialog, message and empty state draws" {
-    for d in [Dialog.NewAlbum, Dialog.Albums, Dialog.Keys, Dialog.Title, Dialog.Tags, Dialog.NamePerson, Dialog.NamePet, Dialog.Ai, Dialog.Updates] {
+    for d in [Dialog.NewAlbum, Dialog.Albums, Dialog.Keys, Dialog.Title, Dialog.Tags, Dialog.NamePerson, Dialog.NamePet, Dialog.NameEvent, Dialog.Ai, Dialog.Updates] {
         let s = photos_of(40)
         s.own = [Album { id: 1, title: "Trip", keys: [3] }]
         s.checks = [0]
@@ -200,7 +200,7 @@ test "every dialog, message and empty state draws" {
 
 test "New album takes typing at once, Return saves it, and the album opens" {
     let r = Rig.new(photos_of(40))
-    r.click(80.0, 496.0)
+    r.click(80.0, 528.0)
     assert r.s.dialog == .NewAlbum
     r.key(.Char { ch: 'p' }, ui.Mods {})
     assert r.s.album_name == "p" && r.s.picks == 0
@@ -347,9 +347,26 @@ test "the export dialog works with the mouse and keyboard" {
 
 test "a click on People and then on a face opens that person's photos" {
     let r = Rig.new(crowd())
-    r.click(80.0, 360.0)
+    r.click(80.0, 392.0)
     assert r.s.source is .People
     let (x, y) = middle(r.s, 1)
     r.click(x, y)
     assert r.s.source == .Person { id: r.s.people.shown[1] } && r.s.shown.len() == 4
+}
+
+test "a click on Events and then on a cover opens it, and the button above leads back" {
+    let s = photos_of(40)
+    // Two parties a week apart; the photos have no places.
+    let when: Vec<f64> = [if i == 0 { 0.0 } else { 1.0e9 + i.to_f64() * 60.0 + if i > 15 { 604_800.0 } else { 0.0 } } for i in 0u64..s.at.len()]
+    s.take_times(when, [(when[i] / 86400.0).to_i32() for i in 0..when.len()])
+    let n = s.events.list[1].n
+    let r = Rig.new(s)
+    r.click(80.0, 105.0)
+    assert r.s.source is .Events && r.s.shown.len() == 2
+    let g = r.s.grid.rows[0]
+    let x = SIDE_W + PAD + g.h * r.s.grid.ratios[0] + COVER_GAP + 40.0
+    r.click(x, TOP_H + HEAD_H + YEAR_H + 60.0)
+    assert r.s.source is .Event { .. } && r.s.shown.len() == n && r.s.title() == r.s.events.list[1].title()
+    r.click(SIDE_W + PAD + 30.0, TOP_H + HEAD_H / 2.0)
+    assert r.s.source is .Events
 }

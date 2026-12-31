@@ -33,6 +33,9 @@ cp -R native/search-model/ "$app/Contents/Resources/"
 cp -R native/repair-model/ "$app/Contents/Resources/"
 cp -R native/face-model/ "$app/Contents/Resources/"
 cp -R native/pet-model/ "$app/Contents/Resources/"
+cp -R native/places/ "$app/Contents/Resources/"
+mkdir "$app/Contents/Frameworks"
+scripts/build-title.sh "$app/Contents/Frameworks/libPhosTitle.dylib" || { rmdir "$app/Contents/Frameworks"; echo "run.sh: events are named after place and date only; naming them by what is in their photos needs the macOS 27 SDK" >&2; }
 if [ -f build/fill/Resources/Fill-LICENSES.txt ]; then   # written last
     cp -R build/fill/MacOS/ "$app/Contents/MacOS/"
     cp -R build/fill/Resources/ "$app/Contents/Resources/"
@@ -41,6 +44,7 @@ fi
 id=${PHOS_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/^ *1\)/ {print $2}')}
 [ -n "$id" ] || { echo "run.sh: no code signing certificate found" >&2; exit 1; }
 codesign --force --sign "$id" "$app/Contents/MacOS/phos-mcp"
+[ ! -d "$app/Contents/Frameworks" ] || codesign --force --sign "$id" "$app/Contents/Frameworks/libPhosTitle.dylib"
 [ ! -f "$app/Contents/MacOS/phos-fill" ] || codesign --force --sign "$id" "$app/Contents/MacOS/phos-fill"
 codesign --force --sign "$id" "$app"
 codesign --verify --strict "$app"
