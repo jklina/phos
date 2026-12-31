@@ -95,6 +95,10 @@ python3 scripts/check-mcp.py   # AI access, with the built app
 
 Bug reports are welcome; please say which Mac and macOS version you have. Before changing code, read [AGENTS.md](AGENTS.md), which has the rules the project keeps. The first one is to never change someone's photo library.
 
+## License
+
+Phos is under the [MIT License](LICENSE). The models and the stock photos aren't part of that; they have their own licenses, listed below.
+
 ## Models and credits
 
 | Used for | Model | License |
