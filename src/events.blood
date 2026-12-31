@@ -63,7 +63,6 @@ pub struct Event {
     pub year: i32 = 0
     /// The few photos of a month that are in no event.
     pub daily: bool = false
-    pub month: str = ""
     /// What else it can be found by: names it had, and where its towns are. `fold` is all of it, without case or
     /// accents, and empty until that is worked out.
     pub words: str = ""
@@ -138,7 +137,7 @@ fn date_of(day: i32) -> (i32, i32, i32) {
     ((yoe + era * 400 + if m <= 2 { 1 } else { 0 }).to_i32(), m.to_i32(), (doy - (153 * mp + 2) / 5 + 1).to_i32())
 }
 
-priv fn month(m: i32) -> str { MONTHS[(m - 1).to_u64()].clone() }
+fn month(m: i32) -> str { MONTHS[(m - 1).to_u64()].clone() }
 
 /// "November 8–9" and "November 8–9, 2026".
 fn dates_text(from: i32, to: i32) -> (str, str) {
@@ -434,7 +433,7 @@ pub fn State.draw_events(mut s: State) {
             let (y, m, d) = date_of(t.day)
             if daily == 0 || daily_month != (y, m) {
                 let dates = "${month(m)} $y"
-                list.push(Event { id: t.key, place: "Everyday", dated: dates.clone(), dates, year: y, daily: true, month: month(m), order: (t.day - d + 1) * 2 })
+                list.push(Event { id: t.key, place: "Everyday", dated: dates.clone(), dates, year: y, daily: true, order: (t.day - d + 1) * 2 })
                 daily = list.len()
                 daily_month = (y, m)
             }
@@ -552,18 +551,24 @@ fn Events.search(e: Events, text: str, mut out: Vec<bool>) {
     for x in e.list { if x.fits(text) { for k in x.keys { if k.to_u64() < out.len() { out[k.to_u64()] = true } } } }
 }
 
-/// The Events page: a tile for each, and where each year starts.
+/// The Events page: a tile for each, and where each month starts.
 fn State.event_tiles(s: State) -> (Vec<u32>, Vec<u64>) {
     let keys: Vec<u32> = []
     let starts: Vec<u64> = []
-    let year: i32 = 0
+    let last: (i32, i32) = (0, 0)
     for e in s.events.list {
         if e.n == 0 || !e.fits(s.query_fold) { continue }
-        if keys.is_empty() || e.year != year { starts.push(keys.len()) }
-        year = e.year
+        if keys.is_empty() || e.when() != last { starts.push(keys.len()) }
+        last = e.when()
         keys.push(EVENT_KEY + e.id)
     }
     (keys, starts)
+}
+
+/// The year and month it began in.
+fn Event.when(e: Event) -> (i32, i32) {
+    let (y, m, _) = date_of(e.order / 2)
+    (y, m)
 }
 
 /// The one a tile stands for.
@@ -591,7 +596,7 @@ pub fn State.cover(s: State, tile: u32, w: f32, h: f32) -> Vec<(u32, ui.Size, ui
 }
 
 /// A photo, the room it gets, and how large it is drawn to fill that.
-priv fn State.filling(s: State, key: u32, room: ui.Size) -> (u32, ui.Size, ui.Size) {
+fn State.filling(s: State, key: u32, room: ui.Size) -> (u32, ui.Size, ui.Size) {
     let ratio: f32 = 1.0
     if s.asset(key) is .Some(a) {
         let (w, h) = s.size_of(a)

@@ -367,8 +367,39 @@ test "a click on Events and then on a cover opens it, and the button above leads
     assert r.s.source is .Events && r.s.shown.len() == 2
     let g = r.s.grid.rows[0]
     let x = SIDE_W + PAD + g.h * r.s.grid.ratios[0] + COVER_GAP + 40.0
-    r.click(x, TOP_H + HEAD_H + YEAR_H + 60.0)
+    r.click(x, TOP_H + HEAD_H + MONTH_H + 60.0)
     assert r.s.source is .Event { .. } && r.s.shown.len() == n && r.s.title() == r.s.events.list[1].title()
     r.click(SIDE_W + PAD + 30.0, TOP_H + HEAD_H / 2.0)
     assert r.s.source is .Events
+}
+
+test "the right edge of Events works with the mouse, and the heading at the top keeps clicks" {
+    let s = photos_of(720)
+    let when: Vec<f64> = [if i == 0 { 0.0 } else { 6.0e8 + ((i - 1) / 9).to_f64() * 20.0 * 86400.0 + ((i - 1) % 9).to_f64() * 60.0 } for i in 0u64..s.at.len()]
+    s.take_times(when, [(when[i] / 86400.0).to_i32() for i in 0..when.len()])
+    s.visit(.Events)
+    let r = Rig.new(s)
+    assert r.s.rail.on
+    let x = SIDE_W + r.s.main_w() - 8.0
+    let top = TOP_H + HEAD_H + RAIL_PAD
+    let h = r.s.rail_h()
+    r.send(.Move { x, y: top + h * 0.5 })
+    assert r.s.scroll == 0.0 && r.s.rail.over is .Some(at) && std.f32.abs(at - 0.5) < 0.01
+    r.click(x, top + h * 0.5)
+    let was = r.s.scroll
+    assert was > 1000.0 && r.s.source is .Events && r.s.rail.grip is .None
+    r.send(.Wheel { x, y: top + 200.0, dy: 60.0 })
+    assert r.s.scroll == was + 60.0 && r.s.month_now() is .Some(_)
+    // On the heading that stays, over a cover.
+    r.click(SIDE_W + PAD + 60.0, TOP_H + HEAD_H + 20.0)
+    assert r.s.source is .Events
+    let y = top + r.s.rail_at() * h
+    r.send(.Down { x, y })
+    r.send(.Move { x: x - 200.0, y: y - 100.0 })
+    let up = r.s.scroll
+    r.send(.Up { x: x - 200.0, y: y - 100.0 })
+    assert up < was - 1000.0 && r.s.scroll == up && r.s.rail.over is .None
+    r.send(.Move { x, y: top + 40.0 })
+    r.send(.Move { x: x - 300.0, y: top + 40.0 })
+    assert r.s.rail.over is .None
 }

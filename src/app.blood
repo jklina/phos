@@ -285,6 +285,7 @@ pub enum Msg {
     AlbumsSave
     ToastEnd { n: u32 }
     PrefsDue { n: u32 }
+    Rail { do: RailDo }
     Noop
     /// Gives a control the keyboard.
     Focus { id: ui.Id }
@@ -450,6 +451,9 @@ pub struct State {
     pub place: Vec<u32> = []
     pub grid: Grid = Grid {}
     pub scroll: f64 = 0.0
+    /// The months of the Events page, and the right edge that leads to them.
+    pub months: Vec<Month> = []
+    pub rail: Rail = Rail {}
 
     pub picked: Set<u32> = Set.new()
     pub active: u32 = 0
@@ -798,13 +802,20 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         } }
     }
     let w = s.grid_w()
+    let railed = false
     s.grid = match s.source {
         .Camera { .. } => Grid.days(move ratios, w, s.target, s.starts)
-        .Events => Grid.covers(s.shown.len(), w, s.starts, [i for i in 0..s.shown.len() if s.is_strip(s.shown[i])])
+        .Events => {
+            let (g, long) = s.event_grid(w)
+            railed = long
+            g
+        }
         .Albums => Grid.covers(s.shown.len(), w, s.starts, [])
         .People | .Pets => Grid.sets(move ratios, w, person_w(w), s.starts)
         _ => Grid.sets(move ratios, w, s.target, s.starts)
     }
+    s.lay_months()
+    s.rail.on = railed
     s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
@@ -1268,8 +1279,8 @@ pub fn State.resize(mut s: State, win: ui.Size) {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    // Anything but typing finishes a number being typed.
-    if !(msg is .Edit { .. } | .Wake | .ToastEnd { .. } | .PrefsDue { .. }) { s.end_typing() }
+    // Anything but typing, or pointing at something, finishes a number being typed.
+    if !(msg is .Edit { .. } | .Wake | .ToastEnd { .. } | .PrefsDue { .. } | .Rail { do: .Over { .. } } | .Rail { do: .Out } | .Rail { do: .Rest { .. } } | .Rail { do: .Quiet { .. } }) { s.end_typing() }
     handle(mut s, move msg, mut cmds)
     s.follow()
 }
@@ -1435,8 +1446,15 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.prefs_n += 1
             cmds.after(std.time.millis(400), .PrefsDue { n: s.prefs_n })
         }
-        .Scroll { dy } => s.scroll_to(s.scroll + dy.to_f64())
-        .ScrollTo { y } => s.scroll_to(y)
+        .Scroll { dy } => {
+            s.scroll_to(s.scroll + dy.to_f64())
+            s.tell_month(mut cmds)
+        }
+        .ScrollTo { y } => {
+            s.scroll_to(y)
+            s.tell_month(mut cmds)
+        }
+        .Rail { do } => s.on_rail(do, mut cmds)
         .Pick { key, how } => {
             s.menu = .None
             if is_shot(key) { s.pick_shot(key, how) } else { s.pick(key, how) }
@@ -1445,6 +1463,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Page { down } => {
             let by = s.grid_h().to_f64() * 0.9
             s.scroll_to(s.scroll + if down { by } else { -by })
+            s.tell_month(mut cmds)
         }
         .All => if s.source is .Camera { .. } && s.screen is .Library { for key in s.shown { let _ = s.cams.picked.insert(key) } } else if !(s.on_tiles() && s.screen is .Library) {
             for key in s.shown { let _ = s.picked.insert(key) }
@@ -1456,7 +1475,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// The thumbnails to have ready: the active photo's, those on screen, then a margin around them.
+/// The thumbnails to have ready: the active photo's, those on screen and in the preview, then a margin around them.
 pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
     let out: Vec<Want> = []
     if !s.open { return out }
@@ -1482,8 +1501,12 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
     let (a, b) = s.grid.visible(s.scroll, view, 0.0)
     let (first, end) = s.grid.visible(s.scroll, view, view)
     s.want_rows(a, b, scale, mut out)
-    s.want_rows(b, end, scale, mut out)
-    s.want_rows(first, a, scale, mut out)
+    let near: Vec<Want> = []
+    s.want_rows(b, end, scale, mut near)
+    s.want_rows(first, a, scale, mut near)
+    // Once is enough: a photo asked for in two sizes would be loaded twice.
+    for (key, _, whole) in s.peek_photos() { if !(out.any { x => x.key == key }) && !(near.any { x => x.key == key }) { out.push(want(s, key, whole.w, whole.h, scale)) } }
+    out.append_move(move near)
     out
 }
 

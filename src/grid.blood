@@ -6,7 +6,7 @@ pub const ROW_GAP: f32 = 12.0
 /// The line under each photo, for stars and marks.
 pub const UNDER_H: f32 = 26.0
 
-/// The two lines under an event's cover with the space to the next, a year above, and from cover to cover.
+/// The two lines under an event's cover with the space to the next, a heading above, and from cover to cover.
 pub const COVER_UNDER: f32 = 62.0
 pub const YEAR_H: f32 = 34.0
 pub const COVER_GAP: f32 = 14.0
@@ -42,22 +42,22 @@ pub fn Grid.build(move ratios: Vec<f32>, width: f32, target: f32) -> Grid { Grid
 
 /// The same with a new row at each of `starts`. The last row of each set isn't stretched.
 pub fn Grid.sets(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) -> Grid {
-    Grid.stacked(rows_of(ratios, width, target, starts), move ratios, UNDER_H + ROW_GAP, [])
+    Grid.stacked(rows_of(ratios, width, target, starts), move ratios, UNDER_H + ROW_GAP, [], 0.0)
 }
 
 /// Photos of a camera, with a heading above each of `starts` and nothing under them.
 pub fn Grid.days(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) -> Grid {
-    Grid.stacked(rows_of(ratios, width, target, starts), move ratios, PHOTO_GAP, starts)
+    Grid.stacked(rows_of(ratios, width, target, starts), move ratios, PHOTO_GAP, starts, YEAR_H)
 }
 
-/// Puts rows under each other, `under` apart unless they say otherwise, with room for a heading above those that begin at one of `heads`.
-priv fn Grid.stacked(move rows: Vec<Row>, move ratios: Vec<f32>, under: f32, heads: [u64]) -> Grid {
+/// Puts rows under each other, `under` apart unless they say otherwise, with `tall` room for a heading above those that begin at one of `heads`.
+priv fn Grid.stacked(move rows: Vec<Row>, move ratios: Vec<f32>, under: f32, heads: [u64], tall: f32) -> Grid {
     let g = Grid { ratios }
     let next: u64 = 0
     for row in rows {
         let x = row
         while next < heads.len() && heads[next] < x.first { next += 1 }
-        if next < heads.len() && heads[next] == x.first { x.head = YEAR_H }
+        if next < heads.len() && heads[next] == x.first { x.head = tall }
         if x.under == 0.0 { x.under = under }
         x.y = g.height
         g.height += x.tall().to_f64()
@@ -94,7 +94,23 @@ priv fn rows_of(ratios: [f32], width: f32, target: f32, starts: [u64]) -> Vec<Ro
 /// Covers of `n` events, all the same size, with a heading and a new row at each of `starts`. Those in `strips`,
 /// in order, are everyday photos instead: a thin row each.
 pub fn Grid.covers(n: u64, width: f32, starts: [u64], strips: [u64]) -> Grid {
-    if width <= 0.0 { return Grid {} }
+    let (rows, ratios) = cover_rows(n, width, starts, strips)
+    Grid.stacked(move rows, move ratios, COVER_UNDER, starts, YEAR_H)
+}
+
+/// The same with a larger heading at each of `starts`, a month, and more space above it.
+pub fn Grid.months(n: u64, width: f32, starts: [u64], strips: [u64]) -> Grid {
+    let (rows, ratios) = cover_rows(n, width, starts, strips)
+    let next: u64 = 0
+    for i in 0..rows.len() {
+        while next < starts.len() && starts[next] < rows[i].end { next += 1 }
+        if next < starts.len() && starts[next] == rows[i].end { rows[i].under = MONTH_APART + if rows[i].under == 0.0 { COVER_UNDER } else { rows[i].under } }
+    }
+    Grid.stacked(move rows, move ratios, COVER_UNDER, starts, MONTH_H)
+}
+
+priv fn cover_rows(n: u64, width: f32, starts: [u64], strips: [u64]) -> (Vec<Row>, Vec<f32>) {
+    if width <= 0.0 { return ([], []) }
     let across = std.num.max(std.f32.floor((width + COVER_GAP) / (COVER_W + COVER_GAP)), 1.0)
     // A little less, or rounding could make a row too wide.
     let w = std.num.max((width + COVER_GAP) / across - COVER_GAP - 0.01, 1.0)
@@ -117,7 +133,7 @@ pub fn Grid.covers(n: u64, width: f32, starts: [u64], strips: [u64]) -> Grid {
         rows.push(Row { first, end, y: 0.0, h })
         first = end
     }
-    Grid.stacked(move rows, move ratios, COVER_UNDER, starts)
+    (rows, ratios)
 }
 
 /// How tall a row is with what is above and under it.

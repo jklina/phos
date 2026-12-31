@@ -70,10 +70,10 @@ test "a party, everyday photos and a trip are told apart" {
             [Snap { hour: 15.0 * 24.0 + 12.0, place: 1 }]
         ])?
         assert told(s) == "Kyoto and Tokyo, June 10–14: 52 / Lisbon, June 6: 40 / Everyday, June 2026: 6 / Everyday, May 2026: 4 / Everyday, April 2026: 4"
-        // The Events page has a tile for each, and the year above the first.
+        // The Events page has a tile for each, and the month above the first of each.
         s.visit(.Events)
-        assert s.shown.len() == 5 && s.starts == [0u64].to_vec() && s.events.n == 2 && s.picked.is_empty() && s.title() == "Events"
-        assert s.events.list[0].covers.len() == 3 && s.grid.rows[0].head == YEAR_H
+        assert s.shown.len() == 5 && s.starts == [0u64, 3, 4].to_vec() && s.events.n == 2 && s.picked.is_empty() && s.title() == "Events"
+        assert s.events.list[0].covers.len() == 3 && s.grid.rows[0].head == MONTH_H
         tell_events(mut s, .All)
         tell_events(mut s, .Archive)
         assert s.picked.is_empty() && s.archive == 0

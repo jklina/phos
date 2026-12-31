@@ -1,0 +1,171 @@
+/// The months of the Events page and its right edge.
+namespace phos
+
+/// `n` parties of 9 photos, 20 days apart, on the Events page.
+priv fn parties(n: u64) -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i.to_u32() + 1, w: 1200, h: 800 } for i in 0..n * 9], [])
+    let when: Vec<f64> = [if i == 0 { 0.0 } else { 6.0e8 + ((i - 1) / 9).to_f64() * 20.0 * 86400.0 + ((i - 1) % 9).to_f64() * 60.0 } for i in 0..s.at.len()]
+    s.take_times(when, [(x / 86400.0).to_i32() for x in when])
+    s.visit(.Events)
+    s
+}
+
+priv fn tell_rail(mut s: State, do: RailDo) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Rail { do }, mut cmds)
+}
+
+test "every month has a heading, more room above it, and its own counts" {
+    let s = parties(80)
+    assert s.shown.len() == 80 && s.months.len() == s.starts.len() && s.months.len() > 40
+    let n: u64 = 0
+    for k in 0..s.months.len() {
+        let m = s.months[k]
+        let row = s.grid.rows[s.grid.row_of(s.starts[k])]
+        assert row.first == s.starts[k] && row.y == m.y && row.head == MONTH_H && s.month_at(m.y) == k && s.month_at(m.y + 1.0) == k
+        if k > 0 {
+            let was = s.months[k - 1]
+            assert was.year * 12 + was.month > m.year * 12 + m.month && s.month_at(m.y - 1.0) == k - 1
+            assert s.grid.rows[s.grid.row_of(s.starts[k]) - 1].under == COVER_UNDER + MONTH_APART
+        }
+        n += m.events
+    }
+    assert n == 80
+    assert (Month { year: 2026, month: 12, y: 0.0, events: 4, photos: 12 }).about() == "4 events, 12 everyday photos"
+    assert (Month { year: 2026, month: 12, y: 0.0, photos: 1 }).about() == "1 everyday photo" && (Month { year: 2026, month: 12, y: 0.0, events: 1 }).about() == "1 event"
+    // Other pages have none.
+    s.visit(.All)
+    assert s.months.is_empty() && !s.rail.on && s.peek() is .None
+}
+
+test "the month stays at the top until the next one pushes it out" {
+    let s = parties(80)
+    assert s.month_now() is .None
+    s.scroll_to(s.months[1].y)
+    assert s.month_now() is .None
+    s.scroll_to(s.months[1].y + 5.0)
+    assert s.month_now() == .Some((s.months[1], 0.0f32))
+    s.scroll_to(s.months[2].y - MONTH_APART.to_f64() - 10.0)
+    assert s.month_now() == .Some((s.months[1], 10.0 - MONTH_H))
+}
+
+test "the right edge is only on a long page, whatever the window" {
+    assert !parties(3).rail.on && parties(3).months.len() >= 2
+    let s = parties(80)
+    assert s.rail.on
+    // It never comes and goes for the same window.
+    for w in 0u32..60u32 {
+        s.resize(ui.Size { w: 900.0 + w.to_f32() * 13.0, h: 600.0 + w.to_f32() * 41.0 })
+        let on = s.rail.on
+        let tall = s.grid.height
+        s.relayout()
+        assert s.rail.on == on && s.grid.height == tall
+        for row in s.grid.rows { assert (row.end - row.first).to_f32() * (s.grid.ratios[0] * row.h + COVER_GAP) - COVER_GAP <= s.grid_w() - if on { RAIL_ROOM } else { 0.0 } }
+    }
+}
+
+test "marks and years on the right edge keep apart" {
+    let s = parties(900)
+    for h in [300.0f32, 700.0, 1400.0] {
+        let marks = rail_marks(s.months, s.grid.height, h)
+        assert !marks.is_empty() && marks[0].named && marks[0].year == s.months[0].year
+        let named: f32 = -100.0
+        for i in 0..marks.len() {
+            assert marks[i].y >= 0.0 && marks[i].y < h && (i == 0 || marks[i].year != 0 || marks[i].y - marks[i - 1].y >= 4.0)
+            if marks[i].named {
+                assert marks[i].y - named >= 17.0
+                named = marks[i].y
+            }
+        }
+    }
+    assert rail_marks([], 0.0, 300.0).is_empty()
+}
+
+test "pointing shows what is there without moving, and photos load once it waits" {
+    let s = parties(80)
+    tell_rail(mut s, .Over { at: 0.5 })
+    let p = s.peek()
+    assert s.scroll == 0.0 && p is .Some(x) && x.at == 0.5 && x.photos.len() >= 1 && !x.about.is_empty() && x.title == s.months[s.month_at(s.grid.height * 0.5)].title()
+    assert s.peek_photos().is_empty()
+    tell_rail(mut s, .Rest { n: s.rail.over_n - 1 })
+    assert s.peek_photos().is_empty()
+    tell_rail(mut s, .Rest { n: s.rail.over_n })
+    assert !s.peek_photos().is_empty()
+    let seen: Set<u32> = Set.new()
+    for x in s.wanted(2.0) { assert seen.insert(x.key) }
+    for (key, _, _) in s.peek_photos() { assert seen.contains(key) }
+    // One that is on the page already isn't asked for twice.
+    tell_rail(mut s, .Over { at: 0.0 })
+    tell_rail(mut s, .Rest { n: s.rail.over_n })
+    let twice: Set<u32> = Set.new()
+    for x in s.wanted(2.0) { assert twice.insert(x.key) }
+    tell_rail(mut s, .Out)
+    assert s.peek() is .None && s.peek_photos().is_empty()
+}
+
+test "scrolling shows the month for a moment" {
+    let s = parties(80)
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, .Scroll { dy: 900.0 }, mut cmds)
+    on(mut s, .Scroll { dy: 100.0 }, mut cmds)
+    assert s.peek() is .Some(p) && p.photos.is_empty() && p.about.is_empty() && p.title == s.months[s.month_at(1000.0)].title()
+    tell_rail(mut s, .Quiet { n: 1 })
+    assert s.peek() is .Some(_)
+    tell_rail(mut s, .Quiet { n: 2 })
+    assert s.peek() is .None
+}
+
+test "a click on the right edge goes to the row that was shown, and a drag takes the marker along" {
+    let s = parties(80)
+    tell_rail(mut s, .Drag { kind: .Start, at: 0.4, inside: true })
+    assert s.scroll == 0.0
+    let shown = s.peek() is .Some(p) && p.at == 0.4
+    tell_rail(mut s, .Drag { kind: .End, at: 0.4, inside: true })
+    let r = s.grid.row_at(s.grid.height * 0.4f32.to_f64())
+    let row = s.grid.rows[r]
+    assert shown && s.scroll == (if row.head > 0.0 { row.y } else { row.y - MONTH_H.to_f64() }) && s.rail.grip is .None
+    // Holding the marker a little off its middle doesn't move the page.
+    let at = s.rail_at() + 3.0 / s.rail_h()
+    let was = s.scroll
+    tell_rail(mut s, .Drag { kind: .Start, at, inside: true })
+    tell_rail(mut s, .Drag { kind: .Move, at: at + 1.0 / s.rail_h(), inside: true })
+    assert s.scroll == was
+    tell_rail(mut s, .Drag { kind: .Move, at: at + 0.1, inside: true })
+    assert std.f64.abs(s.scroll - was - s.grid.height * 0.1) < 1.0 && s.peek() is .Some(q) && !q.photos.is_empty()
+    // Past the end, and let go beside it.
+    tell_rail(mut s, .Drag { kind: .Move, at: 1.7, inside: false })
+    assert s.scroll == s.grid.max_scroll(s.grid_h().to_f64())
+    tell_rail(mut s, .Drag { kind: .End, at: 1.7, inside: false })
+    assert s.rail.grip is .None && s.peek() is .None
+}
+
+test "keys go a month or a year at a time and stop at both ends" {
+    let s = parties(80)
+    tell_rail(mut s, .Month { down: true })
+    assert s.scroll == s.months[1].y
+    tell_rail(mut s, .Month { down: true })
+    tell_rail(mut s, .Month { down: false })
+    assert s.scroll == s.months[1].y
+    s.scroll_to(s.months[1].y + 9.0)
+    tell_rail(mut s, .Month { down: false })
+    assert s.scroll == s.months[1].y
+    let year = s.months[1].year
+    tell_rail(mut s, .Year { down: true })
+    let k = s.month_at(s.scroll)
+    assert s.months[k].year == year - 1 && s.months[k - 1].year == year && s.scroll == s.months[k].y
+    tell_rail(mut s, .Year { down: false })
+    assert s.scroll == 0.0
+    tell_rail(mut s, .Month { down: false })
+    tell_rail(mut s, .Year { down: false })
+    assert s.scroll == 0.0
+    for _ in 0u32..100u32 { tell_rail(mut s, .Month { down: true }) }
+    assert s.scroll == s.grid.max_scroll(s.grid_h().to_f64())
+}
+
+test "pointing at the right edge doesn't end typing" {
+    let s = parties(80)
+    s.desk.typing = .Some(1)
+    for do in [RailDo.Over { at: 0.3 }, .Out, .Rest { n: 1 }, .Quiet { n: 1 }] { tell_rail(mut s, do) }
+    assert s.desk.typing == .Some(1u64)
+}

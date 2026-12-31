@@ -527,7 +527,8 @@ priv fn photos(s: State, mut v: ui.View<Msg>) {
         v.list("rows", ui.Box { pad: ui.Insets { left: PAD - EDGE, specified: true }, ..ui.Box.fill() }, at) { mut v =>
             for r in first..end { grid_row(s, mut v, r) }
         }
-        scroll_bar(mut v, view, s.grid.height, s.scroll, .Page { down: true }) { y => Msg.ScrollTo { y } }
+        if s.source is .Events { month_now(s, mut v) }
+        if s.rail.on { month_rail(s, mut v) } else { scroll_bar(mut v, view, s.grid.height, s.scroll, .Page { down: true }) { y => Msg.ScrollTo { y } } }
     }
     v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
         match ev.kind {
@@ -547,15 +548,17 @@ priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
     }
 }
 
-/// A row of the Events or Albums page, with the year or kind above the first of each.
+/// A row of the Events or Albums page, with the month or kind above the first of each.
 priv fn cover_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
     v.col_ix(r, ui.Box { h: pt(row.tall()) }) { mut v =>
         if row.head > 0.0 {
             let tile = s.shown[row.first]
-            let text = if s.event_at(tile) is .Some(i) { "${s.events.list[i].year}" } else if tile >= OWN_KEY { "Made in Phos" } else if s.album_at(album_source(tile)) is .Some((_, i)) && s.albums[i].shared { "Shared albums in Apple Photos" } else { "In Apple Photos" }
-            v.row("year", ui.Box { h: pt(row.head), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => words(mut v, text, 15.0, ui.FACE_SEMIBOLD, TEXT) }
-            v.describe_heading()
+            if s.source is .Events { month_head(mut v, s.months[s.month_at(row.y)], s.grid_w() - if s.rail.on { RAIL_ROOM } else { 0.0 }) } else {
+                let text = if tile >= OWN_KEY { "Made in Phos" } else if s.album_at(album_source(tile)) is .Some((_, i)) && s.albums[i].shared { "Shared albums in Apple Photos" } else { "In Apple Photos" }
+                v.row("kind", ui.Box { h: pt(row.head), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => words(mut v, text, 15.0, ui.FACE_SEMIBOLD, TEXT) }
+                v.describe_heading()
+            }
         }
         v.row("covers", ui.Box { h: .Hug, gap: COVER_GAP - 2.0 * EDGE }) { mut v =>
             for i in row.first..row.end { if s.shown[i] < EVENT_KEY { album_tile(s, mut v, s.shown[i], s.grid.ratios[i] * row.h, row.h) } else if s.is_strip(s.shown[i]) { event_strip(s, mut v, s.shown[i], s.grid.ratios[i] * row.h) } else { event_tile(s, mut v, s.shown[i], s.grid.ratios[i] * row.h, row.h) } }
@@ -615,7 +618,7 @@ priv fn event_strip(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
         v.on_click(.Show { source: .Event { id: e.id } })
         v.col("about", ui.Box { w: pt(STRIP_NAME), h: .Hug, gap: 1.0 }) { mut v =>
             words(mut v, "Everyday", 13.0, ui.FACE_REGULAR, TEXT)
-            words(mut v, "${e.month}, ${photos_text(e.n)}", 13.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, photos_text(e.n), 13.0, ui.FACE_REGULAR, MUTED)
         }
         let parts = s.cover(key, w, STRIP_H)
         v.row("photos", ui.Box { w: .Fill, h: pt(STRIP_H), gap: STRIP_GAP }) { mut v => for p in parts { filled(s, mut v, p) } }
@@ -625,7 +628,7 @@ priv fn event_strip(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
 }
 
 /// A photo that fills its room, cut off at the edges.
-priv fn filled(s: State, mut v: ui.View<Msg>, part: (u32, ui.Size, ui.Size)) {
+fn filled(s: State, mut v: ui.View<Msg>, part: (u32, ui.Size, ui.Size)) {
     let (key, room, whole) = part
     let st = v.style(ui.Style { clip_children: true, bg: .Some(rgb(PANEL)) })
     v.col_at("part", key.to_u64(), ui.Box { align: .Center, justify: .Center, style: st, ..fixed(room.w, room.h) }) { mut v =>

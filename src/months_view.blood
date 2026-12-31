@@ -1,0 +1,109 @@
+/// How the months of the Events page look, and the right edge that leads to them.
+namespace phos
+
+/// The heading of a month, `MONTH_H` high. The page's rows and the one that stays at the top share it.
+fn month_words(mut v: ui.View<Msg>, m: Month) {
+    v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        words(mut v, m.title(), 20.0, ui.FACE_SEMIBOLD, TEXT)
+        words(mut v, m.about(), 13.0, ui.FACE_REGULAR, MUTED)
+    }
+}
+
+/// Above the first row of a month, with a line unless it is the first.
+fn month_head(mut v: ui.View<Msg>, m: Month, w: f32) {
+    v.stack("month", ui.Box { w: .Fill, h: pt(MONTH_H) }) { mut v =>
+        if m.y > 0.0 { v.col("line", ui.Box { pad: ui.Insets { left: EDGE, specified: true }, ..ui.Box.fill() }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x4a4a4a)) }), ..fixed(w, 1.0) }) } }
+        month_words(mut v, m)
+    }
+    v.describe_heading()
+}
+
+/// The heading of the month at the top of the window, over its photos until the next one pushes it out.
+fn month_now(s: State, mut v: ui.View<Msg>) {
+    let .Some((m, top)) = s.month_now() else { return }
+    let w = s.main_w() - if s.rail.on { RAIL_W } else { PAD }
+    v.list("now", ui.Box { w: pt(w), h: pt(MONTH_H) }, ui.ListAt { first: 0, end: 1, anchor: 0, top, sticky: .None, count: 1 }) { mut v =>
+        v.row_ix(0, ui.Box { w: pt(w), h: pt(MONTH_H), pad: ui.Insets { left: PAD - EDGE, specified: true }, style: v.style(ui.Style { bg: .Some(rgb(BG)) }) }) { mut v => month_words(mut v, m) }
+        // A click here isn't one on the photo below.
+        v.on_input_masked(ui.InputMask.of(.Down)) { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+    v.decorative()
+}
+
+/// The right edge: years, a mark for each month, and where the window is.
+fn month_rail(s: State, mut v: ui.View<Msg>) {
+    let h = s.rail_h()
+    let now = s.months[s.month_at(s.scroll)]
+    v.row("edge", ui.Box { justify: .End, pad: ui.Insets.xy(0.0, RAIL_PAD), ..ui.Box.fill() }) { mut v =>
+        v.stack("rail", fixed(RAIL_W, h)) { mut v =>
+            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, focus_for: v.scope_id().child("hit") }), Msg.Rail { do: .Month { down: true } })
+            v.describe_label("Go to a month")
+            v.describe(0u8, "${now.title()}, ${now.about()}")
+            v.on_drag { ev => .Some(Msg.Rail { do: .Drag { kind: ev.kind, at: (ev.y - ev.rect.y) / ev.rect.h, inside: ev.x >= ev.rect.x && ev.x <= ev.rect.x + ev.rect.w } }) }
+            v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move ev =>
+                match ev.kind {
+                    .Move => .Send(Msg.Rail { do: .Over { at: ev.y / h } })
+                    .Leave => .Send(Msg.Rail { do: .Out })
+                    _ => .Pass
+                }
+            }
+            v.on_key(.Down, ui.Mods {}, Msg.Rail { do: .Month { down: true } })
+            v.on_key(.Up, ui.Mods {}, Msg.Rail { do: .Month { down: false } })
+            v.on_key(.PageDown, ui.Mods {}, Msg.Rail { do: .Year { down: true } })
+            v.on_key(.PageUp, ui.Mods {}, Msg.Rail { do: .Year { down: false } })
+            v.stack("look", ui.Box.fill()) { mut v =>
+                v.decorative()
+                let marks = rail_marks(s.months, s.grid.height, h)
+                let small = v.style(ui.Style { bg: .Some(rgb(0x6a6a6a)) })
+                let large = v.style(ui.Style { bg: .Some(rgb(MUTED)) })
+                v.col("ticks", ui.Box { align: .End, pad: ui.Insets { right: 4.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+                    let y: f32 = 0.0
+                    for i in 0..marks.len() {
+                        v.spacer("s$i", .Fill, pt(std.num.max(marks[i].y - y, 0.0)))
+                        v.rect("t$i", ui.Box { style: if marks[i].year != 0 { large } else { small }, ..fixed(if marks[i].year != 0 { 11.0 } else { 5.0 }, 1.0) })
+                        y = std.num.max(marks[i].y, y) + 1.0
+                    }
+                }
+                v.col("years", ui.Box { align: .End, pad: ui.Insets { right: 19.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+                    let y: f32 = 0.0
+                    for m in marks {
+                        if !m.named { continue }
+                        let top = std.num.max(m.y - 7.0, 0.0)
+                        v.spacer("s${m.year}", .Fill, pt(top - y))
+                        v.row("y${m.year}", ui.Box { h: pt(14.0), align: .Center }) { mut v => words(mut v, "${m.year}", 12.0, if m.year == now.year { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if m.year == now.year { 0xffffff } else { MUTED }) }
+                        y = top + 14.0
+                    }
+                }
+                let at = s.rail_at() * h
+                on_edge(mut v, "band", at, std.num.max(3.0, (s.grid_h().to_f64() / s.grid.height).to_f32() * h), ui.Color.from_rgb(0xffffff, 0.05), 3.0)
+                on_edge(mut v, "line", std.num.min(at, h - 3.0), 3.0, rgb(0xf2f2f2), 2.0)
+                if s.rail.over is .Some(t) && s.rail.grip is .None { on_edge(mut v, "spot", std.num.min(t * h, h - 1.0), 1.0, ui.Color.from_rgb(0xffffff, 0.7), 0.0) }
+            }
+        }
+    }
+    if s.peek() is .Some(p) { peek_card(s, mut v, p) }
+}
+
+/// A bar at the far right, `y` down.
+priv fn on_edge(mut v: ui.View<Msg>, key: str, y: f32, h: f32, color: ui.Color, radius: f32) {
+    v.col(key, ui.Box { align: .End, pad: ui.Insets { top: y, specified: true }, ..ui.Box.fill() }) { mut v => v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(color), radius }), ..fixed(16.0, h) }) }
+}
+
+/// The month next to the pointer or the marker, and what is there.
+priv fn peek_card(s: State, mut v: ui.View<Msg>, p: Peek) {
+    let photo = if p.photos.is_empty() { 0.0 } else { p.photos[0].1.h }
+    let h = 16.0 + 20.0 + if photo > 0.0 { photo + 8.0 } else { 0.0 } + if p.about.is_empty() { 0.0 } else { 18.0 }
+    let top = std.num.clamp(RAIL_PAD + p.at * s.rail_h() - h / 2.0, 6.0, std.num.max(6.0, s.grid_h() - h - 6.0))
+    v.col("peek", ui.Box { align: .End, pad: ui.Insets { top, right: RAIL_W + 6.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+        v.decorative()
+        let st = v.style(ui.Style { bg: .Some(rgb(0x242424)), border_w: 1.0, border: .Some(rgb(0x444444)), radius: 8.0, shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4 })
+        v.col("card", ui.Box { w: if p.about.is_empty() { .Hug } else { pt(PEEK_W + 20.0) }, h: pt(h), pad: ui.Insets.xy(10.0, 8.0), style: st }) { mut v =>
+            if photo > 0.0 {
+                v.row("photos", ui.Box { gap: COVER_SEAM, style: v.style(ui.Style { clip_children: true, radius: 4.0 }), ..fixed(PEEK_W, photo) }) { mut v => for x in p.photos { filled(s, mut v, x) } }
+                v.spacer("gap", .Fill, pt(8.0))
+            }
+            v.row("title", ui.Box { h: pt(20.0), align: .Center }) { mut v => words(mut v, p.title, 15.0, ui.FACE_SEMIBOLD, TEXT) }
+            if !p.about.is_empty() { v.col("about", ui.Box { w: .Fill, h: pt(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => words(mut v, p.about, 13.0, ui.FACE_REGULAR, MUTED) } }
+        }
+    }
+}
