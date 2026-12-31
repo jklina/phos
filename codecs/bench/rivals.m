@@ -1,5 +1,6 @@
 // For the benchmark: what the app saves files with now, and ImageIO to open pictures and files.
 //   rivals open PICTURE OUT.raw            writes 32-bit width, height, then RGBX pixels
+//   rivals date FILE                       prints when the photo was taken, from the file's Exif data
 //   rivals jpeg|png|webp|jxl IN.raw OUT QUALITY LOSSLESS TIMES   prints each time in ms, then the size
 //   rivals compare A.raw B.raw             prints the PSNR of R, G and B together, and the largest difference
 #import <ImageIO/ImageIO.h>
@@ -29,6 +30,12 @@ int main(int n, char **a) {
             NSData *d = opened(CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@(a[2])], NULL));
             if (!d) { fprintf(stderr, "ImageIO can't open %s\n", a[2]); return 1; }
             return ![d writeToFile:@(a[3]) atomically:NO];
+        }
+        if ([what isEqual:@"date"]) {
+            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@(a[2])], NULL);
+            NSDictionary *all = src ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
+            printf("%s\n", [all[(id)kCGImagePropertyExifDictionary][(id)kCGImagePropertyExifDateTimeOriginal] ?: @"none" UTF8String]);
+            return 0;
         }
         if ([what isEqual:@"compare"]) {
             NSData *x = [NSData dataWithContentsOfFile:@(a[2])], *y = [NSData dataWithContentsOfFile:@(a[3])];

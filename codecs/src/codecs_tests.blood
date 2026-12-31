@@ -1,0 +1,110 @@
+/// Pictures are opened again with Blood's own `image` package. It doesn't know JPEG XL: `bench/check.py` opens those
+/// with macOS.
+namespace codecs.tests
+
+/// Colors that change slowly, with a hard edge, some noise and an empty part.
+priv fn picture(w: u32, h: u32, gray: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let seed: u32 = 7
+    for y in 0..h { for x in 0..w {
+        seed = std.u32.wrapping_mul(seed, 1_664_525).wrapping_add(1_013_904_223)
+        let noise = if y * 3 < h { (seed >> 24) % 12 } else { 0 }
+        let r = (x * 200 / w + noise).to_u8()
+        let g = if x * 2 > w { (y * 180 / h + noise).to_u8() } else { (200 - y * 180 / h).to_u8() }
+        let b = if x * 4 > w * 3 && y * 4 > h * 3 { 0u8 } else { ((x + y) * 200 / (w + h)).to_u8() }
+        if gray { out.push(r); out.push(r); out.push(r) } else { out.push(r); out.push(g); out.push(b) }
+        out.push(255)
+    } }
+    out
+}
+
+priv const SIZES: [(u32, u32); 10] = [(1, 1), (2, 1), (1, 3), (7, 9), (16, 16), (17, 5), (33, 31), (257, 3), (3, 257), (300, 270)]
+
+/// The mean square of how far off red, green and blue are.
+priv fn off(file: [u8], w: u32, h: u32, px: [u8]) -> f64 fails { image.Error } {
+    let got = image.decode(file, image.Caps {})?
+    assert got.w == w && got.h == h && got.pixels.len() == px.len()
+    let sum: u64 = 0
+    for i in 0..px.len() { if i % 4 != 3 { let d = (got.pixels[i].to_i32() - px[i].to_i32()).abs().to_u64(); sum += d * d } }
+    sum.to_f64() / (px.len() / 4 * 3).to_f64()
+}
+
+test "PNG and lossless WebP keep every pixel" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h) in SIZES { for gray in [false, true] {
+            let px = picture(w, h, gray)
+            let stride = w.to_u64() * 4
+            assert off(codecs.png.encode(px, w, h, stride, []), w, h, px)? == 0.0
+            assert off(codecs.vp8l.encode(px, w, h, stride, []), w, h, px)? == 0.0
+        } }
+    }
+}
+
+test "JPEG and lossy WebP stay close, and closer at a higher quality" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h) in SIZES { for gray in [false, true] {
+            let px = picture(w, h, gray)
+            let stride = w.to_u64() * 4
+            // Both formats save color at half the size, which a few pixels with hard edges can't take. Apple's JPEG and
+            // libwebp come out the same: up to 580 for 2×1 pixels, 8 for the largest here, 3 without color.
+            let most = if gray { 4.0 } else if w * h > 10_000 { 10.0 } else { 600.0 }
+            assert off(codecs.jpeg.encode(px, w, h, stride, 95, []), w, h, px)? < most
+            assert off(codecs.vp8.encode(px, w, h, stride, 95, []), w, h, px)? < most
+        } }
+        let px = picture(300, 270, false)
+        let fine = codecs.jpeg.encode(px, 300, 270, 1200, 90, []); let rough = codecs.jpeg.encode(px, 300, 270, 1200, 30, [])
+        assert fine.len() > rough.len() && off(fine, 300, 270, px)? < off(rough, 300, 270, px)?
+        fine = codecs.vp8.encode(px, 300, 270, 1200, 90, []); rough = codecs.vp8.encode(px, 300, 270, 1200, 30, [])
+        assert fine.len() > rough.len() && off(fine, 300, 270, px)? < off(rough, 300, 270, px)?
+    }
+}
+
+test "rows can have more bytes than pixels" {
+    provide { std.tasks.PoolTasks } {
+        let px = picture(40, 30, false)
+        let wide: Vec<u8> = []
+        for y in 0..30u64 { wide.push_bytes(px[y * 160..(y + 1) * 160]); for _ in 0..24 { wide.push(99) } }
+        assert codecs.png.encode(wide, 40, 30, 184, []) == codecs.png.encode(px, 40, 30, 160, [])
+        assert codecs.vp8l.encode(wide, 40, 30, 184, []) == codecs.vp8l.encode(px, 40, 30, 160, [])
+        assert codecs.jpeg.encode(wide, 40, 30, 184, 80, []) == codecs.jpeg.encode(px, 40, 30, 160, 80, [])
+        assert codecs.vp8.encode(wide, 40, 30, 184, 80, []) == codecs.vp8.encode(px, 40, 30, 160, 80, [])
+        assert codecs.jxl.encode(wide, 40, 30, 184, 80, []) == codecs.jxl.encode(px, 40, 30, 160, 80, [])
+        assert codecs.jxl.encode(wide, 40, 30, 184, codecs.jxl.LOSSLESS, []) == codecs.jxl.encode(px, 40, 30, 160, codecs.jxl.LOSSLESS, [])
+    }
+}
+
+/// Each format's file.
+priv fn all_files(px: [u8], w: u32, h: u32, exif: [u8]) -> Vec<Vec<u8>> needs { std.tasks.Tasks } {
+    let s = w.to_u64() * 4
+    [codecs.jpeg.encode(px, w, h, s, 85, exif), codecs.png.encode(px, w, h, s, exif), codecs.vp8.encode(px, w, h, s, 85, exif),
+        codecs.vp8l.encode(px, w, h, s, exif), codecs.jxl.encode(px, w, h, s, 85, exif), codecs.jxl.encode(px, w, h, s, codecs.jxl.LOSSLESS, exif)]
+}
+
+test "files are the same every time" {
+    let px = picture(700, 300, false)
+    provide { std.tasks.PoolTasks } { assert all_files(px, 700, 300, []) == all_files(px, 700, 300, []) }
+}
+
+test "the photo's data is in the file" {
+    provide { std.tasks.PoolTasks } {
+        let px = picture(20, 20, false)
+        let data: [u8] = b"II*\x00\x08\x00\x00\x00 a mark to look for"
+        let plain = all_files(px, 20, 20, [])
+        let i: u64 = 0
+        for f in all_files(px, 20, 20, data) {
+            assert f.len() >= plain[i].len() + data.len()
+            let found = false
+            for at in 0..f.len() - data.len() + 1 { if f[at..at + data.len()] == data { found = true } }
+            assert found
+            i += 1
+        }
+    }
+}
+
+test "a JPEG XL file starts as one" {
+    provide { std.tasks.PoolTasks } {
+        let px = picture(20, 20, true)
+        for q in [0u32, 50, 100, codecs.jxl.LOSSLESS] { assert codecs.jxl.encode(px, 20, 20, 80, q, [])[0..2] == b"\xff\x0a" }
+        assert codecs.jxl.encode(px, 20, 20, 80, 90, b"II*\x00")[0..12] == b"\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a"
+    }
+}

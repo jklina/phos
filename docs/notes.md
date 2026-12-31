@@ -84,3 +84,22 @@ Go ahead with the default if there's no answer, and mention it when it becomes v
 | How large can an export be? | As large as the photo, never larger, and at most 16,384 pixels long, 16,383 for WebP |
 | Where do exports go? | Ask with a save panel; remember the last folder |
 | What happens to edits when a photo is deleted from Photos? | Kept, but hidden, in case it comes back |
+
+## Trial: export encoders in Blood (31 December 2026)
+
+`codecs/` has an encoder in Blood for every format the app exports. The app doesn't use them. Measured with `codecs/bench/run.py` on an 18-core Mac against what it does use: ImageIO for JPEG and PNG, libwebp, and libjxl at effort 7 (lossless: 4). 26 stock photos; times are for one sheet of them, 17.6 megapixels.
+
+| | Now | Blood | Size at quality 90 | Size at the same PSNR |
+|---|---|---|---|---|
+| JPEG | 63 ms | 4 ms | −17% | −14% |
+| PNG | 572 ms | 23 ms | −2% | |
+| WebP | 839 ms | 67 ms | +1% | −3% |
+| WebP, lossless | 3,065 ms | 162 ms | +4% | |
+| JPEG XL | 470 ms | 46 ms | −3% | −1% |
+| JPEG XL, lossless | 285 ms | 69 ms | −3% | |
+
+- Much of the speed comes from using all cores. In processor time for one 23-megapixel export the gain is 1.2 to 1.6 times for JPEG, PNG and WebP, and 4 to 6 times for JPEG XL.
+- The stock photos were JPEGs before, which flatters JPEG here: on photos without such traces it is 2 to 3% smaller, not 14 to 17%.
+- Weaker: lossless WebP for smooth skies and dark photos (up to 23% larger, as there is no color cache), lossy JPEG XL for pages of text (about 9% larger at the same PSNR) and for hard, saturated patterns.
+- Only 8-bit sRGB without transparency. There is no way to cancel yet, which the app's preview needs.
+- Lossless files opened in macOS with every pixel the same. JPEG XL files also open in libjxl's own `djxl`.

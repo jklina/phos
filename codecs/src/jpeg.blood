@@ -257,7 +257,6 @@ priv fn padded(px: [u8], s: view Shape, y: u64, n: u64, mut out: Vec<u8>) {
 priv fn stripe(px: [u8], s: view Shape, ix: u64, y_by: view Divider, c_by: view Divider, order: [u64]) -> Stripe {
     let out = Stripe { tokens: Vec.filled(s.across * TALL * 128 + 1024, 0u32), used: 0, counts: [0; 1024] }
     let n = s.across * s.unit
-    let half = if s.full { n } else { n / 2 }
     let wide = (n + 15) / 16 * 16
     let luma: Vec<i16> = Vec.filled(wide * s.unit, 0i16)
     let u: Vec<i16> = Vec.filled(wide * 8, 0i16)

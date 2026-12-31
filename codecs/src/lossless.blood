@@ -1,6 +1,7 @@
-/// The lossless frame of a JPEG XL file: brightness and two color differences, each pixel guessed from its neighbors
-/// by the weighted predictor, with contexts by how wrong the guesses nearby were, and how wrong the other colors were
-/// at the same place. After libjxl's enc_modular.cc and enc_fast_lossless.cc.
+/// The lossless frame of a JPEG XL file: brightness and two color differences, each pixel guessed from its neighbors,
+/// with contexts by how wrong the weighted predictor was nearby, and how wrong guesses of the other colors were at the
+/// same place. The guess is the weighted predictor's, or the plain gradient, which is far better for photos that were
+/// JPEGs before. After libjxl's enc_modular.cc and enc_fast_lossless.cc.
 namespace codecs.lossless
 
 /// Pixels along a group's side.
@@ -18,20 +19,20 @@ priv const LEAVES: u64 = 34 * 11
 priv struct Group { tokens: Vec<u32>, counts: Vec<u32> }
 
 /// The property's leaves in the tree, for one color after the first.
-priv fn after(mut t: Vec<codecs.modular.Node>, first: u32) -> u32 {
+priv fn after(mut t: Vec<codecs.modular.Node>, first: u32, by: u32) -> u32 {
     let l: [u32; 5] = [0; 5]
-    for i in 0..OTHERS { l[i] = codecs.modular.ladder(mut t, 15, CUTS, first + (i * LADDER).to_u32(), codecs.modular.WEIGHTED) }
+    for i in 0..OTHERS { l[i] = codecs.modular.ladder(mut t, 15, CUTS, first + (i * LADDER).to_u32(), by) }
     let a = codecs.modular.split(mut t, 18, OTHER[0], l[1], l[0])
     let b = codecs.modular.split(mut t, 18, OTHER[3], l[4], l[3])
     let c = codecs.modular.split(mut t, 18, OTHER[2], b, l[2])
     codecs.modular.split(mut t, 18, OTHER[1], c, a)
 }
 
-priv fn tree(mut out: codecs.bits.Bits) -> Vec<u32> needs { std.tasks.Tasks } {
+priv fn tree(by: [u32; 3], mut out: codecs.bits.Bits) -> Vec<u32> needs { std.tasks.Tasks } {
     let t: Vec<codecs.modular.Node> = []
-    let y = codecs.modular.ladder(mut t, 15, CUTS, 0, codecs.modular.WEIGHTED)
-    let o = after(mut t, LADDER.to_u32())
-    let g = after(mut t, (LADDER * (1 + OTHERS)).to_u32())
+    let y = codecs.modular.ladder(mut t, 15, CUTS, 0, by[0])
+    let o = after(mut t, LADDER.to_u32(), by[1])
+    let g = after(mut t, (LADDER * (1 + OTHERS)).to_u32(), by[2])
     let two = codecs.modular.split(mut t, 0, 1, g, o)
     let root = codecs.modular.split(mut t, 0, 0, two, y)
     codecs.modular.save(t, root, LEAVES, mut out)
@@ -52,7 +53,7 @@ priv fn steps() -> Vec<u8> {
 priv fn far(x: i32) -> i32 { (x ^ (x >> 31)) - (x >> 31) }
 
 @overflow(wrap)
-priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, context: [u32], place: [u8], weights: view codecs.modular.Weights) -> Group {
+priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, by: [u32; 3], context: [u32], place: [u8], weights: view codecs.modular.Weights) -> Group {
     let n = wide * high
     let planes: Vec<i32> = Vec.filled(n * 3, 0i32)
     for y in 0..high {
@@ -76,6 +77,7 @@ priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, con
     for c in 0..3u64 {
         let p = codecs.modular.Weighted.new(wide)
         let first: u64 = if c == 0 { 0 } else { LADDER * (1 + (c - 1) * OTHERS) }
+        let plain = by[c] == codecs.modular.GRADIENT
         for y in 0..high {
             let at = c * n + y * wide
             let now: [i32] = planes[at..at + wide]
@@ -87,11 +89,11 @@ priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, con
             for x in 0..wide {
                 let top = if y > 0 { up[x] } else { left }
                 let k = first + other[line + x].to_u64() * LADDER + place[(std.num.clamp(near[x], -512, 512) + 512).to_u64()].to_u64()
-                let e = rest[x]
-                tokens[at + x] = context[k] << 16 | e
-                counts[k * codecs.ans.SYMBOLS + codecs.ans.symbol(e).to_u64()] += 1
                 let v = now[x]
                 let flat = std.num.clamp(top + left - corner, std.num.min(top, left), std.num.max(top, left))
+                let e = if plain { codecs.modular.signed(v - flat) } else { rest[x] }
+                tokens[at + x] = context[k] << 16 | e
+                counts[k * codecs.ans.SYMBOLS + codecs.ans.symbol(e).to_u64()] += 1
                 other[line + x] = of[std.num.min(far(v - flat), 15).to_u64() & 15]
                 corner = top
                 left = v
@@ -108,6 +110,35 @@ priv fn others() -> [u8; 16] {
     out
 }
 
+/// How many groups are tried with both guesses.
+priv const TRIED: u64 = 16
+
+/// The guess that takes fewer bits for each color. Of `trials`, every second one is with the gradient.
+priv fn by_with(trials: [Group]) -> [u32; 3] {
+    let out = [codecs.modular.WEIGHTED; 3]
+    for c in 0..3u64 {
+        let from: u64 = if c == 0 { 0 } else { LADDER * (1 + (c - 1) * OTHERS) }
+        let to: u64 = if c == 0 { LADDER } else { LADDER * (1 + c * OTHERS) }
+        let bits = [0.0f64; 2]
+        for k in from..to {
+            for kind in 0..2u64 {
+                let sum: u64 = 0
+                for s in 0..codecs.ans.SYMBOLS {
+                    let one: u64 = 0
+                    for i in 0..trials.len() / 2 { one += trials[i * 2 + kind].counts[k * codecs.ans.SYMBOLS + s].to_u64() }
+                    if one == 0 { continue }
+                    sum += one
+                    let extra = if s < 16 { 0.0 } else { (s / 4 - 2).to_f64() }
+                    bits[kind] += one.to_f64() * (extra - std.f64.log2(one.to_f64()))
+                }
+                if sum > 0 { bits[kind] += sum.to_f64() * std.f64.log2(sum.to_f64()) }
+            }
+        }
+        if bits[1] < bits[0] { out[c] = codecs.modular.GRADIENT }
+    }
+    out
+}
+
 /// The frame, without the file's start.
 pub fn frame(px: [u8], w: u64, h: u64, stride: u64, mut out: codecs.bits.Bits) needs { std.tasks.Tasks } {
     let cores = std.tasks.Tasks.width()
@@ -117,12 +148,22 @@ pub fn frame(px: [u8], w: u64, h: u64, stride: u64, mut out: codecs.bits.Bits) n
     let start = codecs.bits.Bits.new(1 << 16)
     start.put(1, 1)
     start.put(1, 1)
-    let context = tree(mut start)
     let place = steps()
     let weights = codecs.modular.Weights.new()
+    // Which guess is better, by some of the groups.
+    let tried = std.num.min(n, TRIED)
+    let numbers: Vec<u32> = [i.to_u32() for i in 0..LEAVES]
+    let by_ = [codecs.modular.WEIGHTED, codecs.modular.GRADIENT]
+    let trials = std.tasks.for_n_bounded(tried * 2, cores) { i =>
+        let g = (i / 2 * 2 + 1) * n / (tried * 2)
+        let x = g % gw * SIDE; let y = g / gw * SIDE
+        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), [by_[i % 2]; 3], numbers, place, weights)
+    }
+    let by = by_with(trials)
+    let context = tree(by, mut start)
     let groups = std.tasks.for_n_bounded(n, cores) { i =>
         let x = i % gw * SIDE; let y = i / gw * SIDE
-        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), context, place, weights)
+        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), by, context, place, weights)
     }
     let counts: Vec<u32> = Vec.filled(LEAVES * codecs.ans.SYMBOLS, 0u32)
     let from: [Group] = groups[..]; let to: [u32] = context[..]

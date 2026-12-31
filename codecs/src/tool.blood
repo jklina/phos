@@ -1,4 +1,5 @@
-/// For the benchmark: `codecs FORMAT IN.raw OUT QUALITY LOSSLESS TIMES` prints each time in ms, then the size.
+/// For the benchmark: `codecs FORMAT IN.raw OUT QUALITY LOSSLESS TIMES [EXIF]` prints each time in ms, then the size.
+/// EXIF: a file with the photo's data to put in.
 namespace codecs.tool
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
@@ -8,11 +9,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
     let h = std.bytes.load_u32_le(data, 4)
     let quality = std.num.parse_u64(a[3])?.to_u32()
     let lossless = a[4] == "1"
+    let exif: Vec<u8> = if a.len() > 6 { std.sys.Fs.read(a[6])? } else { [] }
     let line = ""
     let file: Vec<u8> = []
     for _ in 0..std.num.parse_u64(a[5])? {
         let t = std.perf.now_ns()
-        file = provide { std.tasks.PoolTasks } { made(a[0], data[8..], w, h, quality, lossless) }
+        file = provide { std.tasks.PoolTasks } { made(a[0], data[8..], w, h, quality, lossless, exif) }
         let us = (std.perf.now_ns() - t) / 1000
         line.push("${us / 1000}.${us / 100 % 10}${us / 10 % 10} ")
     }
@@ -21,11 +23,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
     0
 }
 
-priv fn made(format: str, px: [u8], w: u32, h: u32, quality: u32, lossless: bool) -> Vec<u8> needs { std.tasks.Tasks } {
+priv fn made(format: str, px: [u8], w: u32, h: u32, quality: u32, lossless: bool, exif: [u8]) -> Vec<u8> needs { std.tasks.Tasks } {
     let stride = w.to_u64() * 4
-    if format == "jpeg" { return codecs.jpeg.encode(px, w, h, stride, quality, []) }
-    if format == "png" { return codecs.png.encode(px, w, h, stride, []) }
-    if format == "webp" && lossless { return codecs.vp8l.encode(px, w, h, stride, []) }
-    if format == "webp" { return codecs.vp8.encode(px, w, h, stride, quality, []) }
-    codecs.jxl.encode(px, w, h, stride, if lossless { codecs.jxl.LOSSLESS } else { quality }, [])
+    if format == "jpeg" { return codecs.jpeg.encode(px, w, h, stride, quality, exif) }
+    if format == "png" { return codecs.png.encode(px, w, h, stride, exif) }
+    if format == "webp" && lossless { return codecs.vp8l.encode(px, w, h, stride, exif) }
+    if format == "webp" { return codecs.vp8.encode(px, w, h, stride, quality, exif) }
+    codecs.jxl.encode(px, w, h, stride, if lossless { codecs.jxl.LOSSLESS } else { quality }, exif)
 }
