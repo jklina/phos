@@ -88,7 +88,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, Updates, Taken }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, DeleteEvent, Updates, Taken }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -131,6 +131,8 @@ pub enum Todo {
     CopyPrompt
     /// Asks macOS to move these to Recently Deleted in Photos.
     DeletePhotos { keys: Vec<u32> }
+    /// The same for an event the user chose to delete, archived or not. AI apps have no way here.
+    DeleteEvent { keys: Vec<u32> }
     SaveMembers { id: u32, keys: Vec<u32>, inside: bool }
     /// Turns a description into numbers for `State.sight`.
     ReadText { text: str }
@@ -254,6 +256,8 @@ pub enum Msg {
     EventMerge
     /// Starts a new event at the selected photo.
     EventSplit
+    /// Deletes the photos the dialog counted.
+    EventDelete
     /// Lets AI apps in, or keeps them out.
     AiSwitch
     AiCopy
@@ -597,7 +601,7 @@ fn State.refilter(mut s: State) {
     let with: Vec<bool> = []
     if s.source is .Event { .. } | .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } {
         with = Vec.filled<bool>(s.at.len(), false)
-        if s.source is .Event { .. } { if s.event() is .Some(i) { for k in s.events.list[i].keys { with[k.to_u64()] = true } } }
+        if s.source is .Event { .. } { if s.event() is .Some(i) { for k in s.events.list[i].keys { if k.to_u64() < with.len() { with[k.to_u64()] = true } } } }
         else if s.source is .Person { id } { s.people.mark(id, mut with) } else { s.pets.mark_for(s.source, mut with) }
     }
     let keys: Vec<u32> = []
@@ -1009,6 +1013,7 @@ pub fn State.can_take_back(s: State) -> bool { !s.undo.is_empty() || !s.undo_cha
 
 fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
     s.menu = .None
+    if dialog is .DeleteEvent && !s.count_leaving() { return }
     s.album_back = dialog is .NewAlbum && s.dialog is .Albums
     if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
     s.dialog = dialog
@@ -1286,6 +1291,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .EventPlain => s.name_event("")
         .EventMerge => s.merge_event()
         .EventSplit => s.split_event()
+        .EventDelete => s.delete_event()
         .PetIs { yes } => s.pet_is(yes, mut cmds)
         .PetAuto => s.pet_auto(mut cmds)
         .AiSwitch => {

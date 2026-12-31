@@ -401,13 +401,15 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
     }
     if !s.note().is_empty() {
         v.row("limited", ui.Box { h: pt(NOTE_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
-            // Next to all four buttons of a pet there is no room for it in a small window.
-            if !(s.main_w() < 700.0 && s.can_add(s.pet())) { words(mut v, s.note(), 13.0, ui.FACE_REGULAR, MUTED) }
+            // Next to all buttons of a pet or an event there is no room for it in a small window.
+            let full = s.can_add(s.pet()) || (s.event() is .Some(i) && !s.events.list[i].daily)
+            if !(s.main_w() < 700.0 && full) { words(mut v, s.note(), 13.0, ui.FACE_REGULAR, MUTED) }
             if s.source is .Event { .. } {
                 v.space()
                 if s.event() is .Some(i) && !s.events.list[i].daily {
                     button(mut v, "merge", "Merge with the one before", ButtonLook { h: 28.0, off: s.event_before() is .None }, .EventMerge)
                     button(mut v, "name", "Rename", ButtonLook { h: 28.0 }, .Ask { dialog: .NameEvent })
+                    button(mut v, "delete", if s.deleting { "Waiting for macOS" } else { "Delete event…" }, ButtonLook { h: 28.0, symbol: "trash", off: s.deleting, bare: s.main_w() < 860.0 }, .Ask { dialog: .DeleteEvent })
                 }
             }
             else if s.source is .Duplicates { button(mut v, "extras", "Select extras", ButtonLook { h: 28.0 }, .PickExtras) }

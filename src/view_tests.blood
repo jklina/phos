@@ -184,7 +184,7 @@ test "a dialog keeps clicks and shortcuts from what is behind it" {
 }
 
 test "every dialog, message and empty state draws" {
-    for d in [Dialog.NewAlbum, Dialog.Albums, Dialog.Keys, Dialog.Title, Dialog.Tags, Dialog.NamePerson, Dialog.NamePet, Dialog.NameEvent, Dialog.Ai, Dialog.Updates] {
+    for d in [Dialog.NewAlbum, Dialog.Albums, Dialog.Keys, Dialog.Title, Dialog.Tags, Dialog.NamePerson, Dialog.NamePet, Dialog.NameEvent, Dialog.DeleteEvent, Dialog.Ai, Dialog.Updates] {
         let s = photos_of(40)
         s.own = [Album { id: 1, title: "Trip", keys: [3] }]
         s.checks = [0]

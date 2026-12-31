@@ -298,3 +298,151 @@ test "corrections and names are saved" {
         assert all.len() == 1 && all[0].text == "Cats" && all[0].n == 4
     }
 }
+
+/// What `main.blood` does once Photos says that `gone` left: a library without them, and events from that.
+priv fn without(mut s: State, gone: [u32]) {
+    s.set_library([a for a in s.assets if !gone.to_vec().contains(a.key)], [])
+    s.events.taken.retain { t => !gone.to_vec().contains(t.key) }
+    retake(mut s)
+}
+
+/// Works the events out from `taken`.
+priv fn retake(mut s: State) {
+    s.events.taken.sort_by { (a: Taken, b: Taken) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    s.events.ix = Vec.filled<u32>(s.at.len(), 0)
+    for i in 0..s.events.taken.len() { s.events.ix[s.events.taken[i].key.to_u64()] = i.to_u32() + 1 }
+    s.draw_events()
+    folded(mut s)
+    s.refresh()
+}
+
+priv fn deletes(s: State) -> u64 {
+    let n: u64 = 0
+    for t in s.todo { if t is .DeleteEvent { .. } | .DeletePhotos { .. } { n += 1 } }
+    n
+}
+
+test "deleting an event asks for all its photos, and goes back to the others" {
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        s.visit(.Event { id: s.events.list[1].id })
+        let keys = s.events.list[1].keys.clone()
+        // One archived, and a filter that hides all but one.
+        s.only(keys[3])
+        tell_events(mut s, .Archive)
+        tell_events(mut s, .Star { key: keys[5], n: 5 })
+        tell_events(mut s, .MinStars { n: 5 })
+        assert s.shown.len() == 1
+        s.todo = []
+        // Not without the dialog.
+        tell_events(mut s, .EventDelete)
+        assert !s.deleting && deletes(s) == 0
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        assert s.dialog is .DeleteEvent && s.events.leaving == keys && s.events.leaving_name == "Lisbon, June 2"
+        tell_events(mut s, .Ask { dialog: .None })
+        tell_events(mut s, .EventDelete)
+        assert !s.deleting && deletes(s) == 0
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        tell_events(mut s, .EventDelete)
+        assert s.deleting && s.dialog is .None && s.todo.contains(.DeleteEvent { keys: keys.clone() }) && deletes(s) == 1
+        // Once at a time.
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        assert s.dialog is .None
+        // The user says no to macOS: all is as it was.
+        s.apply(NativeEvent { kind: EV_DELETED, status: 1, count: 12 })
+        assert !s.deleting && s.source is .Event { .. } && s.title() == "Lisbon, June 2" && s.to_say.is_empty() && s.events.list[1].keys == keys
+        // Photos doesn't allow it.
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        tell_events(mut s, .EventDelete)
+        s.apply(NativeEvent { kind: EV_DELETED, status: 2, count: 12 })
+        tell_events(mut s, .Noop)
+        assert s.source is .Event { .. } && s.toast.ends_with("none were deleted")
+        tell_events(mut s, .MinStars { n: 5 })
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        tell_events(mut s, .EventDelete)
+        s.apply(NativeEvent { kind: EV_DELETED, status: 0, count: 12 })
+        tell_events(mut s, .Noop)
+        assert s.source is .Events && s.picked.is_empty() && s.toast == "Moved 12 photos to Recently Deleted in Photos"
+        without(mut s, keys)
+        assert told(s).starts_with("Lisbon, June 3: 15 / Lisbon, June 2: 10 / Everyday") && s.shown.len() == s.events.list.len()
+        // The photos may leave before macOS says that it's done, and the user may be elsewhere by then.
+        s.visit(.Event { id: s.events.list[0].id })
+        let rest = s.events.list[0].keys.clone()
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        tell_events(mut s, .EventDelete)
+        without(mut s, rest)
+        assert s.source is .Events && s.picked.is_empty() && s.active == 0
+        s.visit(.All)
+        s.apply(NativeEvent { kind: EV_DELETED, status: 0, count: 15 })
+        assert s.source is .All && !s.deleting
+    }
+}
+
+test "nothing is deleted that the dialog didn't count" {
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        s.visit(.Event { id: s.events.list[1].id })
+        let keys = s.events.list[1].keys.clone()
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        // The library changed, and the events weren't worked out again yet.
+        s.events.old = true
+        s.todo = []
+        tell_events(mut s, .EventDelete)
+        assert !s.deleting && s.dialog is .None && deletes(s) == 0 && s.toast.ends_with("nothing was deleted")
+        s.events.old = false
+        // A photo of the event left while the dialog was open.
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        without(mut s, [keys[4]])
+        assert s.events.list[1].keys.len() == 11 && s.events.leaving.len() == 12
+        s.todo = []
+        tell_events(mut s, .EventDelete)
+        assert !s.deleting && deletes(s) == 0
+        // One joined it.
+        let id = s.events.list[1].id
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        for i in 0..s.events.taken.len() { if s.events.taken[i].key == s.events.list[2].keys[0] { s.events.taken[i].at = s.events.taken[s.events.ix[id.to_u64()].to_u64() - 1].at + 60.0 } }
+        retake(mut s)
+        s.visit(.Event { id })
+        s.todo = []
+        tell_events(mut s, .EventDelete)
+        assert !s.deleting && deletes(s) == 0
+        // The archive's way still takes only archived photos, and the photos of a month are no event to delete.
+        s.only(keys[0])
+        tell_events(mut s, .DeletePhotos)
+        assert !s.deleting && deletes(s) == 0
+        let daily = s.events.list.len() - 1
+        assert s.events.list[daily].daily
+        s.visit(.Event { id: s.events.list[daily].id })
+        tell_events(mut s, .Ask { dialog: .DeleteEvent })
+        assert s.dialog is .None && s.events.leaving.is_empty()
+    }
+}
+
+test "a deleted event leaves its neighbors alone, and comes back as it was" {
+    provide { std.sys.SystemFs } {
+        // Four days in Japan, the third of them made an event of its own.
+        let s = state_of([at_home(), spread(33.0, 40.0, 10, 4), spread(57.0, 64.0, 10, 4), spread(81.0, 88.0, 10, 4), spread(100.0, 104.0, 10, 4)])?
+        assert told(s).starts_with("Tokyo, June 2–5: 40 / ")
+        let start = s.events.list[0].keys[20]
+        s.visit(.Event { id: start })
+        s.only(start)
+        tell_events(mut s, .EventSplit)
+        s.name_event("Fuji")
+        let before = told(s)
+        let i = s.events.with(start) ?? 0
+        let keys = s.events.list[i].keys.clone()
+        assert s.title() == "Fuji"
+        let (assets, taken, ties) = (s.assets.clone(), s.events.taken.clone(), s.events.ties.clone())
+        without(mut s, keys)
+        let after = told(s)
+        s.events.ties = Ties {}
+        retake(mut s)
+        assert !std.text.contains(after, "Fuji") && after == told(s)
+        // Recovered.
+        s.events.ties = ties
+        s.set_library(assets, [])
+        s.events.taken = taken
+        retake(mut s)
+        assert told(s) == before
+    }
+}

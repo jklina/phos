@@ -332,7 +332,10 @@ fn stage_events(mut s: State, scene: str) needs { Native } {
     log("events: ${std.text.join(["${e.title()} (${e.plain()})" for e in s.events.list], " / ")}")
     s.visit(.Events)
     if s.events.list.is_empty() { return }
-    s.visit(.Event { id: s.events.list[1].id })
+    // The second that isn't the rest of a month.
+    let real: Vec<u32> = [e.id for e in s.events.list if !e.daily]
+    if real.len() < 2 { return }
+    s.visit(.Event { id: real[1] })
     s.name_event("Rainy week in Shinjuku")
     if scene == "events" { s.visit(.Events) } else if scene == "eventsearch" {
         s.visit(.Events)
@@ -340,6 +343,13 @@ fn stage_events(mut s: State, scene: str) needs { Native } {
     } else {
         if s.shown.len() > 4 { s.only(s.shown[4]) }
         if scene == "eventrename" { on(mut s, .Ask { dialog: .NameEvent }, mut cmds) }
+        if scene == "eventdelete" || scene == "eventdeleted" {
+            s.only(s.shown[0])
+            on(mut s, .Archive, mut cmds)
+            on(mut s, .Ask { dialog: .DeleteEvent }, mut cmds)
+        }
+        // Only ever from the stock photos.
+        if scene == "eventdeleted" && Native.is_stock() == 1 { on(mut s, .EventDelete, mut cmds) }
     }
 }
 

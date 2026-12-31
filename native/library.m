@@ -874,8 +874,44 @@ void sl_peek(uint32_t key, uint32_t long_edge) {
 
 // ---- deleting and adding, the only things that change the Photos library ----
 
+// Takes stock photos out of the pretend library, without asking.
+static void drop_stock(const uint32_t *keys, uint64_t n) {
+    NSMutableSet<NSNumber *> *gone = [NSMutableSet new];
+    for (uint64_t i = 0; i < n; i++) {
+        SLItem *it = sl_item(keys[i]);
+        if (!it || it->shared) {
+            sl_push_event((sl_event){.kind = SL_EV_DELETED, .status = 2, .count = n});
+            return;
+        }
+        [gone addObject:@(keys[i])];
+    }
+    dispatch_async(g_lib_q, ^{
+        NSMutableArray<SLItem *> *items = [NSMutableArray new];
+        for (SLItem *it in g_items) if (![gone containsObject:@(it->key)]) [items addObject:it];
+        NSMutableDictionary *by = [g_by_key mutableCopy];
+        [by removeObjectsForKeys:gone.allObjects];
+        NSMutableArray<SLAlbum *> *albums = [NSMutableArray new];
+        for (SLAlbum *a in g_albums) {
+            SLAlbum *b = [SLAlbum new];
+            b->aid = a->aid; b->shared = a->shared; b->title = a->title;
+            NSMutableData *left = [NSMutableData new];
+            const uint32_t *k = a->keys.bytes;
+            for (NSUInteger i = 0; i < a->keys.length / 4; i++) if (![gone containsObject:@(k[i])]) [left appendBytes:&k[i] length:4];
+            b->keys = left;
+            [albums addObject:b];
+        }
+        LOCKED(g_items = items; g_by_key = by; g_albums = albums);
+        sl_push_event((sl_event){.kind = SL_EV_LIBRARY, .count = items.count});
+        sl_push_event((sl_event){.kind = SL_EV_DELETED, .status = 0, .count = n});
+    });
+}
+
 void sl_delete_photos(const uint32_t *keys, uint64_t n) {
     @autoreleasepool {
+        if (sl_is_stock()) {
+            drop_stock(keys, n);
+            return;
+        }
         NSMutableArray<PHAsset *> *assets = [NSMutableArray new];
         for (uint64_t i = 0; i < n; i++) {
             SLItem *it = sl_item(keys[i]);

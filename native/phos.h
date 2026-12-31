@@ -93,7 +93,7 @@ uint64_t sl_thumb_take(uint8_t *out, uint64_t cap);         // its RGBA pixels; 
 void     sl_photo_open(uint32_t key, uint32_t long_edge);
 void     sl_photo_close(void);
 // The one call that changes the Photos library. macOS asks the user first, every time, and Photos keeps
-// the photos in Recently Deleted. Ends with SL_EV_DELETED.
+// the photos in Recently Deleted. Ends with SL_EV_DELETED. Stock photos only leave the pretend library.
 void     sl_delete_photos(const uint32_t *keys, uint64_t n);
 // A picture of one photo for an AI app, about long_edge pixels, from what is on this Mac: nothing is
 // downloaded. Ends with SL_EV_PEEK.

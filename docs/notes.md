@@ -36,7 +36,7 @@ In Phos:
 - Photos of shared albums show in their album only, and wherever the user puts them. They aren't archived, deleted, compared, looked at for search, or given to AI apps. Videos in them don't show, and a thumbnail that isn't on this Mac stays empty, as browsing never downloads.
 - Apps can't add to iCloud shared albums. Asked on macOS 27 on 30 December 2026 (`canPerformEditOperation`), Photos said no for shared albums and yes for normal ones.
 - Cameras: videos on them aren't shown or imported. A photo counts as imported before when Phos took one with its name and size, or the library has one with its name and time; whole quarters of an hour don't count, as cameras don't know time zones. So a photo renamed in Photos can show as new. Another app that uses the camera, such as Image Capture, can keep Phos from opening it. Phos can only import by itself while it is open.
-- Never tried: a real camera or card (importing, deleting from it, ejecting, a phone, a locked card), deleting archived photos for real, adding dropped photos to a real library, photos that are only in iCloud, and a Mac that is really hot.
+- Never tried: a real camera or card (importing, deleting from it, ejecting, a phone, a locked card), deleting archived photos or an event for real, adding dropped photos to a real library, photos that are only in iCloud, and a Mac that is really hot.
 
 The model that removes things, LaMa, is under the Apache License 2.0 (`native/Repair-LICENSE.txt`), which allows any use.
 
@@ -50,6 +50,7 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 
 - Events are worked out again at each launch and whenever the library changes. Only what the user corrected is saved: lines before a photo, and holds from one photo to another, with a name. So corrections last when photos are added, and an event the user touched is never divided by itself.
 - A pause between photos ends an event when it is much longer than those around it, as in Microsoft's PhotoTOC, but 8 hours always do: otherwise a photo every few hours would never end one. Days in a row more than 80 km from home are one trip. Home is where photos were taken in many different weeks, and there can be several. Fewer than 8 photos near home gather by month under "Everyday".
+- Deleting an event takes every photo in it, also archived ones and those a filter hides; the dialog says how many. Videos, screenshots and photos of shared albums are in no event and stay. If the event changes while the dialog is open, nothing is deleted. The user's name for it and their lines stay saved but do nothing without its photos, so recovering them in Photos brings the event back as it was.
 - Two models find an event's name. Apple's, on this Mac, looks at up to four of its photos and suggests one; the search model then checks that it fits all of them, or it isn't used. Apple's model on its servers is never asked. Events are named one at a time: four at once were only about 1.35 times as fast in Phos. A name has to fit clearly better than it fits the whole library, or very well: with a fixed limit alone, names for common things were turned down. On a sample from a real library that keeps over half of the names instead of a third, and 1 in 15 taken from another event would pass.
 - People with a name who are in a third of an event's photos, and in 3 at least, join its name: "Birthday party with Anna", or "Anna and Ben in Lisbon" when there is none, or it only says "woman" or "family". It follows when someone is named, renamed or hidden. Apple's model isn't told who they are.
 - Locations stay on the Mac: a geocoding service would name places more finely, but get their coordinates. AI apps don't see events.
@@ -60,7 +61,7 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - Faces and the names of people and pets stay in Phos's own data. AI apps get neither, and can't search by them.
 - Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
 - For the user's own Mac. No App Store, accounts, sync or cloud.
-- Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted, and add photos by dropping them on the window or importing them from a camera.
+- Originals and Photos data are never modified, except that the user can move archived photos, or all photos of an event, to Recently Deleted, and add photos by dropping them on the window or importing them from a camera.
 - A camera's photos are copied one at a time to a temporary folder, checked against the size the camera gave, added, and removed from there. A RAW file and its JPEG become one photo. `sl_camera_delete` checks everything again itself: imported in this run, not protected or part of a video, and found in the library that moment. AI apps don't see cameras.
 - Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
 

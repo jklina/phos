@@ -30,6 +30,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .NamePerson => ask_name(s, mut v, "Name this person", "Name", "Save", .PersonName)
                     .NamePet => ask_name(s, mut v, if s.pet() != 0 { "Rename pet" } else { "Name this pet" }, "Name", "Save", .PetName)
                     .NameEvent => name_event(s, mut v)
+                    .DeleteEvent => delete_event(s, mut v)
                     .Ai => ai_access(s, mut v)
                     .Updates => updates(s, mut v)
                     .Taken => camera_result(s, mut v)
@@ -69,6 +70,25 @@ priv fn name_event(s: State, mut v: ui.View<Msg>) {
     note(mut v, "kept", "Its place and date, ${e.full()}, are kept. Search finds the event by both.", MUTED)
     if e.title() != e.plain() { v.row("plain", ui.Box { h: .Hug }) { mut v => button(mut v, "plain", "Use place and date", ButtonLook {}, .EventPlain) } }
     ends(mut v, .None, "Save", .EventName)
+}
+
+/// Return does nothing here: this is too much to agree to by accident.
+priv fn delete_event(s: State, mut v: ui.View<Msg>) {
+    let keys = s.events.leaving.clone()
+    let archived: u64 = 0
+    let unseen: u64 = 0
+    for k in keys { if s.archived(k) { archived += 1 } else if s.index(k) is .None { unseen += 1 } }
+    let all = photos_text(keys.len())
+    title(mut v, "Delete event")
+    note(mut v, "what", "“${s.events.leaving_name}” and its $all will move to Recently Deleted in Apple Photos. You can recover them there for about 30 days.", TEXT)
+    if archived > 0 { note(mut v, "archived", "That includes ${grouped(archived)} you archived.", TEXT) }
+    if unseen > 0 { note(mut v, "unseen", "That includes ${grouped(unseen)} hidden by your search or filter.", TEXT) }
+    note(mut v, "cloud", "With iCloud Photos on, they leave your other devices too.", MUTED)
+    note(mut v, "stay", "Edits you made in Phos are kept, in case you recover a photo. Videos and screenshots aren’t part of an event, so they stay.", MUTED)
+    v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        button(mut v, "cancel", "Cancel", ButtonLook {}, .Ask { dialog: .None })
+        button(mut v, "ok", "Delete $all", ButtonLook { symbol: "trash" }, .EventDelete)
+    }
 }
 
 /// Only a Done button.
