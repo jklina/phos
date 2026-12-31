@@ -46,7 +46,7 @@ test "photos go one after another, and the end says how many" {
         assert s.todo[0] == .ExportSave { image: 5, w: 1200, h: 800 } && s.out.percent is .None
         s.todo = []
         hear(mut s, EV_EXPORT_SAVED, 10 + i, 0, 0)
-        if i < 2 { assert s.todo[0] == .ExportOpen { key: 2 - i } } else { assert s.out.over && s.todo.is_empty() }
+        if i < 2 { assert s.todo[0] == .ExportOpen { key: 2 - i } } else { assert s.out.over() && s.todo.is_empty() }
         s.todo = []
     }
     out(mut s, .End)
@@ -262,6 +262,13 @@ test "an edit made while the export dialog is open is in the preview" {
     e.set(EXPOSURE, 1.0)
     let _ = s.record([s.out.proof.key], "AI edit", [e])
     assert s.todo.contains(Todo.ProofMake) && s.out.proof.turn == 2
+    // With several, a crop of any of them changes what they take together.
+    let many = previewed_export(3)
+    let was = many.out.proof.all
+    let half = Edit.new()
+    half.crop = Crop { x: 0.0, y: 0.0, w: 0.5, h: 0.5 }
+    let _ = many.record([many.out.keys[1]], "AI edit", [half])
+    assert many.out.proof.all < was && many.out.proof.turn == 1
 }
 
 // ---- the files ----
@@ -305,18 +312,6 @@ test "a file that exists is never replaced, and a folder that's gone is an error
     }
 }
 
-/// A picture with fine detail, `w` by `h`, as `image_put` takes it.
-priv fn busy_picture(w: u64, h: u64) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
-    for y in 0..h { for x in 0..w {
-        out.push(((x * 255) / w).to_u8())
-        out.push(((y * 255) / h).to_u8())
-        out.push((((x * 7) ^ (y * 13)) % 97 + 60).to_u8())
-        out.push(255)
-    } }
-    out
-}
-
 test "every format is saved with the size and date, and lossless is exact" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
         let _ = Native.init()
@@ -326,7 +321,7 @@ test "every format is saved with the size and date, and lossless is exact" {
         let run = Native.export_open(997, 1)
         assert wait_for(run).total == 1
         let e = Edit.new()
-        let px = busy_picture(301, 200)
+        let px = detail_picture(301, 200)
         let lengths: Vec<u64> = []
         for (kind, lossless, quality) in [(0u32, 0u32, 0.9f32), (1, 0, 0.9), (2, 0, 0.9), (2, 0, 0.5), (2, 1, 0.5), (3, 0, 0.9), (3, 0, 0.5), (3, 1, 0.5), (3, 0, 1.0)] {
             let image = Native.image_put(px, 301, 200)
@@ -344,12 +339,8 @@ test "every format is saved with the size and date, and lossless is exact" {
 
 /// Waits for the next event of a preview: what it is about, its number and the image.
 priv fn wait_proof(run: u32) -> (u64, u64, u32) needs { Native, std.sys.Clock } {
-    let ev = NativeEvent {}
-    for _ in 0u32..2000u32 {
-        while Native.next_event(mut ev) == 1 { if ev.status == run && ev.kind == EV_PROOF { return ((ev.total >> 40) & 0xff, ev.total & 0xff_ffff_ffff, ev.count.to_u32()) } }
-        std.time.sleep(std.time.millis(5))
-    }
-    (99, 0, 0)
+    let ev = wait_for(run)
+    ((ev.total >> 40) & 0xff, ev.total & 0xff_ffff_ffff, ev.count.to_u32())
 }
 
 test "the preview shows each file as it opens, and says how large all are" {
@@ -358,7 +349,7 @@ test "the preview shows each file as it opens, and says how large all are" {
         let run = Native.export_open(996, 0)
         assert wait_for(run).total == 1
         let e = Edit.new()
-        let px = busy_picture(301, 200)
+        let px = detail_picture(301, 200)
         let image = Native.image_put(px, 301, 200)
         let recipe = e.recipe(e.geometry(301, 200, false), 0)
         let table = curve_table(e.curve, CURVE_STEPS)
@@ -380,9 +371,11 @@ test "the preview shows each file as it opens, and says how large all are" {
             for i in 0..px.len() { off = std.num.max(off, std.i64.abs(seen[i].to_i64() - px[i].to_i64())) }
             // PNG and lossless give back every pixel, the others something close.
             if kind == 1 || lossless == 1 { assert off == 0 } else { assert off > 0 && off < 120 }
-            for i in 1u64..4 {
+            // The quick ones first.
+            let rest = [k for k in [JPEG, JXL, PNG, WEBP] if k != kind.to_u64()]
+            for i in 0u64..3 {
                 let (other, bytes, none) = wait_proof(run)
-                assert other == (kind.to_u64() + i) % 4 && bytes > 100 && none == 0
+                assert other == rest[i] && bytes > 100 && none == 0
             }
             assert wait_proof(run).0 == 5
         }

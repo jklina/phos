@@ -59,6 +59,13 @@ static void decode(uint32_t run, SLItem *it, CGImageSourceRef src) {
     else failed(run, SL_NO_PICTURE);
 }
 
+static NSDictionary *date_now(void) {
+    pthread_mutex_lock(&g_writing);
+    NSDictionary *date = g_taken;
+    pthread_mutex_unlock(&g_writing);
+    return date;
+}
+
 static void ask(uint32_t run, SLItem *it) {
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
     ro.version = PHImageRequestOptionsVersionCurrent;
@@ -86,9 +93,10 @@ static void give_up(void) {
 
 // What was drawn last, and how large the files made from it are. Only touched on trying().
 static CGImageRef g_drawn;
-static uint32_t g_drawn_of, g_drawn_run;
-static NSData *g_drawn_as;  // its recipe and curve
-static NSMutableDictionary<NSString *, NSNumber *> *g_sizes;
+static NSData *g_drawn_as;  // its size, recipe and curve; both are gone when a run ends, and each has one photo
+// The last file of each format, so that going back and forth is quick. Of a large one only its size.
+static const uint64_t FILE_KEPT = 64 << 20;
+static struct { NSString *name; NSData *file; uint64_t size; } g_made[SL_FORMATS];
 
 static dispatch_queue_t trying(void) {
     static dispatch_once_t once;
@@ -101,7 +109,7 @@ static void forget(void) {
     CGImageRelease(g_drawn);
     g_drawn = NULL;
     g_drawn_as = nil;
-    g_sizes = nil;
+    for (int i = 0; i < SL_FORMATS; i++) { g_made[i].name = nil; g_made[i].file = nil; }
 }
 
 uint32_t sl_export_open(uint32_t key, uint32_t awake) {
@@ -168,10 +176,7 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
         NSString *name = sl_text_of(stem, stem_len);
         sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
             if (!live(run)) return;
-            pthread_mutex_lock(&g_writing);
-            NSDictionary *date = g_taken;
-            pthread_mutex_unlock(&g_writing);
-            NSData *data = picture ? file_of(picture, date, f, ^BOOL { return !live(run); }) : nil;
+            NSData *data = picture ? file_of(picture, date_now(), f, ^BOOL { return !live(run); }) : nil;
             if (!data) { failed(run, SL_NO_PICTURE); return; }
             pthread_mutex_lock(&g_writing);
             BOOL go = live(run);
@@ -195,28 +200,32 @@ static void tell(uint32_t run, uint32_t turn, uint32_t what, uint32_t image, uin
     sl_push_event((sl_event){.kind = SL_EV_PROOF, .status = run, .count = image, .total = n | (uint64_t)what << 40 | (uint64_t)(turn & 0xffff) << 48});
 }
 
-// The chosen format first, as it's the one that is looked at, then how large the others would be.
-static void weigh(uint32_t run, uint32_t turn, sl_format f) {
-    pthread_mutex_lock(&g_writing);
-    NSDictionary *date = g_taken;
-    pthread_mutex_unlock(&g_writing);
-    BOOL (^stale)(void) = ^BOOL { return !live(run) || atomic_load(&g_try) != turn; };
-    for (uint32_t i = 0; i < SL_FORMATS && !stale(); i++) @autoreleasepool {
-        uint32_t kind = (f.kind + i) % SL_FORMATS;
+// The chosen format first, as it's the one that is looked at, then how large the others would be, the quick ones first.
+static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void)) {
+    static const uint32_t ORDER[SL_FORMATS] = {SL_JPEG, SL_JXL, SL_PNG, SL_WEBP};
+    NSDictionary *date = date_now();
+    for (uint32_t i = 0; i <= SL_FORMATS && !stale(); i++) @autoreleasepool {
+        uint32_t kind = i ? ORDER[i - 1] : f.kind;
+        if (i && kind == f.kind) continue;
         sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality};
-        NSString *name = [NSString stringWithFormat:@"%u %u %.2f", kind, one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
-        NSNumber *known = g_sizes[name];
-        if (i && known) { tell(run, turn, kind, 0, known.unsignedLongLongValue); continue; }
-        NSData *file = file_of(g_drawn, date, one, stale);
-        if (file) g_sizes[name] = @(file.length);
+        NSString *name = [NSString stringWithFormat:@"%u %.2f", one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
+        BOOL known = [g_made[kind].name isEqual:name];
+        NSData *file = known ? g_made[kind].file : nil;
+        if (!known || (!i && !file)) {
+            file = file_of(g_drawn, date, one, stale);
+            if (!file) { if (!stale()) tell(run, turn, kind, 0, 0); continue; }
+            g_made[kind].name = name;
+            g_made[kind].size = file.length;
+            g_made[kind].file = file.length <= FILE_KEPT ? file : nil;
+        }
         uint32_t image = 0;
-        if (!i && file && !stale()) {
+        if (!i && !stale()) {
             // Opened again as any app would, so what shows is what the file has.
             CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL);
             image = src ? sl_image_load(src, MAX_SIDE, NULL) : 0;
             if (src) CFRelease(src);
         }
-        if (file) tell(run, turn, kind, image, file.length); else if (!stale()) tell(run, turn, kind, 0, 0);
+        tell(run, turn, kind, image, g_made[kind].size);
     }
     if (!stale()) tell(run, turn, SL_PROOF_DONE, 0, 0);
 }
@@ -229,11 +238,12 @@ void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe 
     NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
     NSMutableData *as = [NSMutableData dataWithBytes:r length:sizeof *r];
     [as appendData:steps];
+    [as appendBytes:(uint32_t[]){w, h} length:8];
     SLHeld *held = sl_hold(image, r);
     BOOL (^stale)(void) = ^BOOL { return !live(run) || atomic_load(&g_try) != turn; };
     dispatch_async(trying(), ^{
         if (stale()) return;
-        if (g_drawn && g_drawn_run == run && g_drawn_of == image && CGImageGetWidth(g_drawn) == w && CGImageGetHeight(g_drawn) == h && [g_drawn_as isEqual:as]) { weigh(run, turn, f); return; }
+        if ([g_drawn_as isEqual:as]) { weigh(run, turn, f, stale); return; }
         // A size being typed changes with every key.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (g_drawn ? 200 : 0) * NSEC_PER_MSEC), trying(), ^{
             if (stale()) return;
@@ -245,12 +255,9 @@ void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe 
                     if (stale()) { CGImageRelease(picture); return; }
                     forget();
                     g_drawn = picture;
-                    g_drawn_run = run;
-                    g_drawn_of = image;
                     g_drawn_as = as;
-                    g_sizes = [NSMutableDictionary new];
                     tell(run, turn, SL_PROOF_DRAWN, sl_image_adopt(picture), w | (uint64_t)h << 16);
-                    weigh(run, turn, f);
+                    weigh(run, turn, f, stale);
                 });
             });
         });

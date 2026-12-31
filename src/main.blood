@@ -616,8 +616,7 @@ priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs 
     } catch { e => {
         log("save dialog: $e")
         s.dialog = .None
-        s.end_proof()
-        s.todo.push(.ExportStop)
+        s.stop_export()
         s.to_say = "The dialog for choosing a folder couldn’t be opened. Nothing was exported."
     } }
 }
@@ -640,9 +639,7 @@ priv fn proof_make(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.
     if p == 0 { return }
     let (g, edit) = s.proof_geometry()
     let (w, h) = s.out.fitted(g)
-    // The repairs only have to be laid over it once.
-    let look = if s.out.proof.mended { l.find(mut d, edit) } else { l.ready(mut d, p, edit, false) }
-    s.out.proof.mended = true
+    let look = l.ready(mut d, p, edit, false)
     Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), w, h, s.out.file_format())
 }
 
@@ -1544,7 +1541,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         }
         // As a message, so that what it says goes away again after a while.
         if s.named is .Some(_) { let _ = r.send(mut s, ui.app.MAIN, .PresetNamed, on) }
-        if s.out.over {
+        if s.out.over() {
             // A single photo is named after its file, which may have got a number.
             if s.out.done == 1 && s.out.keys.len() == 1 {
                 let parts = std.text.split(export_path(), "/")
@@ -1625,11 +1622,10 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
                 if settled == 61 { log("update: ${s.update.version} ${s.update.stage} ${s.update.why}") }
             }
             if settled == 30 { log("scene ready") }
-            // These also wait for a model, or for the files in the export dialog.
             if settled == scene_wait(scene) {
                 let done = false
                 // There may be no finished frame to take right now.
-                if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 && (!(s.dialog is .Export) || s.out.running || s.out.proof.done) } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
+                if scene_ready(s, scene) { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
                 if done { return 0 }
                 settled -= 1
             }

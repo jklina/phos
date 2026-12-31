@@ -113,7 +113,7 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             }
         }
         let busy = s.desk.mending && s.desk.fixing != 0
-        let news = if s.desk.percent is .Some(n) { if n == 0 { "Getting the original from iCloud" } else { "Getting the original from iCloud, $n%" } }
+        let news = if s.desk.percent is .Some(n) { cloud_text(n) }
             else if s.desk.failed && s.desk.image != 0 && !busy { "The original couldn’t be downloaded. This is a smaller version." }
             else if busy { mending_text(s) }
             else if s.desk.mending && s.desk.mend_failed { "That couldn’t be repaired. Try again." }
@@ -128,6 +128,8 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
         }
     }
 }
+
+pub fn cloud_text(percent: u64) -> str { if percent == 0 { "Getting the original from iCloud" } else { "Getting the original from iCloud, $percent%" } }
 
 pub fn mending_text(s: State) -> str {
     if s.desk.steps_all == 0 { return "Repairing…" }

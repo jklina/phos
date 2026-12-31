@@ -24,7 +24,7 @@ priv fn panels(s: State) -> Vec<ui.Id> {
     let page = all.child("page")
     if !(s.dialog is .None) {
         let panel = all.child("dialog").child("center").child("panel")
-        return [if s.dialog is .Export { panel.child("both").child("side").child("choices") } else { panel.child("list") }]
+        return [panel.child("both").child("side").child("choices"), panel.child("list")]
     }
     match s.screen {
         .Library => [page.child("body").child("panes").child("side"), page.child("body").child("side"), page.child("body").child("panes").child("info")]

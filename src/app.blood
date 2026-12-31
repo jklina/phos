@@ -1194,13 +1194,7 @@ pub fn State.set_access(mut s: State, status: u32) {
 /// Access was taken away: finish what was going on, and go back to the first screen.
 priv fn State.shut(mut s: State) {
     s.wrap_up()
-    s.end_proof()
-    if s.out.running || s.dialog is .Export {
-        s.out.running = false
-        s.out.over = false
-        s.out.run = 0
-        s.todo.push(.ExportStop)
-    }
+    if s.out.running || s.dialog is .Export { s.stop_export() }
     s.todo.push(.SavePrefs)
     s.dialog = .None
     s.menu = .None
