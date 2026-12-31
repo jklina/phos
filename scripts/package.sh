@@ -1,6 +1,6 @@
 #!/bin/sh
-# Makes build/share/Phos.zip, a copy for someone else's Mac (Apple silicon, macOS 15 or later). It leaves
-# build/Phos.app alone, which may be open. Without Generate in Repair: that needs an 8 GB model.
+# Makes build/share/Phos.zip, the download on GitHub Releases, for any Mac with Apple silicon and macOS 15 or
+# later. It leaves build/Phos.app alone, which may be open. Without Generate in Repair: that needs an 8 GB model.
 # The app isn't notarized by Apple, so the first time macOS has to be told to open it; the note in the zip
 # says how. PHOS_SIGN_ID picks the certificate, as in run.sh.
 set -eu
@@ -20,6 +20,7 @@ cp native/Info.plist "$app/Contents/Info.plist"
 cp native/Phos.icns "$app/Contents/Resources/"
 for m in depth search repair face pet; do cp -R "native/$m-model/" "$app/Contents/Resources/"; done
 cp native/share-note.txt "$to/Phos/Read me first.txt"
+cp LICENSE "$to/Phos/License.txt"
 xattr -cr "$app"
 
 id=${PHOS_SIGN_ID:-$(security find-identity -v -p codesigning | awk '/^ *1\)/ {print $2}')}

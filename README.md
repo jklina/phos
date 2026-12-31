@@ -8,7 +8,9 @@ Phos opens the Apple Photos library you already have and works like a small Ligh
 
 It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a thin layer of Objective-C and Metal for the Mac parts.
 
-> **Early days.** Phos is a personal project at version 0.1. It works, but there is no ready-made download, and it is tied to one exact version of Blood.
+**[Download Phos for Mac](https://github.com/jklina/phos/releases/latest/download/Phos.zip)** · [Website](https://jklina.github.io/phos/)
+
+> **Early days.** Phos is a personal project at version 0.1, and building it needs one exact version of Blood.
 
 ## What it does
 
@@ -28,6 +30,17 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 | Before | Low clouds at 50 |
 |---|---|
 | ![A mountain lake at sunrise](site/img/lake.jpg) | ![The same lake with clouds in the valley](site/img/lake-clouds.jpg) |
+
+## Install it
+
+You need a Mac with Apple silicon and macOS 15 or later. Phos isn't approved by Apple, which takes a paid membership, so macOS blocks it the first time:
+
+1. Unzip [the download](https://github.com/jklina/phos/releases/latest/download/Phos.zip), and drag Phos into your Applications folder.
+2. Open it. When macOS says it can't check the app, click **Done**.
+3. Go to System Settings › Privacy & Security, scroll down to the message about Phos, and click **Open Anyway**.
+4. Allow access to your photos when Phos asks.
+
+The download doesn't update itself. It has everything but *Generate* in Repair, which you get by building Phos yourself.
 
 ## Build it
 
