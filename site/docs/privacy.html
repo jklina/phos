@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI, privacy and your data – Phos documentation</title>
+<meta name="description" content="Connect an AI app, see what leaves your Mac, and know where Phos keeps your work.">
+<meta name="theme-color" content="#141414"><link rel="icon" type="image/png" href="../img/icon.png">
+<link rel="stylesheet" href="docs.css"></head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top"><nav class="in" aria-label="Main"><a href="../index.html"><img src="../img/icon.png" alt="" width="40" height="40">Phos</a><a href="index.html">Docs</a><a href="../index.html#get">Download</a><a class="hide" href="https://github.com/jklina/phos">GitHub</a></nav></header>
+<div class="in page">
+<nav class="side" aria-label="Documentation"><ul>
+<li><a href="index.html">Getting started</a></li>
+<li><a href="library.html">The Library</a></li>
+<li><a href="events.html">Events, people and pets</a></li>
+<li><a href="import.html">Import photos</a></li>
+<li><a href="edit.html">Edit photos</a></li>
+<li><a href="presets.html">Presets and export</a></li>
+<li><a href="privacy.html" aria-current="page">AI, privacy and your data</a></li>
+<li><a href="help.html">Shortcuts and help</a></li>
+</ul></nav>
+<main id="content" tabindex="-1">
+<h1>AI, privacy and your data</h1>
+<p class="lead">There’s no account and no Phos cloud. Search, faces, depth and repairs all run on your Mac.</p>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+<li><a href="#leaves">What leaves your Mac</a></li>
+<li><a href="#library">What Phos changes in Apple Photos</a></li>
+<li><a href="#ai">Connect an AI app</a></li>
+<li><a href="#can">What it can and can’t do</a></li>
+<li><a href="#undo">Undo what an AI did</a></li>
+<li><a href="#data">Where your work is kept</a></li>
+<li><a href="#backup">Back it up</a></li>
+</ul></nav>
+<h2 id="leaves"><a href="#leaves">What leaves your Mac</a></h2>
+<ul>
+<li><b>The update check.</b> Phos asks GitHub which version is newest. It sends nothing about you or your photos. You can <a href="index.html#updates">switch it off</a>.</li>
+<li><b>What an AI app looks at,</b> if you connect one that runs in the cloud. See below.</li>
+</ul>
+<p>iCloud Photos works as it always does. When you open or export a photo that’s only in iCloud, Apple Photos downloads it.</p>
+<h2 id="library"><a href="#library">What Phos changes in Apple Photos</a></h2>
+<p>Only what you ask for:</p>
+<ul>
+<li>It adds photos you drop on the window or import from a camera.</li>
+<li>It moves photos to Recently Deleted when you delete archived ones or a whole event. macOS asks you first.</li>
+</ul>
+<p>Stars, titles, tags, albums and edits you make in Phos don’t appear in Apple Photos.</p>
+<h2 id="ai"><a href="#ai">Connect an AI app</a></h2>
+<p>An AI app on your Mac can find, sort and edit photos for you, if it supports MCP. This is off until you turn it on.</p>
+<ol>
+<li>Choose <b>AI Access…</b> in the Phos menu.</li>
+<li>Click <b>Turn on</b>.</li>
+<li>Click <b>Copy prompt</b> and paste it into your AI app. It tells the app how to connect.</li>
+</ol>
+<p>Then ask for something, such as “give my best lake photos five stars” or “make the last ten photos a bit warmer”.</p>
+<figure class="small"><img class="shot" src="img/ai.jpg" width="800" height="1209" loading="lazy" alt="The AI access dialog, with a list of what an AI app did and buttons to undo it"></figure>
+<h2 id="can"><a href="#can">What it can and can’t do</a></h2>
+<div class="cols"><div><h3>It can</h3><ul><li>search and look at photos, as small copies</li><li>change titles, stars, flags, favorites and tags</li><li>archive photos and fill Phos albums</li><li>edit photos</li></ul></div><div><h3>It can’t</h3><ul><li>delete or export anything</li><li>change your Apple Photos library</li><li>see the names of people and pets, or faces Phos found</li><li>see events, cameras or shared albums</li><li>repair photos</li></ul></div></div>
+<p>A photo it looks at can of course show a face. And if the AI runs in the cloud, that photo goes to the company behind it.</p>
+<h2 id="undo"><a href="#undo">Undo what an AI did</a></h2>
+<p>The AI access dialog lists what was done. Click <b>Undo</b> next to a change, or <b>Undo all AI changes</b>. <b>Turn off</b> ends the access.</p>
+<h2 id="data"><a href="#data">Where your work is kept</a></h2>
+<p>Everything you do in Phos is in one folder in your home folder:</p>
+<pre><code>~/Library/Application Support/Phos</code></pre>
+<p>To see it, choose Go to Folder… in Finder’s Go menu and paste that line. It holds your edits, stars, titles, tags, albums, presets and the names of people and pets. The photos themselves stay in Apple Photos.</p>
+<h2 id="backup"><a href="#backup">Back it up</a></h2>
+<p>Phos has no backup of its own. Time Machine includes this folder unless you left it out. To copy it by hand, quit Phos first, then copy the whole folder.</p>
+<p>Back up your Apple Photos library as well. One is no use without the other.</p>
+<p>Your edits can’t be moved to another Mac yet. If a photo has to outlast Phos, <a href="presets.html#export">export it</a>.</p>
+<nav class="more" aria-label="Previous and next page"><a href="presets.html" rel="prev"><span>Previous</span>Presets and export</a><a class="next" href="help.html" rel="next"><span>Next</span>Shortcuts and help</a></nav>
+</main></div>
+<footer><div class="in"><p>Phos is an independent project, not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.</p><p>The photos shown are stock photos from Unsplash and Pexels. <a href="../index.html">About Phos</a> · <a href="https://github.com/jklina/phos">Source on GitHub</a></p></div></footer>
+</body></html>

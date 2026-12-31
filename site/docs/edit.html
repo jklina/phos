@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Edit photos – Phos documentation</title>
+<meta name="description" content="Sliders, crop, depth light, fog, lamps and light rays, and removing things with Repair.">
+<meta name="theme-color" content="#141414"><link rel="icon" type="image/png" href="../img/icon.png">
+<link rel="stylesheet" href="docs.css"></head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top"><nav class="in" aria-label="Main"><a href="../index.html"><img src="../img/icon.png" alt="" width="40" height="40">Phos</a><a href="index.html">Docs</a><a href="../index.html#get">Download</a><a class="hide" href="https://github.com/jklina/phos">GitHub</a></nav></header>
+<div class="in page">
+<nav class="side" aria-label="Documentation"><ul>
+<li><a href="index.html">Getting started</a></li>
+<li><a href="library.html">The Library</a></li>
+<li><a href="events.html">Events, people and pets</a></li>
+<li><a href="import.html">Import photos</a></li>
+<li><a href="edit.html" aria-current="page">Edit photos</a></li>
+<li><a href="presets.html">Presets and export</a></li>
+<li><a href="privacy.html">AI, privacy and your data</a></li>
+<li><a href="help.html">Shortcuts and help</a></li>
+</ul></nav>
+<main id="content" tabindex="-1">
+<h1>Edit photos</h1>
+<p class="lead">Press <kbd>E</kbd> or double-click a photo to edit it. Everything is saved as you go, and the original is never changed.</p>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+<li><a href="#sliders">Sliders</a></li>
+<li><a href="#compare">Compare and zoom</a></li>
+<li><a href="#undo">Undo and start over</a></li>
+<li><a href="#crop">Crop and straighten</a></li>
+<li><a href="#depth">Light and depth</a></li>
+<li><a href="#repair">Repair</a></li>
+<li><a href="#copy">Copy edits to other photos</a></li>
+</ul></nav>
+<p>Phos starts from the photo as it looks in Apple Photos, including edits you made there. If the original is only in iCloud, Photos downloads it.</p>
+<h2 id="sliders"><a href="#sliders">Sliders</a></h2>
+<p>The controls are on the right, in sections you can open and close. You can also click a number and type. Double-click a slider’s name to reset it.</p>
+<dl><div><dt>Light</dt><dd>Exposure, contrast, highlights, shadows, whites and blacks</dd></div><div><dt>Color</dt><dd>Temperature, tint, vibrance and saturation</dd></div><div><dt>Look</dt><dd>A .cube file you imported, and how strong it is</dd></div><div><dt>Curve</dt><dd>Click to add a point, drag to move it, double-click to remove it</dd></div><div><dt>Color mixer</dt><dd>Hue, saturation and brightness for each of eight colors</dd></div><div><dt>Toning</dt><dd>A color for the shadows and one for the highlights</dd></div><div><dt>Depth light, Fog, Lamp, Light rays</dt><dd>See <a href="#depth">light and depth</a></dd></div><div><dt>Detail and effects</dt><dd>Clarity, dehaze, sharpening, noise reduction, vignette and grain</dd></div></dl>
+<h2 id="compare"><a href="#compare">Compare and zoom</a></h2>
+<p><b>Original</b> (<kbd>\</kbd>) shows the photo without your edits. <b>Compare</b> shows before and after side by side; drag the line between them.</p>
+<p>Zoom with the slider, a pinch, or <kbd>⌘+</kbd> and <kbd>⌘−</kbd>. Drag the photo to move around.</p>
+<h2 id="undo"><a href="#undo">Undo and start over</a></h2>
+<p><kbd>⌘Z</kbd> undoes and <kbd>⇧⌘Z</kbd> redoes. <b>History</b>, at the end of the sections, lists the steps for this photo. Click one to go back to it. The last 200 are kept, even after you quit.</p>
+<p><b>Reset</b> removes all edits from the photo.</p>
+<h2 id="crop"><a href="#crop">Crop and straighten</a></h2>
+<p>Press <kbd>R</kbd> or click <b>Crop</b>. Drag the corners, or drag inside to move the frame. <b>Shape</b> keeps it square, 3:2 and so on. <b>Straighten</b> turns the photo a little, and <b>Rotate</b> and <b>Flip</b> do the rest.</p>
+<p>Click <b>Done</b> or press <kbd>Return</kbd> to keep the crop, or <kbd>Esc</kbd> to leave it as it was. You can change it again later.</p>
+<figure><img class="shot" src="img/crop.jpg" width="2000" height="1235" loading="lazy" alt="Cropping a photo of a lake, with shape, straighten, rotate and flip below it"><figcaption>Cropping, with the shape and angle below the photo.</figcaption></figure>
+<h2 id="depth"><a href="#depth">Light and depth</a></h2>
+<p>Phos estimates how far away everything in a photo is. That takes a few seconds the first time you use one of these.</p>
+<ul>
+<li><b>Depth light</b> changes brightness and warmth separately for what’s near and what’s far. <b>Reach</b> and <b>Softness</b> set where one becomes the other.</li>
+<li><b>Fog</b> adds mist that thickens with distance, and low clouds.</li>
+<li><b>Lamp</b> puts a light in the scene. Drag the ring on the photo to place it.</li>
+<li><b>Light rays</b> lets light fall in from the brightest part of the photo. Drag the ring to move the light, or click <b>Use the photo’s light</b> to go back.</li>
+</ul>
+<figure><img class="shot" src="img/depth.jpg" width="2000" height="1235" loading="lazy" alt="Compare with depth light: on the right side of the line the mountains are darker and the boathouse is brighter"><figcaption>Depth light in Compare: darker mountains, a brighter boathouse.</figcaption></figure>
+<p>It’s an estimate. Glass, mirrors, thin branches and hair can come out wrong when a slider is far up. On some photos it doesn’t work at all, and Phos says so.</p>
+<h2 id="repair"><a href="#repair">Repair</a></h2>
+<p>Repair removes things from a photo.</p>
+<ol>
+<li>Press <kbd>Q</kbd> or click <b>Repair</b>.</li>
+<li>Brush over the thing and its shadow. For something large, draw a ring around it.</li>
+<li>Let go, and Phos fills it in.</li>
+</ol>
+<p><kbd>[</kbd> and <kbd>]</kbd> change the brush size. In the list on the right, <b>Remove</b> takes a repair away again. <kbd>Return</kbd> or <kbd>Esc</kbd> closes the tool.</p>
+<figure><img class="shot" src="img/repair.jpg" width="2000" height="1235" loading="lazy" alt="Repair: a tray with one coffee cup, a round brush on the photo and a list with one repair"><figcaption>Repair, after removing a second cup from the tray.</figcaption></figure>
+<p>There are two ways to fill in:</p>
+<ul>
+<li><b>Quick</b> takes about a second. It’s for dust, wires and small spots, and larger things come out smeared.</li>
+<li><b>Generate</b> makes up what could be behind larger things. It takes about 25 seconds on an M5 Pro. If you don’t like the result, click <b>Try again</b> or press <kbd>T</kbd>.</li>
+</ul>
+<p><b>Generate</b> isn’t in the download. It needs a copy you <a href="https://github.com/jklina/phos#build-it">build yourself</a>, a Mac with 24 GB of memory and another 8 GB download. Without it, Repair uses Quick.</p>
+<h2 id="copy"><a href="#copy">Copy edits to other photos</a></h2>
+<p>Press <kbd>⌘C</kbd> on an edited photo, select others, and press <kbd>⌘V</kbd>. Crop, rotation and repairs aren’t copied, as they belong to one photo.</p>
+<p>To keep edits for later, click <b>Save as preset</b>.</p>
+<nav class="more" aria-label="Previous and next page"><a href="import.html" rel="prev"><span>Previous</span>Import photos</a><a class="next" href="presets.html" rel="next"><span>Next</span>Presets and export</a></nav>
+</main></div>
+<footer><div class="in"><p>Phos is an independent project, not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.</p><p>The photos shown are stock photos from Unsplash and Pexels. <a href="../index.html">About Phos</a> · <a href="https://github.com/jklina/phos">Source on GitHub</a></p></div></footer>
+</body></html>

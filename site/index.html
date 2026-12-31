@@ -42,7 +42,7 @@ footer{border-top:1px solid var(--line);padding-block:34px 48px;font-size:15px;c
 @media(max-width:560px){.list{grid-template-columns:minmax(0,1fr);gap:24px}nav .hide{display:none}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style></head><body>
-<nav aria-label="Main"><div class="in"><a href="#top"><img src="img/icon.png" alt="" width="40" height="40">Phos</a><a class="hide" href="#features">Features</a><a href="#get">Download</a><a href="https://github.com/jklina/phos">GitHub</a></div></nav>
+<nav aria-label="Main"><div class="in"><a href="#top"><img src="img/icon.png" alt="" width="40" height="40">Phos</a><a class="hide" href="#features">Features</a><a href="docs/index.html">Docs</a><a href="#get">Download</a><a href="https://github.com/jklina/phos">GitHub</a></div></nav>
 <header class="hero" id="top"><canvas id="sun" aria-hidden="true"></canvas><div class="in"><h1>Let’s tame that photo pile.</h1>
 <p class="lead">Sort, search, rate and edit your Apple Photos library, all in one Mac app. Crooked horizons welcome.</p>
 <div class="go"><a class="btn main" href="https://github.com/jklina/phos/releases/latest/download/Phos.zip">Download for Mac</a><a class="btn" href="https://github.com/jklina/phos">View on GitHub</a></div>
@@ -72,7 +72,7 @@ cd phos
 scripts/run.sh</code></pre><p>That gets the models it needs, builds Phos and opens it. <a href="https://github.com/jklina/phos#build-it">Full instructions</a></p></div>
 <ul><li>A Mac with Apple silicon and macOS 15 or later</li><li>Xcode, or its Command Line Tools, 16.3 or later</li><li>About 550 MB of model downloads on the first build</li><li>For Generate only: 24 GB of memory and another 8 GB download</li></ul></div></div></section>
 </main>
-<footer><div class="in"><p>Phos is an independent project, not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.</p><p>The photos shown are stock photos from Unsplash and Pexels, by Dajana Reçi, Ryan Zazueta, Daiji Umemoto, Manuel Sechi, Raul Ling and others. <a href="https://github.com/jklina/phos">Source on GitHub</a></p></div></footer>
+<footer><div class="in"><p>Phos is an independent project, not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.</p><p>The photos shown are stock photos from Unsplash and Pexels, by Dajana Reçi, Ryan Zazueta, Daiji Umemoto, Manuel Sechi, Raul Ling and others. <a href="docs/index.html">Documentation</a> · <a href="https://github.com/jklina/phos">Source on GitHub</a></p></div></footer>
 <script>{
 const $=i=>document.getElementById(i),cmp=$('cmp');
 $('wipe').addEventListener('input',e=>cmp.style.setProperty('--x',e.target.value+'%'));

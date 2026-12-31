@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Presets and export – Phos documentation</title>
+<meta name="description" content="Apply presets to one photo or many, import Lightroom presets and LUTs, and save photos as JPEG or PNG.">
+<meta name="theme-color" content="#141414"><link rel="icon" type="image/png" href="../img/icon.png">
+<link rel="stylesheet" href="docs.css"></head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="top"><nav class="in" aria-label="Main"><a href="../index.html"><img src="../img/icon.png" alt="" width="40" height="40">Phos</a><a href="index.html">Docs</a><a href="../index.html#get">Download</a><a class="hide" href="https://github.com/jklina/phos">GitHub</a></nav></header>
+<div class="in page">
+<nav class="side" aria-label="Documentation"><ul>
+<li><a href="index.html">Getting started</a></li>
+<li><a href="library.html">The Library</a></li>
+<li><a href="events.html">Events, people and pets</a></li>
+<li><a href="import.html">Import photos</a></li>
+<li><a href="edit.html">Edit photos</a></li>
+<li><a href="presets.html" aria-current="page">Presets and export</a></li>
+<li><a href="privacy.html">AI, privacy and your data</a></li>
+<li><a href="help.html">Shortcuts and help</a></li>
+</ul></nav>
+<main id="content" tabindex="-1">
+<h1>Presets and export</h1>
+<p class="lead">A preset is a set of edits you can use again. When a photo is done, export makes a new file of it.</p>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul>
+<li><a href="#apply">Apply a preset</a></li>
+<li><a href="#own">Make your own</a></li>
+<li><a href="#import">Import presets and LUTs</a></li>
+<li><a href="#export">Export photos</a></li>
+<li><a href="#metadata">What’s in the exported file</a></li>
+</ul></nav>
+<h2 id="apply"><a href="#apply">Apply a preset</a></h2>
+<ol>
+<li>Press <kbd>D</kbd> or click <b>Presets</b>.</li>
+<li>Click a preset to see it on your photo. <b>Strength</b> sets how much of it you get.</li>
+<li>Select more photos in the strip below if you like.</li>
+<li>Click the <b>Apply</b> button.</li>
+</ol>
+<p>A preset replaces the photo’s other settings, but not its crop or repairs. <b>Undo</b> in the message takes it back from all photos at once.</p>
+<p>Phos comes with 16 presets, in Color, Film, Black and white, and Mood. <b>Show</b> picks which ones you see.</p>
+<h2 id="own"><a href="#own">Make your own</a></h2>
+<p>Edit a photo, then click <b>Save as preset</b>. It appears under <b>My presets</b>. Right-click it to rename or delete it. Photos you used it on keep their edits.</p>
+<h2 id="import"><a href="#import">Import presets and LUTs</a></h2>
+<p>Choose <b>Import Presets and Looks…</b> in the File menu (<kbd>⌘I</kbd>), or drop the files on the window.</p>
+<ul>
+<li><b>Lightroom presets (.xmp)</b> go to <b>Imported presets</b>. The mood is close but not exactly the same. Phos lists what it left out, such as masks, texture and lens corrections.</li>
+<li><b>LUTs (.cube)</b> go to <b>Looks</b>. A look goes on top of the photo’s settings and doesn’t replace them. LUTs made for log video footage look wrong on photos.</li>
+</ul>
+<p>Older .lrtemplate files don’t work. Export them from Lightroom as .xmp first. A file can be up to 80 MB.</p>
+<h2 id="export"><a href="#export">Export photos</a></h2>
+<ol>
+<li>Select one or more photos and press <kbd>⌘E</kbd>.</li>
+<li>Choose <b>JPEG</b> or <b>PNG</b>, and how long the long edge should be. Small photos aren’t made larger.</li>
+<li>For JPEG, set the quality. 90% is a good place to start.</li>
+<li>Click <b>Export</b> and choose where to save.</li>
+</ol>
+<figure class="small"><img class="shot" src="img/export.jpg" width="800" height="600" loading="lazy" alt="The export dialog with format, long edge and quality"></figure>
+<p>If a photo is only in iCloud, it’s downloaded first. Phos never replaces a file that’s already there; it adds a number to the name instead.</p>
+<h2 id="metadata"><a href="#metadata">What’s in the exported file</a></h2>
+<p>Your edits, and the date the photo was taken. Everything else is left out, including the location and the camera. Colors are saved as sRGB, which looks right nearly everywhere.</p>
+<nav class="more" aria-label="Previous and next page"><a href="edit.html" rel="prev"><span>Previous</span>Edit photos</a><a class="next" href="privacy.html" rel="next"><span>Next</span>AI, privacy and your data</a></nav>
+</main></div>
+<footer><div class="in"><p>Phos is an independent project, not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.</p><p>The photos shown are stock photos from Unsplash and Pexels. <a href="../index.html">About Phos</a> · <a href="https://github.com/jklina/phos">Source on GitHub</a></p></div></footer>
+</body></html>
