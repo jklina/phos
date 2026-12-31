@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phos, a photo editor for your Apple Photos library</title>
+<meta name="description" content="Phos is a Mac app that sorts, searches, rates and edits the photos in your Apple Photos library. Your originals are never changed, and everything runs on your Mac.">
+<meta property="og:title" content="Phos"><meta property="og:description" content="Sort, search, rate and edit your Apple Photos library, all in one place.">
+<meta property="og:image" content="https://jklina.github.io/phos/img/edit.jpg"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#141414"><link rel="icon" type="image/png" href="img/icon.png">
+<style>
+:root{color-scheme:dark;--bg:#141414;--up:#1f1f1f;--ink:#f6f3ee;--soft:#bdbbb7;--line:#323232;--warm:#ff8a3d;--cool:#5f8bff}
+*{box-sizing:border-box;min-width:0}html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+img{display:block;max-width:100%;height:auto}a{color:inherit;text-underline-offset:4px}p{margin:0}
+.in{max-width:1240px;margin:auto;padding-inline:max(20px,4vw)}
+h1,h2{letter-spacing:-.025em;line-height:1.06;font-weight:700;margin:0;text-wrap:balance}h1{font-size:clamp(42px,6vw,76px)}h2{font-size:clamp(31px,4vw,50px)}
+h3{font-size:19px;margin:0 0 6px}.lead{font-size:clamp(18px,1.6vw,21px);color:var(--soft);max-width:33em}
+:focus-visible{outline:2px solid #fff;outline-offset:4px;border-radius:6px}
+nav{position:absolute;inset:0 0 auto;z-index:2}nav .in{display:flex;align-items:center;gap:26px;padding-block:16px}
+nav a{text-decoration:none;min-height:44px;display:flex;align-items:center}nav a:hover{text-decoration:underline}nav a:first-child{font-weight:700;font-size:19px;gap:10px;margin-right:auto}nav img{width:40px}
+.hero{position:relative;min-height:min(860px,94svh);display:grid;align-items:center;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.hero .in{position:relative;width:100%;padding-block:110px 70px}.hero .lead{margin:24px 0 32px;max-width:25em;color:#dcdad6}.hero h1{max-width:8.2em}
+.go{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 24px;border-radius:9px;font-weight:600;text-decoration:none;background:#2d2d2d}.btn:hover{background:#3a3a3a}
+.main{background:var(--ink);color:#141414;box-shadow:-2px 0 0 var(--warm),2px 0 0 var(--cool)}.main:hover{background:#fff}
+.need{font-size:15px;color:var(--soft);margin-top:18px}
+.shot{border-radius:12px;border:1px solid var(--line);width:100%}
+section{padding-block:clamp(56px,8vw,112px)}.up{background:var(--up)}
+.head{display:grid;gap:16px;margin-bottom:36px}
+.cmp{position:relative;border-radius:12px;overflow:hidden;aspect-ratio:1600/955;--x:50%}
+.cmp img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.cmp .was{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+.cmp::after{content:"";position:absolute;inset:0 auto 0 var(--x);width:3px;margin-left:-1.5px;background:var(--ink);box-shadow:-2px 0 0 var(--warm),2px 0 0 var(--cool);pointer-events:none}
+.cmp input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}.cmp:has(:focus-visible){outline:3px solid #fff;outline-offset:4px}
+.tabs{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}.tabs button{font:inherit;font-weight:600;color:var(--ink);background:#2d2d2d;border:2px solid transparent;border-radius:9px;min-height:46px;padding:0 18px;cursor:pointer}.tabs [aria-pressed=true]{border-color:#d0d0d0;background:#3a3a3a}
+.cap{color:var(--soft);margin-top:14px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.75fr);gap:clamp(28px,5vw,72px);align-items:center}.two p{color:var(--soft);margin-top:18px}
+.list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:34px 44px}.list p{color:var(--soft)}
+.big{font-size:clamp(24px,2.7vw,34px);line-height:1.32;letter-spacing:-.015em;max-width:27em}.big+p{margin-top:22px;color:var(--soft);max-width:42em}
+pre{background:#0c0c0c;border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:0 0 20px;overflow-x:auto;font:15px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace}
+.build{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:clamp(28px,4vw,60px)}ul{margin:0;padding-left:1.1em;color:var(--soft)}li+li{margin-top:9px}
+footer{border-top:1px solid var(--line);padding-block:34px 48px;font-size:15px;color:var(--soft)}footer p+p{margin-top:10px}footer p{max-width:62em}
+@media(max-width:860px){.two,.build{grid-template-columns:minmax(0,1fr)}.list{grid-template-columns:repeat(2,minmax(0,1fr))}.hero{align-items:end;min-height:92svh}.hero .in{padding-block:min(96vw,48svh) 44px}}
+@media(max-width:560px){.list{grid-template-columns:minmax(0,1fr);gap:24px}nav .hide{display:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style></head><body>
+<nav aria-label="Main"><div class="in"><a href="#top"><img src="img/icon.png" alt="" width="40" height="40">Phos</a><a class="hide" href="#features">Features</a><a href="#build">Build it</a><a href="https://github.com/jklina/phos">GitHub</a></div></nav>
+<header class="hero" id="top"><canvas id="sun" aria-hidden="true"></canvas><div class="in"><h1>Let’s tame that photo pile.</h1>
+<p class="lead">Sort, search, rate and edit your Apple Photos library, all in one Mac app. Crooked horizons welcome.</p>
+<div class="go"><a class="btn main" href="https://github.com/jklina/phos">View on GitHub</a><a class="btn" href="#build">Build it</a></div>
+<p class="need">For Macs with Apple silicon and macOS 15 or later. No ready-made download yet.</p></div></header>
+<main>
+<div class="in"><img class="shot" src="img/edit.jpg" width="2000" height="1235" alt="The Edit screen: a mountain lake with rays of light falling into the valley, and sliders for the rays on the right"></div>
+<section><div class="in"><div class="head"><h2>Add the weather you wish you’d had</h2><p class="lead">Phos works out how far away everything in a photo is, so clouds drift behind the boathouse and light falls between the peaks. Drag across the photo to compare.</p></div>
+<div class="tabs" role="group" aria-label="Effect"><button type="button" id="t-clouds" data-src="img/lake-clouds.jpg" data-alt="The lake with low clouds in the valley" aria-pressed="true">Low clouds</button><button type="button" id="t-rays" data-src="img/lake-rays.jpg" data-alt="The lake with rays of light from behind the mountains" aria-pressed="false">Light rays</button></div>
+<div class="cmp" id="cmp"><img id="now" src="img/lake-clouds.jpg" alt="The lake with low clouds in the valley"><img class="was" src="img/lake.jpg" alt="The same lake as it was photographed"><input id="wipe" type="range" min="0" max="100" value="50" aria-label="How much of the original to show"></div>
+<p class="cap">Original on the left, one slider moved on the right. Fog, a lamp you can place, and near and far brightness work the same way.</p></div></section>
+<section class="up" id="features"><div class="in two"><div><h2>Find the good ones</h2><p>Type “coffee” and see your coffees, without tagging anything. Phos also gathers people, pets, duplicates, similar shots and stray screenshots.</p><p>Give stars, pick or reject, and archive the rest. Then edit what’s left.</p></div><img class="shot" src="img/library.jpg" loading="lazy" width="2000" height="1235" alt="The Library: a grid of photos with stars, albums on the left and actions on the right"></div></section>
+<section><div class="in"><div class="head"><h2>A proper darkroom, minus the smell</h2></div><img class="shot" src="img/presets.jpg" loading="lazy" width="2000" height="1235" alt="The Presets screen: small previews of each preset next to a large photo" style="margin-bottom:48px"><div class="list" id="list">
+<div><h3>Light and color</h3><p>Exposure, curves, a color mixer, toning, sharpening, grain, crop and straighten.</p></div>
+<div><h3>Presets</h3><p>16 are built in. Import your own Lightroom .xmp presets and .cube looks, and apply them to many photos at once.</p></div>
+<div><h3>Repair</h3><p>Brush over something to remove it. Quick handles small spots; Generate makes up what could be behind larger things.</p></div>
+<div><h3>People and pets</h3><p>Name someone once and Phos finds their other photos. Cats and dogs too, with a little help from you.</p></div>
+<div><h3>Export</h3><p>JPEG or PNG at the size you choose, one photo or a whole selection.</p></div>
+<div><h3>Your AI app, if you like</h3><p>Phos has a local MCP server, off until you turn it on. An AI app can then find, sort and edit photos for you, and you can undo its changes.</p></div>
+</div></div></section>
+<section class="up"><div class="in"><p class="big">Your photos stay on your Mac. There’s no account and no cloud, and Phos’s models run on your own machine. Edits are kept by Phos, so your originals are never changed.</p><p>Phos touches your Apple Photos library in two cases, both started by you: photos you drop on the window are added, and archived photos you delete go to Recently Deleted, with macOS asking first. If you connect an AI app that runs in the cloud, the photos it looks at go to the company behind it. It never gets faces or names of people and pets.</p></div></section>
+<section id="build"><div class="in"><div class="head"><h2>Build it yourself</h2><p class="lead">Phos is an early project written in <a href="https://blood-lang.org">Blood</a>, a young language that still changes often. Install Blood 0.0.26 first; the README has the steps.</p></div>
+<div class="build"><div><pre><code>git clone https://github.com/jklina/phos.git
+cd phos
+scripts/run.sh</code></pre><p>That gets the models it needs, builds Phos and opens it. <a href="https://github.com/jklina/phos#build-it">Full instructions</a></p></div>
+<ul><li>A Mac with Apple silicon and macOS 15 or later</li><li>Xcode, or its Command Line Tools, 16.3 or later</li><li>About 550 MB of model downloads on the first build</li><li>For Generate only: 24 GB of memory and another 8 GB download</li></ul></div></div></section>
+</main>
+<footer><div class="in"><p>Phos is an independent project, not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.</p><p>The photos shown are stock photos from Unsplash and Pexels, by Dajana Reçi, Ryan Zazueta, Daiji Umemoto, Manuel Sechi, Raul Ling and others. <a href="https://github.com/jklina/phos">Source on GitHub</a></p></div></footer>
+<script>{
+const $=i=>document.getElementById(i),cmp=$('cmp');
+$('wipe').addEventListener('input',e=>cmp.style.setProperty('--x',e.target.value+'%'));
+for(const b of document.querySelectorAll('.tabs button'))b.addEventListener('click',()=>{$('now').src=b.dataset.src;$('now').alt=b.dataset.alt;for(const o of b.parentNode.children)o.setAttribute('aria-pressed',o===b)});
+// The app's own eclipse (native/render.m): light added up from its wavelengths, each bent a little differently.
+const c=$('sun'),gl=c.getContext('webgl',{antialias:false,alpha:false}),N=21;
+if(gl){
+const bell=(l,m,a,b)=>Math.exp(-.5*((l-m)/(l<m?a:b))**2),W=[],all=[0,0,0];
+for(let i=0;i<N;i++){const l=425+210*i/(N-1),x=1.056*bell(l,599.8,37.9,31)+.362*bell(l,442,16,26.7)-.065*bell(l,501.1,20.4,26.2),y=.821*bell(l,568.8,46.9,40.5)+.286*bell(l,530.9,16.3,31.1),z=1.217*bell(l,437,11.8,36)+.681*bell(l,459,26,13.8);
+const v=[3.2406*x-1.5372*y-.4986*z,-.9689*x+1.8758*y+.0415*z,.0557*x-.204*y+1.057*z].map(q=>Math.max(q,-.05));W.push(...v);v.forEach((q,k)=>all[k]+=q)}
+const F=`precision highp float;uniform vec2 mid,at;uniform float R;uniform vec3 waves[${N}];
+void main(){float k=278./R;vec2 d=(gl_FragCoord.xy-mid)*k,to=vec2(cos(at.x),sin(at.x));float r=length(d),side=pow((1.+dot(d,to)/max(r,.001))/2.,2.2),moon=278.-17.*(.6+.4*at.y);vec3 sum=vec3(0.);
+for(int i=0;i<${N};i++){float s=2.*float(i)/${N-1}.-1.,q=278.+s*(8.+16.*(1.-side))-r,past=length(d+to*29.7*at.y*(1.-s*.24))-moon;
+float v=exp(-max(q,0.)/(26.+60.*side))*sqrt(30./(max(q,0.)+10.))/(1.+exp(-clamp(q/(3.2+3.*(1.-side)),-40.,40.)));v*=(.2+2.8*side)/(1.+exp(-clamp(past/3.,-40.,40.)));
+v+=.2*exp(-max(-q,0.)/(26.+34.*side-10.*s))*pow(side,1.6)/(1.+exp(clamp(q/6.,-40.,40.)));sum+=v*waves[i];}
+sum=max(sum,0.)*1.5+.0070;float top=max(sum.r,max(sum.g,sum.b));vec3 c=sum/top*(1.-exp(-top));c+=(1.-c)*clamp((top-1.1)/2.6,0.,1.);
+c=mix(1.055*pow(c,vec3(1./2.4))-.055,c*12.92,step(c,vec3(.0031308)));gl_FragColor=vec4(c+(fract(sin(dot(gl_FragCoord.xy,vec2(12.9,78.2)))*43758.5)-.5)/255.,1.);}`;
+const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'],[gl.FRAGMENT_SHADER,F]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);gl.attachShader(p,h)}
+gl.linkProgram(p);
+if(gl.getProgramParameter(p,gl.LINK_STATUS)){
+gl.useProgram(p);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);const a=gl.getAttribLocation(p,'a');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
+const u=n=>gl.getUniformLocation(p,n);gl.uniform3fv(u('waves'),new Float32Array(W.map((q,i)=>q/all[i%3])));const uMid=u('mid'),uAt=u('at'),uR=u('R'),calm=matchMedia('(prefers-reduced-motion:reduce)');let seen=true,due=0,last=-99;
+const draw=ms=>{const w=c.clientWidth,h=c.clientHeight,k=Math.min(devicePixelRatio||1,1400/Math.max(w,h)),cw=Math.round(w*k),ch=Math.round(h*k);if(c.width!==cw||c.height!==ch){c.width=cw;c.height=ch}gl.viewport(0,0,cw,ch);
+const wide=w>860,t=calm.matches?0:ms/24000%1;gl.uniform2f(uMid,(wide?Math.min(w*.74,w/2+400):w*.5)*k,(wide?h*.5:h-Math.min(w*.5,h*.27)-34)*k);gl.uniform1f(uR,(wide?Math.min(h*.37,w*.235):Math.min(w*.37,h*.2))*k);
+gl.uniform2f(uAt,Math.PI/6-t*2*Math.PI,.75+.25*Math.cos(t*4*Math.PI));gl.drawArrays(gl.TRIANGLES,0,3)};
+const tick=ms=>{due=0;if(ms-last>30){last=ms;draw(ms)}if(seen&&!calm.matches)ask()},ask=()=>{if(!due)due=requestAnimationFrame(tick)};
+new IntersectionObserver(e=>{seen=e[0].isIntersecting;if(seen)ask()}).observe(c);new ResizeObserver(()=>{last=-99;ask()}).observe(c);calm.addEventListener('change',ask);draw(0);
+}}
+}</script></body></html>

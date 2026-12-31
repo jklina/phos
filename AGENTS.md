@@ -8,6 +8,7 @@ The app is built and in use. What it does is in the code and its tests; progress
 
 | Path | What it is | Read it |
 |---|---|---|
+| `README.md`, `site/` | For people who find the project on GitHub, and the website, a plain page that `.github/workflows/pages.yml` puts on GitHub Pages. Their pictures show stock photos only | When a feature people see changes |
 | `docs/notes.md` | Known gaps, decisions and defaults | First |
 | `docs/blood-notes.md` | Installing Blood, its limits met so far, and the native-code approach | Before writing Blood or native code |
 | `docs/design.md` | Colors, sizes, type | Before building any screen |

@@ -1,0 +1,111 @@
+<p align="center"><img src="site/img/icon.png" width="128" alt="The Phos icon, an eclipse whose light splits into colors"></p>
+<h1 align="center">Phos</h1>
+<p align="center">Sort, search, rate and edit your Apple Photos library, all in one Mac app.<br>Crooked horizons welcome.</p>
+
+![The Edit screen, with light rays falling over a mountain lake](site/img/edit.jpg)
+
+Phos opens the Apple Photos library you already have and works like a small Lightroom. Your originals are never changed: edits, ratings, albums and names are kept by Phos. Everything runs on your Mac, with no account and no cloud.
+
+It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a thin layer of Objective-C and Metal for the Mac parts.
+
+> **Early days.** Phos is a personal project at version 0.1. It works, but there is no ready-made download, and it is tied to one exact version of Blood.
+
+## What it does
+
+- **Organize.** Stars, picks and rejects, albums, tags, titles, and an archive for cleaning up.
+- **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
+- **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
+- **Light and weather.** Phos estimates how far away things are, so you can add light rays, low clouds, fog or a lamp, or brighten only what is near.
+- **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
+- **Presets.** 16 are built in, and you can import Lightroom `.xmp` presets and `.cube` looks.
+- **Export.** JPEG or PNG, one photo or many.
+- **AI access.** A local MCP server, off until you turn it on, lets an AI app find, sort and edit photos.
+
+| Library | Presets |
+|---|---|
+| ![The Library, a grid of photos with albums on the left](site/img/library.jpg) | ![The Presets screen, with a preview of each preset](site/img/presets.jpg) |
+
+| Before | Low clouds at 50 |
+|---|---|
+| ![A mountain lake at sunrise](site/img/lake.jpg) | ![The same lake with clouds in the valley](site/img/lake-clouds.jpg) |
+
+## Build it
+
+You need:
+
+- a Mac with Apple silicon and macOS 15 or later
+- Xcode, or its Command Line Tools, 16.3 or later
+- Blood 0.0.26
+- about 550 MB of downloads for the models, fetched on the first build
+
+**1. Install Blood** and switch to the version Phos uses. Newer ones may not build it.
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+less install.sh   # have a look before running it
+sh install.sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood toolchain use 0.0.26
+```
+
+**2. Get Phos, build it and open it.**
+
+```sh
+git clone https://github.com/jklina/phos.git
+cd phos
+scripts/run.sh
+```
+
+The app ends up in `build/Phos.app`. The first time, macOS asks for access to your photos; choose **Allow Full Access**.
+
+**Signing.** The script signs with the first code signing certificate it finds; Xcode makes a free one when you add your Apple Account. Without one, use `PHOS_SIGN_ID=- scripts/run.sh`. macOS may then ask for access to your photos again after every build.
+
+**Generate (optional).** The large model for Repair needs a Mac with 24 GB of memory and one more download of about 8 GB: `scripts/get-fill-model.sh`.
+
+### Try it without your own photos
+
+```sh
+scripts/run.sh -- -stock "$PWD/mockups/assets/stock.tsv"
+```
+
+### Test it
+
+```sh
+blood test --timeout=150
+blood check
+blood lint
+python3 scripts/check-mcp.py   # AI access, with the built app
+```
+
+## Privacy
+
+- Photos, faces and names stay on your Mac. The models run there too.
+- Phos changes your Apple Photos library in two cases only, both started by you: photos you drop on the window are added, and archived photos you delete go to Recently Deleted, with macOS asking first.
+- AI access is off by default. If you connect an AI app that runs in the cloud, the photos it looks at are sent to the company behind it. AI apps can't see faces, or the names of people and pets.
+
+## Finding your way around
+
+| Path | What is there |
+|---|---|
+| `src/` | The app in Blood: state, screens, edits, storage, and the tests |
+| `native/` | Objective-C and Metal: Photos access, the image engine, the models |
+| `scripts/` | Building, packaging, fetching models, drawing the icon |
+| `docs/` | [Design](docs/design.md), [image pipeline](docs/image-pipeline.md), [imports](docs/import.md), [known gaps and decisions](docs/notes.md), [notes on Blood](docs/blood-notes.md) |
+| `site/` | The website |
+
+Bug reports are welcome; please say which Mac and macOS version you have. Before changing code, read [AGENTS.md](AGENTS.md), which has the rules the project keeps. The first one is to never change someone's photo library.
+
+## Models and credits
+
+| Used for | Model | License |
+|---|---|---|
+| Depth | Depth Anything V2 Small, converted by Apple | [Apache 2.0](native/depth-model/Depth-LICENSE.txt) |
+| Search | MobileCLIP-S2 by Apple, word list from OpenAI's CLIP | [Apple's own terms, and MIT](native/Search-LICENSE.txt) |
+| People | AuraFace by fal | [Apache 2.0](native/Face-LICENSE.txt) |
+| Pets | DINOv2 Small by Meta, trained further for Phos | [Apache 2.0](native/pet-model/Pet-LICENSE.txt) |
+| Quick repair | LaMa | [Apache 2.0](native/Repair-LICENSE.txt) |
+| Generate | FLUX.2 klein 4B by Black Forest Labs | Apache 2.0 |
+
+The photos in the screenshots are stock photos from Unsplash and Pexels, listed in [`credits.json`](mockups/assets/stock/credits.json) and used under those sites' licenses.
+
+Phos is not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.
