@@ -145,6 +145,12 @@ pub fn Sight.fits(g: Sight, text: str, keys: [u32]) -> f32 {
     if n == 0 { 0.0 } else { sum / n.to_f32() }
 }
 
+/// Up to a thousand of the photos looked at, from all over the library.
+pub fn Sight.some(g: Sight) -> Vec<u32> {
+    let step = g.row_keys.len() / 1000 + 1
+    [g.row_keys[i] for i in 0..g.row_keys.len() if i % step == 0]
+}
+
 // ---- descriptions ----
 
 pub fn Sight.knows(g: Sight, text: str) -> bool {

@@ -177,3 +177,28 @@ test "AI apps can't find photos by who is in them" {
         }
     }
 }
+
+test "events are named after the people in them who have a name" {
+    let s = crowd()
+    // All ten on one afternoon: person 0 is in half of them, 1 in four and 2 in one.
+    let when: Vec<f64> = [if k == 0 { 0.0 } else { 1_780_300_800.0 + k.to_f64() * 60.0 } for k in 0u64..11]
+    s.take_times(when, Vec.filled<i32>(11, 20605))
+    assert s.events.list.len() == 1 && s.events.list[0].who.is_empty()
+    let dates = s.events.list[0].dates.clone()
+    let one = s.people.shown[0]
+    let two = s.people.shown[1]
+    s.source = .Person { id: one }
+    s.name_person("Anna", "anna")
+    assert s.events.list[0].title() == "Anna, $dates"
+    s.source = .Person { id: two }
+    s.name_person("Ben", "ben")
+    assert s.events.list[0].who == "Anna and Ben"
+    s.events.list[0].place = "Lisbon"
+    assert s.events.list[0].title() == "Anna and Ben in Lisbon" && s.events.list[0].plain() == "Lisbon, $dates"
+    s.events.list[0].subject = "Birthday party"
+    assert s.events.list[0].title() == "Birthday party with Anna and Ben"
+    s.events.list[0].subject = "Woman smiling"
+    assert s.events.list[0].title() == "Anna and Ben in Lisbon"
+    s.events.list[0].name = "Our day"
+    assert s.events.list[0].title() == "Our day"
+}

@@ -78,6 +78,8 @@ fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
     } else if scene == "paused" {
         s.sight.off = true
         s.sight.left = 18400
+    } else if scene == "looking" {
+        s.sight.left = s.mine * 2 / 5
     } else if scene == "search" {
         s.query = "BÝ"
     }

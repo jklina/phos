@@ -1,0 +1,42 @@
+/// How far Phos is with what it finds out about the photos by itself, for the marks in the sidebar.
+namespace phos
+
+/// Looking at photos comes first. Then faces and after them pets, while events get their names.
+@derive(Copy)
+pub enum Work { Sight, People, Pets, Events }
+
+@derive(Copy, Eq, Show)
+pub enum Pace { Done, Waits, Runs { done: u64, all: u64 } }
+
+/// Fewer photos or events than these aren't worth a mark, unless the work is paused.
+priv const FEW_PHOTOS: u64 = 50
+priv const FEW_EVENTS: u64 = 3
+
+priv fn paced(left: u64, all: u64, few: u64, off: bool) -> Pace {
+    if left == 0 || (left < few && !off) { .Done } else { .Runs { done: all - std.num.min(left, all), all } }
+}
+
+pub fn State.pace(s: State, step: Work) -> Pace {
+    let off = s.sight.off
+    let sight = if s.sight.broken { Pace.Done } else { paced(s.sight.left, s.mine, FEW_PHOTOS, off) }
+    if step is .Sight { return sight }
+    if step is .Events {
+        if s.sight.broken { return .Done }
+        let (left, all) = s.events.to_name()
+        let own = paced(left, all, FEW_EVENTS, off)
+        return if own is .Runs { .. } && sight is .Runs { .. } { .Waits } else { own }
+    }
+    let people = if s.people.finds.broken { Pace.Done } else { paced(s.people.finds.left, s.mine, FEW_PHOTOS, off) }
+    if step is .People { return if people is .Runs { .. } && sight is .Runs { .. } { .Waits } else { people } }
+    let pets = if s.pets.finds.broken { Pace.Done } else { paced(s.pets.finds.left, s.mine, FEW_PHOTOS, off) }
+    if pets is .Runs { .. } && (sight is .Runs { .. } || people is .Runs { .. }) { .Waits } else { pets }
+}
+
+/// What the line below the list is about: what it's called, how many are done, and of how many.
+pub fn State.at_work(s: State) -> Option<(str, u64, u64)> {
+    if s.pace(.Sight) is .Runs { done, all } { return .Some(("Preparing search", done, all)) }
+    if s.pace(.People) is .Runs { done, all } { return .Some(("Finding people", done, all)) }
+    if s.pace(.Pets) is .Runs { done, all } { return .Some(("Finding pets", done, all)) }
+    if s.pace(.Events) is .Runs { done, all } { return .Some(("Naming events", done, all)) }
+    .None
+}

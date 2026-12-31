@@ -50,6 +50,8 @@ pub struct Event {
     /// Given by the user, and found by looking at the photos.
     pub name: str = ""
     pub subject: str = ""
+    /// People the user named who are in many of its photos: "Anna and Ben".
+    pub who: str = ""
     /// "Tokyo" or empty, "November 8–9" and "November 8–9, 2026".
     pub place: str = ""
     pub dates: str = ""
@@ -309,7 +311,20 @@ pub fn Event.plain(e: Event) -> str { if e.place.is_empty() { e.dates.clone() } 
 pub fn Event.full(e: Event) -> str { if e.place.is_empty() { e.dated.clone() } else { "${e.place}, ${e.dated}" } }
 
 /// What it is called.
-pub fn Event.title(e: Event) -> str { if !e.name.is_empty() { e.name.clone() } else if !e.subject.is_empty() { e.subject.clone() } else { e.plain() } }
+pub fn Event.title(e: Event) -> str {
+    if !e.name.is_empty() { return e.name.clone() }
+    if e.who.is_empty() { return if e.subject.is_empty() { e.plain() } else { e.subject.clone() } }
+    if !e.subject.is_empty() && !about_people(e.subject) { return "${e.subject} with ${e.who}" }
+    if e.place.is_empty() { "${e.who}, ${e.dates}" } else { "${e.who} in ${e.place}" }
+}
+
+/// Words for people. A name with one of them says less than who they are, and "with" can't come twice.
+priv const PEOPLE_WORDS: [str; 32] = ["with", "person", "people", "woman", "women", "man", "men", "girl", "girls", "boy", "boys", "child", "children", "kid", "kids", "baby", "babies", "toddler", "couple", "family", "friend", "friends", "group", "portrait", "portraits", "selfie", "selfies", "lady", "guy", "mother", "father", "smiling"]
+
+fn about_people(name: str) -> bool {
+    for w in std.text.split_whitespace(name) { if (PEOPLE_WORDS.any { x => std.text.eq_ignore_ascii_case(x, w) }) { return true } }
+    false
+}
 
 /// Whether every word of `query` is in what it can be found by. Both are folded.
 pub fn Event.fits(e: Event, query: str) -> bool {
@@ -394,9 +409,43 @@ pub fn State.draw_events(mut s: State) {
     s.events.of = Vec.filled<u32>(s.at.len(), 0)
     for i in 0..list.len() { for k in list[i].keys { s.events.of[k.to_u64()] = i.to_u32() + 1 } }
     s.events.list = move list
+    s.tell_who()
     s.todo.push(.FoldEvents)
     s.count_events()
     if s.source is .Event { id } && s.events.with(id) is .None { s.source = .Events }
+}
+
+/// Notes who is in each event: people with a name who are in a third of its photos, and in 3 at least.
+pub fn State.tell_who(mut s: State) {
+    let changed = false
+    for i in 0..s.events.list.len() {
+        let who = s.who_in(s.events.list[i])
+        if who == s.events.list[i].who { continue }
+        s.events.list[i].who = who
+        s.events.list[i].fold = ""
+        changed = true
+    }
+    if changed { s.todo.push(.FoldEvents) }
+}
+
+priv fn State.who_in(s: State, e: Event) -> str {
+    if e.daily || (e.hold != 0 && s.events.ties.holds[e.hold - 1].plain) { return "" }
+    let counts: Map<u32, u64> = Map.new()
+    for k in e.keys { for id in s.people.known_in(k) { counts.insert(id, (counts.get(id) ?? 0) + 1) } }
+    let often: Vec<(u64, u32)> = []
+    for id in counts.keys_view() {
+        let n = counts.get(id) ?? 0
+        if n >= 3 && n * 3 >= e.keys.len() { often.push((n, id)) }
+    }
+    often.sort_by { (a: (u64, u32), b: (u64, u32)) -> std.Ordering => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    let names: Vec<str> = [s.people.name(x.1) for x in often]
+    match names.len() {
+        0 => ""
+        1 => names[0].clone()
+        2 => "${names[0]} and ${names[1]}"
+        3 => "${names[0]}, ${names[1]} and ${names[2]}"
+        _ => "${names[0]}, ${names[1]} and others"
+    }
 }
 
 /// How much the user cares about a photo, for choosing covers.
@@ -608,20 +657,39 @@ fn State.undo_event(mut s: State) {
 
 // ---- what the photos show ----
 
-/// How well a name has to fit an event's photos on average, as `Sight` measures it.
+/// A name has to fit an event's photos this well on average, as `Sight` measures it, or this much better than
+/// it fits the whole library: names for common things score lower than names for special ones. Longer names than
+/// `SUBJECT_WORDS` are descriptions.
 priv const SUBJECT_LEAST: f32 = 0.2
+priv const SUBJECT_MORE: f32 = 0.05
+priv const SUBJECT_WORDS: u64 = 6
 /// Photos needed to look for a name, and how many are looked at.
 priv const SUBJECT_PHOTOS: u64 = 3
 priv const SUBJECT_LOOKS: u64 = 4
+
+/// Whether an event could be named after its photos, and whether that was tried.
+priv fn Events.may_name(e: Events, x: Event) -> bool { !x.daily && x.name.is_empty() && x.n >= SUBJECT_PHOTOS && !(x.hold != 0 && e.ties.holds[x.hold - 1].plain) }
+priv fn Events.looked_at(e: Events, x: Event) -> bool { e.subjects.get_view(x.id) is .Some(j) && j.n <= x.keys.len() * 2 && x.keys.len() <= j.n * 2 }
+
+/// How many events still need to be looked at for a name, and how many can have one.
+pub fn Events.to_name(e: Events) -> (u64, u64) {
+    let left: u64 = 0
+    let all: u64 = 0
+    if e.speechless || e.done { return (0, 0) }
+    for x in e.list {
+        if !e.may_name(x) { continue }
+        all += 1
+        if !e.looked_at(x) { left += 1 }
+    }
+    (left, all)
+}
 
 /// The photos to find a name from now, of the newest event that needs one. Empty when there is nothing to do:
 /// it waits until search is ready, as that checks the names.
 pub fn State.next_subject(mut s: State) -> Vec<u32> {
     if s.events.rests() || s.sight.off || s.sight.broken || s.sight.left > 0 { return [] }
     for x in s.events.list {
-        if x.daily || !x.name.is_empty() || x.n < SUBJECT_PHOTOS { continue }
-        if x.hold != 0 && s.events.ties.holds[x.hold - 1].plain { continue }
-        if s.events.subjects.get_view(x.id) is .Some(j) && j.n <= x.keys.len() * 2 && x.keys.len() <= j.n * 2 { continue }
+        if !s.events.may_name(x) || s.events.looked_at(x) { continue }
         let there: Vec<u32> = [k for k in x.keys if !s.archived(k) && s.sight.has(k)]
         if there.len() < SUBJECT_PHOTOS { continue }
         s.events.asking = x.id
@@ -652,7 +720,9 @@ fn State.check_subject(mut s: State) {
     if s.events.checking.is_empty() { return }
     let text = s.events.checking.clone()
     let keys: Vec<u32> = if s.events.with(s.events.asking) is .Some(i) { s.events.list[i].keys.clone() } else { [] }
-    s.settle_subject(if s.sight.fits(text, keys) >= SUBJECT_LEAST { text } else { "" })
+    let fit = s.sight.fits(text, keys)
+    let fits = fit >= SUBJECT_LEAST || fit >= s.sight.fits(text, s.sight.some()) + SUBJECT_MORE
+    s.settle_subject(if fits && std.text.split_whitespace(text).len() <= SUBJECT_WORDS { text } else { "" })
 }
 
 priv fn State.settle_subject(mut s: State, move text: str) {

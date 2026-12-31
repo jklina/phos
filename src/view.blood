@@ -235,6 +235,10 @@ priv fn tab(mut v: ui.View<Msg>, key: str, name: str, on: bool, off: bool, msg: 
 
 // ---- sidebar ----
 
+/// The rest of a ring, and one that waits.
+priv const PACE_REST: u32 = 0x4a4a4a
+priv const PACE_WAIT: u32 = 0x8a8a8a
+
 priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.scroll("side", ui.Box { w: pt(SIDE_W), h: .Fill, gap: 0.0, pad: ui.Insets.all(12.0), style: st }) { mut v =>
@@ -281,20 +285,55 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// How far looking at the photos for search has come. A few new photos aren't worth a line.
+/// What is being worked on, how far it has come, and a way to pause it.
 priv fn looking(s: State, mut v: ui.View<Msg>) {
-    // First what is in them, then who.
-    let faces = s.sight.broken || s.sight.left < 50
-    let pets = faces && s.people.finds.left == 0
-    let left = if pets { s.pets.finds.left } else if faces { s.people.finds.left } else if s.sight.broken { 0 } else { s.sight.left }
-    if left == 0 || (left < 50 && !s.sight.off) { return }
-    let n = s.mine
+    let .Some((what, done, all)) = s.at_work() else { return }
     v.row("looking", ui.Box { h: pt(44.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            words(mut v, if s.sight.off { if pets { "Finding pets is paused" } else if faces { "Finding people is paused" } else { "Search is paused" } } else if pets { "Finding pets" } else if faces { "Finding people" } else { "Preparing search" }, 12.0, ui.FACE_REGULAR, MUTED)
-            words(mut v, "${grouped(n - std.num.min(left, n))} of ${grouped(n)}", 12.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, if s.sight.off { "Paused" } else { what }, 12.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, "${grouped(done)} of ${grouped(all)}", 12.0, ui.FACE_REGULAR, MUTED)
         }
         button(mut v, "pause", if s.sight.off { "Resume" } else { "Pause" }, ButtonLook { h: 26.0 }, .SeeSwitch)
+    }
+}
+
+/// The step that fills a group.
+priv fn step_of(at: Source) -> Option<Work> {
+    match at {
+        .Events => .Some(.Events)
+        .Duplicates | .Similar | .Screenshots => .Some(.Sight)
+        .People => .Some(.People)
+        .Pets => .Some(.Pets)
+        _ => .None
+    }
+}
+
+/// A ring that fills while a group is worked on, with a pause sign when that is paused; dotted while it waits.
+priv fn pace_mark(mut v: ui.View<Msg>, pace: Pace, off: bool) {
+    let top: f32 = -1.5708
+    let mid = ui.canvas.Pt { x: 8.0, y: 8.0 }
+    v.canvas_static("pace", ui.Size { w: 16.0, h: 16.0 }) { mut g =>
+        if pace is .Runs { done, all } {
+            let part = if all == 0 { 0.0f32 } else { done.to_f32() / all.to_f32() }
+            g.arc(mid, 6.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 2.0, ink: rgb(PACE_REST) })
+            g.arc(mid, 6.0, top, top + 6.2832 * std.f32.max(part, 0.03), ui.canvas.StrokeStyle { width: 2.0, ink: rgb(if off { MUTED } else { ACCENT }) })
+            if off { for x in [6.5f32, 9.5] { g.line(ui.canvas.Pt { x, y: 5.8 }, ui.canvas.Pt { x, y: 10.2 }, ui.canvas.StrokeStyle { width: 1.3, ink: rgb(MUTED) }) } }
+        } else {
+            // Ten dots, evenly apart.
+            for i in 0u64..10 {
+                let a = i.to_f32() * 0.62832
+                g.arc(mid, 6.0, a, a + 0.25, ui.canvas.StrokeStyle { width: 1.5, ink: rgb(PACE_WAIT) })
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn pace_text(pace: Pace, off: bool) -> str {
+    match pace {
+        .Done => ""
+        .Waits => "Waiting"
+        .Runs { done, all } => "${done * 100 / std.num.max(all, 1)}% done${if off { ", paused" } else { "" }}"
     }
 }
 
@@ -304,6 +343,7 @@ priv fn heading(mut v: ui.View<Msg>, text: str) {
 }
 
 priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str, name: str, count: u64) {
+    let pace = if step_of(at) is .Some(step) { s.pace(step) } else { Pace.Done }
     let on = s.source == at || (at is .Events && s.source is .Event { .. }) || (at is .People && s.source is .Person { .. }) || (at is .Pets && s.source is .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. })
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() })
@@ -316,9 +356,10 @@ priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str,
         glyph(mut v, "icon", symbol, 16.0, 12.5, TEXT)
         let label = v.style(ui.Style { font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), color: .Some(rgb(TEXT)) })
         v.col("name", ui.Box { w: .Fill, h: pt(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("name", name, label) }
+        if !(pace is .Done) { pace_mark(mut v, pace, s.sight.off) }
         words(mut v, grouped(count), 13.0, ui.FACE_REGULAR, MUTED)
     }
-    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, pace_text(pace, s.sight.off))
 }
 
 // ---- the grid ----

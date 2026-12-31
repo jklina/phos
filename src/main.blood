@@ -789,7 +789,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 s.name_event(name)
             }
             .FoldEvents => {
-                for i in 0..s.events.list.len() { if s.events.list[i].fold.is_empty() { s.events.list[i].fold = fold(s.events.list[i].words) } }
+                for i in 0..s.events.list.len() { if s.events.list[i].fold.is_empty() { s.events.list[i].fold = fold("${s.events.list[i].words} ${s.events.list[i].who}") } }
                 if s.source is .Events | .Event { .. } || !s.query_fold.is_empty() { s.refresh() }
             }
             .SavePeople => {

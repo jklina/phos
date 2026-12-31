@@ -72,6 +72,16 @@ priv fn People.is_in(p: People, id: u32, key: u32) -> bool {
     false
 }
 
+/// Who of those with a name is in a photo, each once.
+pub fn People.known_in(p: People, key: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for f in p.finds.faces_of(key) {
+        let id = p.finds.faces[f].who
+        if p.person(id) is .Some(i) && !p.list[i].name.is_empty() && !p.list[i].hidden && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
 fn pair(a: u32, b: u32) -> (u32, u32) { if a < b { (a, b) } else { (b, a) } }
 
 // ---- people ----
@@ -283,6 +293,7 @@ pub fn State.count_people(mut s: State) {
             else if x.photos != y.photos { y.photos.cmp(x.photos) } else { x.id.cmp(y.id) }
     }
     s.people.shown = [s.people.list[i].id for i in shown]
+    s.tell_who()
 }
 
 /// What to call someone.
@@ -293,7 +304,10 @@ pub fn People.name(p: People, id: u32) -> str {
 /// The named people in a photo.
 pub fn People.names_in(p: People, key: u32) -> Vec<str> {
     let out: Vec<str> = []
-    for f in p.finds.faces_of(key) { if p.person(p.finds.faces[f].who) is .Some(i) && !p.list[i].name.is_empty() && !p.list[i].hidden && !out.contains(p.list[i].name) { out.push(p.list[i].name.clone()) } }
+    for id in p.known_in(key) {
+        let name = p.name(id)
+        if !out.contains(name) { out.push(name) }
+    }
     out
 }
 

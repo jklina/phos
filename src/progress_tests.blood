@@ -1,0 +1,27 @@
+namespace phos
+
+test "the marks in the sidebar follow the work, one step after the other" {
+    let s = State {}
+    s.mine = 1000
+    s.sight.left = 400
+    s.people.finds.left = 1000
+    s.pets.finds.left = 1000
+    assert s.pace(.Sight) == .Runs { done: 600, all: 1000 } && s.pace(.People) == .Waits && s.pace(.Pets) == .Waits && s.pace(.Events) == .Done
+    assert s.at_work() == .Some(("Preparing search", 600, 1000))
+    s.sight.left = 0
+    s.people.finds.left = 250
+    assert s.pace(.Sight) == .Done && s.pace(.People) == .Runs { done: 750, all: 1000 } && s.pace(.Pets) == .Waits
+    s.people.finds.left = 0
+    assert s.pace(.People) == .Done && s.pace(.Pets) == .Runs { done: 0, all: 1000 }
+    // A few new photos get no mark, but what is paused stays in sight.
+    s.pets.finds.left = 20
+    assert s.pace(.Pets) == .Done && s.at_work() is .None
+    s.sight.off = true
+    assert s.pace(.Pets) == .Runs { done: 980, all: 1000 }
+    // Without the search model faces are looked for all the same.
+    s.sight.off = false
+    s.sight.broken = true
+    s.sight.left = 900
+    s.people.finds.left = 500
+    assert s.pace(.Sight) == .Done && s.pace(.People) == .Runs { done: 500, all: 1000 }
+}
