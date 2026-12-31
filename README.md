@@ -15,7 +15,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Organize.** Stars, picks and rejects, albums, tags, titles, and an archive for cleaning up.
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
 - **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
-- **Light and weather.** Phos estimates how far away things are, so you can add light rays, low clouds, fog or a lamp, or brighten only what is near.
+- **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
 - **Presets.** 16 are built in, and you can import Lightroom `.xmp` presets and `.cube` looks.
 - **Export.** JPEG or PNG, one photo or many.
