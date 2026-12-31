@@ -1,1 +1,1 @@
-Events now has a heading for each month. The right edge shows the years: point at it for a preview, click to go there, or drag.
+Light rays can cast shadows: try Rays shadows in Edit. Drag the ring on the photo to place the lamp or the rays. The sliders for that are gone.
