@@ -20,8 +20,8 @@ Good to know
 - Everything happens on your Mac. Your photos aren't sent anywhere, unless you
   connect an AI app to Phos yourself.
 - Edits, ratings, albums and names stay in Phos. Your Apple Photos library
-  changes only if you drop new photos on the window, or delete photos you
-  archived; macOS asks before it deletes any.
+  changes only if you drop new photos on the window, import them from a camera,
+  or delete archived photos or an event; macOS asks before it deletes any.
 - At first it looks through all photos in the background, for search, people and
   pets. With a large library that takes a while. You can pause it in the sidebar.
 - In Repair, Generate isn't part of this copy. Quick repairs work.

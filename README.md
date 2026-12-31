@@ -8,9 +8,9 @@ Phos opens the Apple Photos library you already have and works like a small Ligh
 
 It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a thin layer of Objective-C and Metal for the Mac parts.
 
-**[Download Phos for Mac](https://github.com/jklina/phos/releases/latest/download/Phos.zip)** · [Website](https://jklina.github.io/phos/)
+**[Download Phos for Mac](https://github.com/jklina/phos/releases/latest/download/Phos.zip)** · [Website](https://jklina.github.io/phos/) · [Documentation](https://jklina.github.io/phos/docs/)
 
-> **Early days.** Phos is a personal project at version 0.1, and building it needs one exact version of Blood.
+> **Early days.** Phos is a young personal project, and building it needs one exact version of Blood.
 
 ## What it does
 
