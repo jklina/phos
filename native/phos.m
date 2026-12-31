@@ -250,6 +250,8 @@ uint64_t sl_dev_text(uint32_t which, uint8_t *out, uint64_t cap) {
     return n;
 }
 
+uint32_t sl_old_open(void) { return [NSRunningApplication runningApplicationsWithBundleIdentifier:@"local.safelight.app"].count > 0; }
+
 uint32_t sl_is_stock(void) { return dev(@"stock") != nil; }
 
 void sl_log(const uint8_t *line, uint64_t len) {

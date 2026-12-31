@@ -1,6 +1,6 @@
 # Phos: start here
 
-Phos is a Mac desktop app that opens the user's Apple Photos library and works like a small Lightroom: browse, rate and organize photos, adjust them, apply presets, export copies. It is written in **Blood**, Anomaly's pre-alpha systems language. It was called Safelight until 31 December 2026. Two things keep that name on purpose: the bundle id `local.safelight.app`, as macOS ties Photos access to it, and the data folder `~/Library/Application Support/Safelight` with `Safelight.sqlite`, which holds the user's edits. Don't rename them without moving both safely.
+Phos is a Mac desktop app that opens the user's Apple Photos library and works like a small Lightroom: browse, rate and organize photos, adjust them, apply presets, export copies. It is written in **Blood**, Anomaly's pre-alpha systems language. It was called Safelight until 31 December 2026. `settle_in` in `src/main.blood` moves what an old copy left in `~/Library/Application Support/Safelight` to `Phos` there; the user's edits are in it.
 
 The app is built and in use. What it does is in the code and its tests; progress is in the git history. There is no plan or product spec to keep up to date.
 

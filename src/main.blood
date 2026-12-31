@@ -1182,10 +1182,35 @@ priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
     if Native.is_stock() == 1 { return dev_text(2) }
     let home = std.sys.home_dir() ?? ""
     if home.is_empty() { return "" }
-    let dir = "$home/Library/Application Support/Safelight"
-    try { std.sys.Fs.make_dir_all(dir)? } catch { e => log("folder: $e") }
-    "$dir/Safelight.sqlite"
+    settle_in("$home/Library/Application Support", Native.old_open() == 1)
 }
+
+/// The database in Phos's folder in `support`. The app was called Safelight until 31 December 2026: what lies in
+/// that folder moves over once, unless something is in its place, and not while Safelight is open.
+fn settle_in(support: str, old_open: bool) -> str needs { Native, std.sys.Fs } {
+    let from = "$support/Safelight"
+    let to = "$support/Phos"
+    if is_there("$from/Safelight.sqlite") && !is_there("$to/Phos.sqlite") {
+        if old_open { return "$from/Safelight.sqlite" }
+        try {
+            std.sys.Fs.make_dir_all(to)?
+            if is_there("$from/fill-model") && !is_there("$to/fill-model") { std.sys.Fs.rename("$from/fill-model", "$to/fill-model")? }
+            // What an interrupted save left goes before the database it belongs to: SQLite finds it by name.
+            if is_there("$from/Safelight.sqlite-journal") { std.sys.Fs.rename("$from/Safelight.sqlite-journal", "$to/Phos.sqlite-journal")? }
+            std.sys.Fs.rename("$from/Safelight.sqlite", "$to/Phos.sqlite")?
+        } catch { e => log("moving in: $e") }
+        if !is_there("$to/Phos.sqlite") {
+            // Those two stay together.
+            if is_there("$to/Phos.sqlite-journal") { try { std.sys.Fs.rename("$to/Phos.sqlite-journal", "$from/Safelight.sqlite-journal")? } catch { e => log("moving in: $e") } }
+            return "$from/Safelight.sqlite"
+        }
+        log("moved in from Safelight")
+    }
+    try { std.sys.Fs.make_dir_all(to)? } catch { e => log("folder: $e") }
+    "$to/Phos.sqlite"
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
 
 /// Where AI apps reach Phos. A developer run with a database gets its own.
 priv fn socket_path(data: str) -> str needs { Native } {

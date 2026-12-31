@@ -45,7 +45,7 @@ codesign --force --sign "$id" "$app/Contents/MacOS/phos-mcp"
 codesign --force --sign "$id" "$app"
 codesign --verify --strict "$app"
 echo "built and signed $app"
-[ -f "$HOME/Library/Application Support/Safelight/fill-model/vae.safetensors" ] || echo "Generate in Repair needs scripts/get-fill-model.sh once, an 8 GB download"
+[ -f "$HOME/Library/Application Support/Phos/fill-model/vae.safetensors" ] || echo "Generate in Repair needs scripts/get-fill-model.sh once, an 8 GB download"
 
 if [ "$open_app" = 1 ]; then
     if [ $# -gt 0 ]; then open -n "$app" --args "$@"; else open "$app"; fi

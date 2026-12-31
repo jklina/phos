@@ -5,7 +5,7 @@ namespace phos.helper
 /// Where Phos listens. `PHOS_SOCKET` is for tests.
 priv fn socket_path() -> str needs { std.sys.Env } {
     if std.sys.Env.var("PHOS_SOCKET") is .Some(p) { return p }
-    "${std.sys.home_dir() ?? ""}/Library/Application Support/Safelight/ai.sock"
+    "${std.sys.home_dir() ?? ""}/Library/Application Support/Phos/ai.sock"
 }
 
 priv const OFF: str = "AI access is off in Phos. Ask the user to open Phos, choose AI Access from the Phos menu, and turn it on."
@@ -22,7 +22,7 @@ priv fn open_app() needs { std.sys.Process } {
     let me = std.sys.Process.self_path() ?? ""
     let c = std.sys.command("/usr/bin/open")
     let inside = "/Contents/MacOS/phos-mcp"
-    c.args = if me.starts_with("/") && me.ends_with(inside) { ["-g", me[0..me.len() - inside.len()].clone()] } else { ["-g", "-b", "local.safelight.app"] }
+    c.args = if me.starts_with("/") && me.ends_with(inside) { ["-g", me[0..me.len() - inside.len()].clone()] } else { ["-g", "-b", "local.phos.app"] }
     // When it fails, connecting fails too, and that is reported.
     let _ = try {
         let _ = std.sys.Process.run_status(c)?

@@ -4,7 +4,7 @@
 <dict>
     <key>CFBundleName</key><string>Phos</string>
     <key>CFBundleDisplayName</key><string>Phos</string>
-    <key>CFBundleIdentifier</key><string>local.safelight.app</string>
+    <key>CFBundleIdentifier</key><string>local.phos.app</string>
     <key>CFBundleExecutable</key><string>Phos</string>
     <key>CFBundleIconFile</key><string>Phos</string>
     <key>CFBundlePackageType</key><string>APPL</string>

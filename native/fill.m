@@ -16,7 +16,7 @@
 
 static NSURL *models(void) {
     return [[NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:nil]
-        URLByAppendingPathComponent:@"Safelight/fill-model"];
+        URLByAppendingPathComponent:@"Phos/fill-model"];
 }
 
 static NSURL *part(NSString *name, NSString *otherwise) {

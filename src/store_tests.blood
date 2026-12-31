@@ -46,6 +46,41 @@ test "a closed file opens again with everything in it" {
     }
 }
 
+/// Whether `path` is a file with these words.
+priv fn says(path: str, words: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.read_text(path) ?? "") == words }
+
+test "what Safelight kept moves to Phos once, whole, and never over something" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let at = std.r#test.TempDir.path(tmp).clone()
+        // Someone new just gets the folder.
+        assert settle_in("$at/new", false) == "$at/new/Phos/Phos.sqlite" && std.sys.Fs.exists("$at/new/Phos")?
+        let old = "$at/Safelight"
+        std.sys.Fs.make_dir_all("$old/fill-model")?
+        std.sys.Fs.write("$old/fill-model/big", std.bytes.of_str("model").view_of().to_vec())?
+        with_file("$old/Safelight.sqlite", true)?
+        // While Safelight is open everything stays, and is used where it is.
+        assert settle_in(at, true) == "$old/Safelight.sqlite" && !std.sys.Fs.exists("$at/Phos")?
+        assert settle_in(at, false) == "$at/Phos/Phos.sqlite"
+        with_file("$at/Phos/Phos.sqlite", false)?
+        assert says("$at/Phos/fill-model/big", "model") && !std.sys.Fs.exists("$old/Safelight.sqlite")?
+        assert settle_in(at, false) == "$at/Phos/Phos.sqlite"
+        with_file("$at/Phos/Phos.sqlite", false)?
+        // An old copy used again later doesn't replace anything.
+        std.sys.Fs.write("$old/Safelight.sqlite", std.bytes.of_str("other").view_of().to_vec())?
+        assert settle_in(at, false) == "$at/Phos/Phos.sqlite" && says("$old/Safelight.sqlite", "other")
+        with_file("$at/Phos/Phos.sqlite", false)?
+        // An interrupted save comes along, also when the move itself was interrupted after it.
+        let b = "$at/b"
+        std.sys.Fs.make_dir_all("$b/Safelight")?
+        std.sys.Fs.make_dir_all("$b/Phos")?
+        std.sys.Fs.write("$b/Safelight/Safelight.sqlite", std.bytes.of_str("data").view_of().to_vec())?
+        std.sys.Fs.write("$b/Phos/Phos.sqlite-journal", std.bytes.of_str("undo").view_of().to_vec())?
+        assert settle_in(b, false) == "$b/Phos/Phos.sqlite" && says("$b/Phos/Phos.sqlite", "data") && says("$b/Phos/Phos.sqlite-journal", "undo")
+    }
+}
+
 test "history drops what was undone, keeps the latest 200, and the current edit" {
     provide { std.sys.SystemFs } {
         let s = Store.in_memory()?

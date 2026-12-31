@@ -212,5 +212,6 @@ void     sl_menu_bar(uint64_t on, uint64_t marks);
 // -stock FILE [-stock-count N] shows stock pictures instead of Photos; -snapshot PNG saves the
 // window, and only works with -stock.
 uint64_t sl_dev_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 snapshot path, 1 scene, 2 database
+uint32_t sl_old_open(void);   // 1 while Safelight is open, as Phos was called before
 uint32_t sl_is_stock(void);
 void     sl_log(const uint8_t *line, uint64_t len);

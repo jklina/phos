@@ -125,6 +125,7 @@ pub extern service Native {
     fn reduce_motion() -> u32 = "sl_reduce_motion"
     fn dev_text(which: u32, mut out: [u8]) -> u64 = "sl_dev_text"
     fn is_stock() -> u32 = "sl_is_stock"
+    fn old_open() -> u32 = "sl_old_open"
     fn log(line: [u8]) = "sl_log"
 }
 

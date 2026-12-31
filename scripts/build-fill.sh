@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 to=build/fill
 made=$to/Resources/Fill-LICENSES.txt
-cache="$HOME/Library/Caches/safelight-fill"   # not in build/: it has links, which Blood refuses
+cache="$HOME/Library/Caches/phos-fill"   # not in build/: it has links, which Blood refuses
 if [ -f "$made" ] && [ -z "$(find native/fill scripts/build-fill.sh -newer "$made" -type f)" ]; then exit 0; fi
 
 # MLX's code for the graphics chip, 47 MB, as Apple's MLX project builds it: compiling it here would take a

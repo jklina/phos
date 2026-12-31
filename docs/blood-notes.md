@@ -31,4 +31,4 @@ Objective-C files with C functions, `native/phos.h`: plain C types and numbers, 
 - Photos has no read-only access level, so "never write" is our rule to keep. The one `performChanges` is in `sl_delete_photos`; see rule 1 in `AGENTS.md`.
 - Photos has no public photo title, only the filename, which takes about 1.2 ms each to read.
 - Sign with the same certificate every time, or macOS asks for Photos access again. Start the app with `open`: run from a terminal, macOS may ask on behalf of the terminal.
-- `tccutil reset Photos local.safelight.app` brings the question back. Always include the bundle id; without it, every app on the Mac is reset.
+- `tccutil reset Photos local.phos.app` brings the question back. Always include the bundle id; without it, every app on the Mac is reset.
