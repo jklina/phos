@@ -1,0 +1,1378 @@
+/// Lossy WebP: one VP8 key frame. The photo is cut into stripes, one per task, whose first rows predict only from
+/// the left, so none waits for another. Levels, segments and filter strengths follow libwebp's, so a quality means the same.
+namespace codecs.vp8
+
+/// Rows of 16×16 blocks in a stripe: a sixteenth of the photo, and at least this many.
+priv const TALL: u64 = 16
+
+/// The order in which a block's coefficients are saved, and which probabilities each place uses.
+priv const ZIGZAG: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+priv const BANDS: [u8; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
+/// libwebp raises finer coefficients a little before rounding.
+priv const SHARPEN: [i32; 16] = [0, 30, 60, 90, 30, 60, 90, 90, 60, 90, 90, 90, 90, 90, 90, 90]
+/// How likely a 0 is in each bit after the symbols of large numbers.
+priv const CAT3: [u8; 3] = [173, 148, 140]
+priv const CAT4: [u8; 4] = [176, 155, 140, 135]
+priv const CAT5: [u8; 5] = [180, 157, 141, 134, 130]
+priv const CAT6: [u8; 11] = [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129]
+
+/// Types of blocks, as the probabilities are saved.
+priv const LARGE_AC: u64 = 0
+priv const LARGE_DC: u64 = 1
+priv const CHROMA: u64 = 2
+priv const SMALL: u64 = 3
+
+/// Larger numbers all cost the same.
+priv const MOST: u64 = 67
+priv const LEVELS: u64 = 68
+
+// Two 4×4 blocks are held as four rows, side by side: pixels with rows and columns swapped, coefficients not.
+
+/// What to divide by and with which rounding: `(|c| + add) * by >> 16`, for two blocks.
+@derive(Copy)
+priv struct Steps { q: [i16; 32], by: [u16; 32], add: [i16; 32] }
+
+priv fn steps(dc: i32, ac: i32, dc_up: i32, ac_up: i32, sharp: bool) -> Steps {
+    let s = Steps { q: [0; 32], by: [0; 32], add: [0; 32] }
+    for i in 0..32u64 {
+        let at = i / 8 * 4 + i % 4
+        let q = if at == 0 { dc } else { ac }
+        s.q[i] = q.to_i16()
+        s.by[i] = ((65536 + q - 1) / q).to_u16()
+        s.add[i] = (q * (if at == 0 { dc_up } else { ac_up }) / 256 + (if sharp { SHARPEN[at] * q / 2048 } else { 0 })).to_i16()
+    }
+    s
+}
+
+/// How the blocks of one kind are saved. `weight`: what 1/256 bit costs in 1/256 of a squared error.
+@derive(Copy)
+priv struct Segment { level: i32, filter: i32, luma: Steps, large: Steps, chroma: Steps, weight: u64, fine: i64 }
+
+/// Bits of everything, in 1/256: `level` by `((type * 16 + place) * 3 + context) * 68 + number`.
+priv struct Costs { level: Vec<u16>, stop: Vec<u16>, go: [u16; 64], bit: [u16; 257] }
+
+priv fn new_costs() -> Costs {
+    let c = Costs { level: Vec.filled(4 * 16 * 3 * LEVELS, 0u16), stop: Vec.filled(4 * 16 * 3, 0u16), go: [0; 64], bit: [2048; 257] }
+    for p in 1..257u64 { c.bit[p] = (0.0 - std.f64.log2(p.to_f64() / 256.0) * 256.0 + 0.5).to_u16() }
+    c
+}
+
+@inline
+priv fn bit_cost(bit: [u16; 257], one: bool, p: u8) -> u32 {
+    if one { bit[256 - p.to_u64()].to_u32() } else { bit[p.to_u64()].to_u32() }
+}
+
+priv fn Costs.set(mut c: Costs, probs: [u8; 1056]) {
+    for t in 0..4u64 {
+        for n in 0..16u64 {
+            for k in 0..3u64 {
+                let at = ((t * 8 + BANDS[n].to_u64()) * 3 + k) * 11
+                let p: [u8] = probs[at..at + 11]
+                let to = (t * 16 + n) * 3 + k
+                let go = bit_cost(c.bit, true, p[0])
+                if k == 0 { c.go[t * 16 + n] = go.to_u16() }
+                c.stop[to] = bit_cost(c.bit, false, p[0]).to_u16()
+                let start = if k == 0 { 0u32 } else { go }
+                c.level[to * LEVELS] = (start + bit_cost(c.bit, false, p[1])).to_u16()
+                let some = start + bit_cost(c.bit, true, p[1]) + 256
+                for v in 1..LEVELS { c.level[to * LEVELS + v] = (some + tail_cost(c.bit, p, v)).to_u16() }
+            }
+        }
+    }
+}
+
+/// A number other than 0, without its sign.
+priv fn tail_cost(b: [u16; 257], p: [u8], v: u64) -> u32 {
+    if v == 1 { return bit_cost(b, false, p[2]) }
+    let c = bit_cost(b, true, p[2])
+    if v <= 4 {
+        c += bit_cost(b, false, p[3]) + bit_cost(b, v != 2, p[4])
+        return if v == 2 { c } else { c + bit_cost(b, v == 4, p[5]) }
+    }
+    c += bit_cost(b, true, p[3]) + bit_cost(b, v > 10, p[6])
+    if v <= 10 {
+        c += bit_cost(b, v > 6, p[7])
+        return if v <= 6 { c + bit_cost(b, v == 6, 159) } else { c + bit_cost(b, v >= 9, 165) + bit_cost(b, v % 2 == 0, 145) }
+    }
+    c += bit_cost(b, v >= 35, p[8])
+    c += if v < 35 { bit_cost(b, v >= 19, p[9]) } else { bit_cost(b, v >= 67, p[10]) }
+    let (tab, low): ([u8], u64) = if v < 19 { (CAT3, 11) } else if v < 35 { (CAT4, 19) } else if v < 67 { (CAT5, 35) } else { (CAT6, 67) }
+    for i in 0..tab.len() { c += bit_cost(b, ((v - low) >> (tab.len() - 1 - i)) & 1 == 1, tab[i]) }
+    c
+}
+
+/// A block's bits: `z` in saved order up to `last`, which is less than `first` for none.
+@inline @overflow(wrap)
+priv fn block_cost(c: view Costs, z: [u8; 16], last: i32, first: u64, ctx: u64, ty: u64) -> u32 {
+    let at = (ty * 16 + first) * 3
+    if last < first.to_i32() { return c.stop[at + ctx].to_u32() }
+    let sum = if ctx == 0 { c.go[ty * 16 + first].to_u32() } else { 0u32 }
+    let k = ctx
+    for n in first..last.to_u64() + 1 {
+        let v = std.num.min(z[n & 15].to_u64(), MOST)
+        sum += c.level[(at + k) * LEVELS + v].to_u32()
+        k = std.num.min(v, 2)
+        at += 3
+    }
+    if last < 15 { sum += c.stop[at + k].to_u32() }
+    sum
+}
+
+@inline(always)
+priv fn splat(x: i16) -> simd<i16, 8> { std.simd.i16x8.splat(x) }
+@inline(always)
+priv fn all(x: i32) -> simd<i32, 8> { std.simd.i32x8.splat(x) }
+
+@inline(always) @overflow(wrap)
+priv fn narrow(a: simd<i32, 8>) -> simd<i16, 8> {
+    let v = a.to_array()
+    std.simd.i16x8.from_array([v[0].to_i16(), v[1].to_i16(), v[2].to_i16(), v[3].to_i16(), v[4].to_i16(), v[5].to_i16(), v[6].to_i16(), v[7].to_i16()])
+}
+
+/// 16 small numbers as bytes.
+@inline(always) @overflow(wrap)
+priv fn bytes(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16> {
+    let x = a.to_array(); let y = b.to_array()
+    std.simd.u8x16.from_array([
+        x[0].to_u8(), x[1].to_u8(), x[2].to_u8(), x[3].to_u8(), x[4].to_u8(), x[5].to_u8(), x[6].to_u8(), x[7].to_u8(),
+        y[0].to_u8(), y[1].to_u8(), y[2].to_u8(), y[3].to_u8(), y[4].to_u8(), y[5].to_u8(), y[6].to_u8(), y[7].to_u8(),
+    ])
+}
+
+@inline(always)
+priv fn zip(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 16> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+}
+@inline(always)
+priv fn pair(x: i16, y: i16) -> simd<i16, 16> { std.simd.i16x16.from_array([x, y, x, y, x, y, x, y, x, y, x, y, x, y, x, y]) }
+
+@inline(always)
+priv fn halves(v: simd<i16, 16>) -> (simd<i16, 8>, simd<i16, 8>) {
+    let a = v.to_array()
+    (std.simd.i16x8.from_array([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]]), std.simd.i16x8.from_array([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]))
+}
+
+/// Rows and columns of both blocks swapped.
+@inline(always)
+priv fn swapped(r: [simd<i16, 8>; 4]) -> [simd<i16, 8>; 4] {
+    let a = r[0].to_array(); let b = r[1].to_array(); let c = r[2].to_array(); let d = r[3].to_array()
+    [
+        std.simd.i16x8.from_array([a[0], b[0], c[0], d[0], a[4], b[4], c[4], d[4]]),
+        std.simd.i16x8.from_array([a[1], b[1], c[1], d[1], a[5], b[5], c[5], d[5]]),
+        std.simd.i16x8.from_array([a[2], b[2], c[2], d[2], a[6], b[6], c[6], d[6]]),
+        std.simd.i16x8.from_array([a[3], b[3], c[3], d[3], a[7], b[7], c[7], d[7]]),
+    ]
+}
+
+/// The format's transform. Results are twice those of one that keeps lengths.
+@inline(always) @overflow(wrap)
+priv fn forward(r: [simd<i16, 8>; 4]) -> [simd<i16, 8>; 4] {
+    let a0 = r[0] + r[3]; let a1 = r[1] + r[2]; let z = zip(r[0] - r[3], r[1] - r[2])
+    let three = splat(3)
+    let t = swapped([
+        (a0 + a1) << three,
+        narrow((std.simd.i16x16.madd(z, pair(5352, 2217)) + all(256)) >> all(9)),
+        (a0 - a1) << three,
+        narrow((std.simd.i16x16.madd(z, pair(2217, -5352)) + all(256)) >> all(9)),
+    ])
+    let b0 = t[0] + t[3]; let b1 = t[1] + t[2]; let y = zip(t[0] - t[3], t[1] - t[2])
+    let seven = splat(7); let four = splat(4)
+    [
+        (b0 + b1 + seven) >> four,
+        narrow((std.simd.i16x16.madd(y, pair(5352, 2217)) + all(32768)) >> all(16)),
+        (b0 - b1 + seven) >> four,
+        narrow((std.simd.i16x16.madd(y, pair(2217, -5352)) + all(32768)) >> all(16)),
+    ]
+}
+
+@inline(always) @overflow(wrap)
+priv fn times(v: simd<i16, 8>, by: i32) -> simd<i16, 8> { narrow((std.simd.i32x8.widen_i16(v) * all(by)) >> all(16)) }
+
+@inline(always) @overflow(wrap)
+priv fn back_once(r: [simd<i16, 8>; 4]) -> [simd<i16, 8>; 4] {
+    let a = r[0] + r[2]; let b = r[0] - r[2]
+    let c = times(r[1], 35468) - times(r[3], 20091) - r[3]
+    let d = times(r[1], 20091) + r[1] + times(r[3], 35468)
+    [a + d, b + c, b - c, a - d]
+}
+
+/// The way back, exactly as decoders do it.
+@inline(always) @overflow(wrap)
+priv fn backward(r: [simd<i16, 8>; 4]) -> [simd<i16, 8>; 4] {
+    let t = swapped(back_once(r))
+    let u = back_once([t[0] + splat(4), t[1], t[2], t[3]])
+    let three = splat(3)
+    [u[0] >> three, u[1] >> three, u[2] >> three, u[3] >> three]
+}
+
+/// Two blocks divided: the numbers, what they stand for, and for each block four times the squared error.
+priv struct Divided { level: [simd<i16, 8>; 4], back: [simd<i16, 8>; 4], left: i32, right: i32 }
+
+@inline(always) @overflow(wrap)
+priv fn divide_row(c: simd<i16, 8>, s: view Steps, at: u64) -> (simd<i16, 8>, simd<i16, 8>, simd<i32, 4>) {
+    let sign = c >> splat(15)
+    let size = (c ^ sign) - sign
+    let up = (size + std.simd.i16x8.load_slice(s.add, at)).to_array()
+    let by: [u16] = s.by[at..at + 8]
+    let n = std.simd.i16x8.from_array([
+        ((up[0].to_u16().to_u32() * by[0].to_u32()) >> 16).to_i16(), ((up[1].to_u16().to_u32() * by[1].to_u32()) >> 16).to_i16(),
+        ((up[2].to_u16().to_u32() * by[2].to_u32()) >> 16).to_i16(), ((up[3].to_u16().to_u32() * by[3].to_u32()) >> 16).to_i16(),
+        ((up[4].to_u16().to_u32() * by[4].to_u32()) >> 16).to_i16(), ((up[5].to_u16().to_u32() * by[5].to_u32()) >> 16).to_i16(),
+        ((up[6].to_u16().to_u32() * by[6].to_u32()) >> 16).to_i16(), ((up[7].to_u16().to_u32() * by[7].to_u32()) >> 16).to_i16(),
+    ])
+    let now = n * std.simd.i16x8.load_slice(s.q, at)
+    let off = size - now
+    ((n ^ sign) - sign, (now ^ sign) - sign, std.simd.i16x8.madd(off, off))
+}
+
+@inline(always) @overflow(wrap)
+priv fn divide(c: [simd<i16, 8>; 4], s: view Steps) -> Divided {
+    let (l0, b0, e0) = divide_row(c[0], s, 0)
+    let (l1, b1, e1) = divide_row(c[1], s, 8)
+    let (l2, b2, e2) = divide_row(c[2], s, 16)
+    let (l3, b3, e3) = divide_row(c[3], s, 24)
+    let e = (e0 + e1 + e2 + e3).to_array()
+    Divided { level: [l0, l1, l2, l3], back: [b0, b1, b2, b3], left: e[0] + e[1], right: e[2] + e[3] }
+}
+
+/// The sizes of one block's numbers in saved order, at most 255, and where the last is that isn't 0 (-1 for none).
+@inline(always) @overflow(wrap)
+priv fn ordered(l: [simd<i16, 8>; 4], right: bool) -> ([u8; 16], i32) {
+    let top = splat(255); let zero = splat(0)
+    let a = bytes(std.simd.i16x8.min(std.simd.i16x8.max(l[0], zero - l[0]), top), std.simd.i16x8.min(std.simd.i16x8.max(l[1], zero - l[1]), top)).to_array()
+    let b = bytes(std.simd.i16x8.min(std.simd.i16x8.max(l[2], zero - l[2]), top), std.simd.i16x8.min(std.simd.i16x8.max(l[3], zero - l[3]), top)).to_array()
+    let z = if right {
+        std.simd.u8x16.from_array([a[4], a[5], a[12], b[4], a[13], a[6], a[7], a[14], b[5], b[12], b[13], b[6], a[15], b[7], b[14], b[15]])
+    } else {
+        std.simd.u8x16.from_array([a[0], a[1], a[8], b[0], a[9], a[2], a[3], a[10], b[1], b[8], b[9], b[2], a[11], b[3], b[10], b[11]])
+    }
+    let some = std.simd.boolx16.bitmask(z != std.simd.u8x16.splat(0))
+    (z.to_array(), 31 - some.leading_zeros().to_i32())
+}
+
+/// One block's signed numbers in saved order.
+@inline(always)
+priv fn signed(l: [simd<i16, 8>; 4], right: bool, mut to: [i16]) {
+    let a = l[0].to_array(); let b = l[1].to_array(); let c = l[2].to_array(); let d = l[3].to_array()
+    let o: u64 = if right { 4 } else { 0 }
+    let v = std.simd.i16x16.from_array([
+        a[o], a[o + 1], b[o], c[o], b[o + 1], a[o + 2], a[o + 3], b[o + 2], c[o + 1], d[o], d[o + 1], c[o + 2], b[o + 3], c[o + 3], d[o + 2], d[o + 3],
+    ])
+    std.simd.i16x16.store_slice(v, mut to, 0)
+}
+
+/// One block's coefficients in saved order.
+@inline(always)
+priv fn in_order(l: [simd<i16, 8>; 4], right: bool) -> [i16; 16] {
+    let z = [0i16; 16]
+    signed(l, right, mut z)
+    z
+}
+
+/// Two blocks' numbers in saved order as what they stand for.
+@inline(always) @overflow(wrap)
+priv fn standing(a: [i16], b: [i16], s: view Steps) -> [simd<i16, 8>; 4] {
+    let q = std.simd.i16x8.load_slice(s.q, 8)
+    [
+        std.simd.i16x8.from_array([a[0], a[1], a[5], a[6], b[0], b[1], b[5], b[6]]) * std.simd.i16x8.load_slice(s.q, 0),
+        std.simd.i16x8.from_array([a[2], a[4], a[7], a[12], b[2], b[4], b[7], b[12]]) * q,
+        std.simd.i16x8.from_array([a[3], a[8], a[11], a[13], b[3], b[8], b[11], b[13]]) * q,
+        std.simd.i16x8.from_array([a[9], a[10], a[14], a[15], b[9], b[10], b[14], b[15]]) * q,
+    ]
+}
+
+/// The numbers for coefficients `c` that give the least error and bits together: for each, the nearest and one
+/// less are tried, with every way the ones before could have ended. Returns where the last is, -1 for none.
+@overflow(wrap)
+priv fn refined(c: [i16; 16], s: view Steps, costs: view Costs, first: u64, ctx: u64, ty: u64, weight: i64, mut z: [i16]) -> i32 {
+    let end: u64 = 0
+    let near = [0i32; 16]
+    for n in first..16u64 {
+        let i = if n == 0 { 0u64 } else { 1 }
+        let v = ((c[n].to_i32().abs() + (s.q[i].to_i32() >> 1)) * s.by[i].to_i32()) >> 16
+        near[n] = v
+        if v != 0 { end = n + 1 }
+    }
+    for n in 0..16u64 { z[n] = 0 }
+    if end == 0 { return -1 }
+    let none: i64 = 1 << 50
+    let at = (ty * 16 + first) * 3
+    // The best so far by what the last number was: 0, 1 or more. Zeros all the way cost nothing.
+    let b0 = none; let b1 = none; let b2 = none
+    if ctx == 0 { b0 = costs.go[ty * 16 + first].to_i64() * weight } else if ctx == 1 { b1 = 0 } else { b2 = 0 }
+    let best = costs.stop[at + ctx].to_i64() * weight
+    let best_n: u64 = 16
+    let best_k: u64 = 0
+    // For each place and kind of number: the number, and the kind before it.
+    let number = [0i32; 48]
+    let from = [0u8; 48]
+    for n in first..end {
+        let t0 = at * LEVELS; let t1 = t0 + LEVELS; let t2 = t1 + LEVELS
+        let x = c[n].to_i32().abs()
+        let q = s.q[if n == 0 { 0u64 } else { 1 }].to_i32()
+        let v = near[n]
+        let a0 = b0 + costs.level[t0].to_i64() * weight; let a1 = b1 + costs.level[t1].to_i64() * weight; let a2 = b2 + costs.level[t2].to_i64() * weight
+        let n0 = none; let n1 = none; let n2 = none
+        if a0 <= a1 && a0 <= a2 { n0 = a0 } else if a1 <= a2 { n0 = a1; from[n * 3] = 1 } else { n0 = a2; from[n * 3] = 2 }
+        for w in std.num.max(v - 1, 1)..v + 1 {
+            let l = std.num.min(w, 67).to_u64()
+            let off = x - w * q
+            let gain = (off * off - x * x).to_i64() * 64
+            let d0 = b0 + costs.level[t0 + l].to_i64() * weight; let d1 = b1 + costs.level[t1 + l].to_i64() * weight; let d2 = b2 + costs.level[t2 + l].to_i64() * weight
+            let d = d0; let k: u8 = 0
+            if d1 < d { d = d1; k = 1 }
+            if d2 < d { d = d2; k = 2 }
+            d += gain
+            let kind: u64 = if w == 1 { 1 } else { 2 }
+            if kind == 1 { n1 = d; number[n * 3 + 1] = w; from[n * 3 + 1] = k } else if d < n2 { n2 = d; number[n * 3 + 2] = w; from[n * 3 + 2] = k }
+            let whole = d + (if n < 15 { costs.stop[at + 3 + kind].to_i64() * weight } else { 0 })
+            if whole < best { best = whole; best_n = n; best_k = kind }
+        }
+        b0 = n0; b1 = n1; b2 = n2
+        at += 3
+    }
+    if best_n == 16 { return -1 }
+    let n = best_n; let k = best_k
+    loop {
+        z[n] = (if c[n] < 0 { 0 - number[n * 3 + k] } else { number[n * 3 + k] }).to_i16()
+        k = from[n * 3 + k].to_u64()
+        if n == first { break }
+        n -= 1
+    }
+    best_n.to_i32()
+}
+
+/// A block of 16 pixel rows and columns as its small blocks, each with rows and columns swapped.
+@inline @overflow(wrap)
+priv fn cut(plane: [u8], at: u64, stride: u64, rows: u64, mut out: [u8]) {
+    for k in 0..rows {
+        let r0 = std.simd.u8x16.load(plane, at + k * 4 * stride); let r1 = std.simd.u8x16.load(plane, at + (k * 4 + 1) * stride)
+        let r2 = std.simd.u8x16.load(plane, at + (k * 4 + 2) * stride); let r3 = std.simd.u8x16.load(plane, at + (k * 4 + 3) * stride)
+        let (a, b) = zip8(r0, r2); let (c, d) = zip8(r1, r3)
+        let (x0, x1) = zip8(a, c); let (x2, x3) = zip8(b, d)
+        std.simd.u8x16.store_slice(x0, mut out, k * 64); std.simd.u8x16.store_slice(x1, mut out, k * 64 + 16)
+        std.simd.u8x16.store_slice(x2, mut out, k * 64 + 32); std.simd.u8x16.store_slice(x3, mut out, k * 64 + 48)
+    }
+}
+
+@inline(always)
+priv fn zip8(x: simd<u8, 16>, y: simd<u8, 16>) -> (simd<u8, 16>, simd<u8, 16>) {
+    let a = x.to_array(); let b = y.to_array()
+    (std.simd.u8x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]]),
+     std.simd.u8x16.from_array([a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]]))
+}
+
+/// Two small blocks next to each other in `cut`'s result, as rows.
+@inline(always)
+priv fn both(src: [u8], at: u64) -> [simd<i16, 8>; 4] {
+    let (a0, a1) = halves(std.simd.i16x16.widen_u8(std.simd.u8x16.load(src, at)))
+    let (b0, b1) = halves(std.simd.i16x16.widen_u8(std.simd.u8x16.load(src, at + 16)))
+    let x = a0.to_array(); let y = b0.to_array(); let z = a1.to_array(); let w = b1.to_array()
+    [
+        std.simd.i16x8.from_array([x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]]), std.simd.i16x8.from_array([x[4], x[5], x[6], x[7], y[4], y[5], y[6], y[7]]),
+        std.simd.i16x8.from_array([z[0], z[1], z[2], z[3], w[0], w[1], w[2], w[3]]), std.simd.i16x8.from_array([z[4], z[5], z[6], z[7], w[4], w[5], w[6], w[7]]),
+    ]
+}
+
+@inline(always) @overflow(wrap)
+priv fn less(a: [simd<i16, 8>; 4], b: [simd<i16, 8>; 4]) -> [simd<i16, 8>; 4] { [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]] }
+
+/// Predicted plus the rest, as pixels.
+@inline(always) @overflow(wrap)
+priv fn joined(p: [simd<i16, 8>; 4], r: [simd<i16, 8>; 4]) -> (simd<u8, 16>, simd<u8, 16>) {
+    let lo = splat(0); let hi = splat(255)
+    (bytes(std.simd.i16x8.min(std.simd.i16x8.max(p[0] + r[0], lo), hi), std.simd.i16x8.min(std.simd.i16x8.max(p[1] + r[1], lo), hi)),
+     bytes(std.simd.i16x8.min(std.simd.i16x8.max(p[2] + r[2], lo), hi), std.simd.i16x8.min(std.simd.i16x8.max(p[3] + r[3], lo), hi)))
+}
+
+/// Saves two blocks of pixels in their place.
+@inline(always)
+priv fn place(px: (simd<u8, 16>, simd<u8, 16>), mut rec: [u8], at: u64, stride: u64) {
+    let a = px.0.to_array(); let b = px.1.to_array()
+    let top = std.simd.u8x16.from_array([a[0], a[8], b[0], b[8], a[4], a[12], b[4], b[12], a[1], a[9], b[1], b[9], a[5], a[13], b[5], b[13]]).to_array()
+    let low = std.simd.u8x16.from_array([a[2], a[10], b[2], b[10], a[6], a[14], b[6], b[14], a[3], a[11], b[3], b[11], a[7], a[15], b[7], b[15]]).to_array()
+    std.bytes.store_u64_le_slice(mut rec, at, std.bytes.load_u64_le(top, 0))
+    std.bytes.store_u64_le_slice(mut rec, at + stride, std.bytes.load_u64_le(top, 8))
+    std.bytes.store_u64_le_slice(mut rec, at + 2 * stride, std.bytes.load_u64_le(low, 0))
+    std.bytes.store_u64_le_slice(mut rec, at + 3 * stride, std.bytes.load_u64_le(low, 8))
+}
+
+/// How the eight directions of small blocks pick from the smoothed edge: less than 16 for the average of three
+/// neighbours, from 16 for that of two. Each by row and column, in the format's order from "vertical".
+priv const PICK: [u8; 128] = [
+    5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8,
+    3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0,
+    4, 5, 6, 7, 3, 4, 5, 6, 2, 3, 4, 5, 1, 2, 3, 4,
+    21, 22, 23, 24, 4, 5, 6, 7, 3, 21, 22, 23, 2, 4, 5, 6,
+    6, 7, 8, 9, 7, 8, 9, 10, 8, 9, 10, 11, 9, 10, 11, 12,
+    22, 23, 24, 25, 6, 7, 8, 9, 23, 24, 25, 10, 7, 8, 9, 11,
+    20, 4, 5, 6, 19, 3, 20, 4, 18, 2, 19, 3, 17, 1, 18, 2,
+    19, 2, 18, 1, 18, 1, 17, 0, 17, 0, 16, 16, 16, 16, 16, 16,
+]
+
+/// The same for `swizzle`, for pairs of directions with rows and columns swapped.
+priv struct Picks { three: [u8; 128], two: [u8; 128] }
+
+priv fn picks() -> Picks {
+    let p = Picks { three: [255; 128], two: [255; 128] }
+    for mode in 0..8u64 {
+        for y in 0..4u64 {
+            for x in 0..4u64 {
+                let v = PICK[mode * 16 + y * 4 + x]
+                let at = mode / 2 * 32 + x * 8 + mode % 2 * 4 + y
+                if v < 16 { p.three[at] = v } else { p.two[at] = v - 16 }
+            }
+        }
+    }
+    p
+}
+
+/// A block's numbers in saved order: 0 to 15 luma, 16 to 23 color, 24 the averages of a large block.
+priv struct Numbers { z: [i16; 400], last: [i32; 25] }
+
+/// The bits of modes, in 1/256: `(above * 10 + left) * 10 + mode`, and those of large blocks and color.
+priv struct ModeCosts { small: [u16; 1000], large: [u16; 4], chroma: [u16; 4] }
+
+/// The steps of a small block's prediction: which probability and which bit.
+priv const TREE: [[u8; 9]; 10] = [
+    [0, 9, 9, 9, 9, 9, 9, 9, 9], [1, 0, 9, 9, 9, 9, 9, 9, 9], [1, 1, 0, 9, 9, 9, 9, 9, 9], [1, 1, 1, 0, 0, 9, 9, 9, 9], [1, 1, 1, 0, 1, 0, 9, 9, 9],
+    [1, 1, 1, 0, 1, 1, 9, 9, 9], [1, 1, 1, 1, 9, 9, 0, 9, 9], [1, 1, 1, 1, 9, 9, 1, 0, 9], [1, 1, 1, 1, 9, 9, 1, 1, 0], [1, 1, 1, 1, 9, 9, 1, 1, 1],
+]
+
+priv fn mode_costs(bit: [u16; 257]) -> ModeCosts {
+    let m = ModeCosts { small: [0; 1000], large: [663, 919, 872, 919], chroma: [302, 984, 439, 642] }
+    for at in 0..100u64 {
+        for mode in 0..10u64 {
+            let sum: u32 = 0
+            for i in 0..9u64 { if TREE[mode][i] != 9 { sum += bit_cost(bit, TREE[mode][i] == 1, codecs.vp8_tables.MODES[at * 9 + i]) } }
+            m.small[at * 10 + mode] = sum.to_u16()
+        }
+    }
+    m
+}
+
+/// A stripe's pixels: luma, and color with the two halves of each row of a block next to each other.
+priv struct Pixels { y: Vec<u8>, c: Vec<u8>, busy: Vec<u8> }
+
+/// What a stripe became. For each large block: `kind` = 1 for one prediction | color's mode << 1 | nothing left << 3,
+/// 16 `modes`, and in `edge` which blocks at its bottom have numbers (as `context` says). `numbers`: for each block
+/// how many, and they. `starts`: where each row starts. `counts`: how often each step was 0 and 1.
+priv struct Stripe { kind: Vec<u8>, modes: Vec<u8>, edge: Vec<u16>, numbers: Vec<i16>, used: u64, starts: Vec<u64>, counts: Vec<u32>, deepest: [i32; 4] }
+
+@inline @overflow(wrap)
+priv fn luma(p: simd<i32, 8>) -> simd<i32, 8> {
+    let m = all(255)
+    ((p & m) * all(16839) + ((p >> all(8)) & m) * all(33059) + ((p >> all(16)) & m) * all(6420) + all(32768 + (16 << 16))) >> all(16)
+}
+
+@inline(always) @overflow(wrap)
+priv fn sums(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i32x8.from_array([a[0], a[2], a[4], a[6], b[0], b[2], b[4], b[6]]) + std.simd.i32x8.from_array([a[1], a[3], a[5], a[7], b[1], b[3], b[5], b[7]])
+}
+
+/// Two rows of pixels to two of luma and one of color.
+@overflow(wrap)
+priv fn convert(top: [u8], low: [u8], n: u64, mut y: [u8], mut c: [u8]) {
+    let i: u64 = 0
+    let m = all(255); let rb = all(0x00ff_00ff)
+    while i < n {
+        let a = std.simd.i32x8.load(top, i * 4); let b = std.simd.i32x8.load(top, i * 4 + 32)
+        let d = std.simd.i32x8.load(low, i * 4); let e = std.simd.i32x8.load(low, i * 4 + 32)
+        std.simd.u8x16.store_slice(bytes(narrow(luma(a)), narrow(luma(b))), mut y, i)
+        std.simd.u8x16.store_slice(bytes(narrow(luma(d)), narrow(luma(e))), mut y, n + i)
+        let two = sums((a & rb) + (d & rb), (b & rb) + (e & rb))
+        let g = sums(((a >> all(8)) & m) + ((d >> all(8)) & m), ((b >> all(8)) & m) + ((e >> all(8)) & m))
+        let r = two & all(0xffff); let bl = (two >> all(16)) & all(0xffff)
+        let half = all((1 << 17) + (128 << 18))
+        let u = (bl * all(28800) - r * all(9719) - g * all(19081) + half) >> all(18)
+        let v = (r * all(28800) - g * all(24116) - bl * all(4684) + half) >> all(18)
+        std.simd.u8x16.store_slice(bytes(narrow(u), narrow(v)), mut c, i)
+        i += 16
+    }
+}
+
+/// `n` pixels of row `y`, with the last pixel and row repeated outside the photo.
+priv fn padded(px: [u8], w: u64, h: u64, stride: u64, y: u64, n: u64, mut out: Vec<u8>) {
+    let at = std.num.min(y, h - 1) * stride
+    let _ = std.slice.copy_from(mut out[0..w * 4], px[at..at + w * 4])
+    let last = std.bytes.load_u32_le(px, at + (w - 1) * 4)
+    for x in w..n { std.bytes.store_u32_le_slice(mut out[..], x * 4, last) }
+}
+
+/// Rows `from` to `to` of large blocks, and how busy each block is (255 for the calmest, as libwebp counts).
+priv fn read(px: [u8], w: u64, h: u64, stride: u64, across: u64, from: u64, to: u64) -> Pixels {
+    let n = across * 16
+    let rows = to - from
+    let out = Pixels { y: Vec.filled(n * rows * 16, 0u8), c: Vec.filled(n * rows * 8, 0u8), busy: Vec.filled(across * rows, 0u8) }
+    let spare0: Vec<u8> = Vec.filled(n * 4, 0u8)
+    let spare1: Vec<u8> = Vec.filled(n * 4, 0u8)
+    for i in 0..rows * 8 {
+        let y = from * 16 + i * 2
+        let inside = w == n && y + 2 <= h
+        if !inside { padded(px, w, h, stride, y, n, mut spare0); padded(px, w, h, stride, y + 1, n, mut spare1) }
+        let a = y * stride
+        let top: [u8] = if inside { px[a..a + n * 4] } else { spare0[..] }
+        let low: [u8] = if inside { px[a + stride..a + stride + n * 4] } else { spare1[..] }
+        let at = i * 2 * n
+        convert(top, low, n, mut out.y[at..at + 2 * n], mut out.c[i * n..(i + 1) * n])
+    }
+    for my in 0..rows { for mx in 0..across { out.busy[my * across + mx] = busyness(out.y, out.c, my * 16 * n + mx * 16, my * 8 * n + mx * 16, n) } }
+    out
+}
+
+/// How little a large block's coefficients spread: 255 for the calmest. The averages count as their distance
+/// from the whole block's, where libwebp predicts them from its neighbours.
+@overflow(wrap)
+priv fn busyness(y: [u8], c: [u8], at: u64, c_at: u64, stride: u64) -> u8 {
+    let px = [0u8; 384]
+    cut(y, at, stride, 4, mut px[0..256])
+    cut(c, c_at, stride, 2, mut px[256..384])
+    let l = spread(px[0..256], 16, 16)
+    let u = spread(px[256..384], 8, 2)
+    std.num.clamp(255 - ((3 * l + u + 2) >> 2), 0, 255).to_u8()
+}
+
+/// `own`: how many blocks in a row share an average.
+@overflow(wrap)
+priv fn spread(px: [u8], n: u64, own: u64) -> i32 {
+    let bins = [0u32; 32]
+    let dc = [0i32; 16]
+    let i: u64 = 0
+    while i < n {
+        let c = forward(both(px, i * 16))
+        let line = [0i16; 32]
+        for k in 0..4u64 { std.simd.i16x8.store_slice(size_of(c[k]), mut line, k * 8) }
+        dc[i] = line[0].to_i32(); dc[i + 1] = line[4].to_i32()
+        for k in 0..32u64 { if k != 0 && k != 4 { bins[line[k].to_u64() & 31] += 1 } }
+        i += 2
+    }
+    // Averages of squares of blocks: all 16 of luma, four of each color, which lie as U U V V.
+    for i in 0..n {
+        let mean: i32 = 0
+        if own == 16 { for k in 0..16u64 { mean += dc[k] } } else {
+            let first = i & 2
+            mean = dc[first] + dc[first + 1] + dc[first + 4] + dc[first + 5]
+        }
+        mean /= (if own == 16 { 16 } else { 4 })
+        bins[std.num.min((dc[i] - mean).abs(), 31).to_u64()] += 1
+    }
+    let most: u32 = 0
+    let last: u64 = 1
+    for k in 0..32u64 { if bins[k] != 0 { most = std.num.max(most, bins[k]); last = k } }
+    if most > 1 { (510 * last.to_u32() / most).to_i32() } else { 0 }
+}
+
+@inline(always) @overflow(wrap)
+priv fn size_of(v: simd<i16, 8>) -> simd<i16, 8> {
+    std.simd.i16x8.min(std.simd.i16x8.max(v, splat(0) - v) >> splat(3), splat(31))
+}
+
+/// The squared distance of a prediction from the pixels, of two blocks.
+@inline(always) @overflow(wrap)
+priv fn apart(a: [simd<i16, 8>; 4], b: [simd<i16, 8>; 4]) -> simd<i32, 4> {
+    let d = less(a, b)
+    std.simd.i16x8.madd(d[0], d[0]) + std.simd.i16x8.madd(d[1], d[1]) + std.simd.i16x8.madd(d[2], d[2]) + std.simd.i16x8.madd(d[3], d[3])
+}
+
+/// The four predictions of a square of two or four blocks a side for one pair of its blocks. `top` and `left`:
+/// eight numbers each, of the pair's columns and (twice four) of its rows.
+@inline(always) @overflow(wrap)
+priv fn square(mode: u64, top: simd<i16, 8>, left: simd<i16, 8>, corner: simd<i16, 8>, dc: simd<i16, 8>) -> [simd<i16, 8>; 4] {
+    if mode == 0 { return [dc, dc, dc, dc] }
+    if mode == 3 { return [left, left, left, left] }
+    let t = top.to_array()
+    let a = std.simd.i16x8.from_array([t[0], t[0], t[0], t[0], t[4], t[4], t[4], t[4]]); let b = std.simd.i16x8.from_array([t[1], t[1], t[1], t[1], t[5], t[5], t[5], t[5]])
+    let c = std.simd.i16x8.from_array([t[2], t[2], t[2], t[2], t[6], t[6], t[6], t[6]]); let d = std.simd.i16x8.from_array([t[3], t[3], t[3], t[3], t[7], t[7], t[7], t[7]])
+    if mode == 2 { return [a, b, c, d] }
+    let l = left - corner; let lo = splat(0); let hi = splat(255)
+    [
+        std.simd.i16x8.min(std.simd.i16x8.max(a + l, lo), hi), std.simd.i16x8.min(std.simd.i16x8.max(b + l, lo), hi),
+        std.simd.i16x8.min(std.simd.i16x8.max(c + l, lo), hi), std.simd.i16x8.min(std.simd.i16x8.max(d + l, lo), hi),
+    ]
+}
+
+/// The edges of a square: 16 pixels above, 16 at the left, and between them.
+priv struct Edges { top: [i16; 16], left: [i16; 16], corner: i16, dc: i16 }
+
+@inline(always)
+priv fn Edges.of(e: view Edges, mode: u64, bx: u64, by: u64) -> [simd<i16, 8>; 4] {
+    let l = std.simd.i16x8.load_slice(e.left, by * 4 & 8).to_array()
+    let o = by * 4 & 4
+    square(mode, std.simd.i16x8.load_slice(e.top, bx * 4 & 8), std.simd.i16x8.from_array([l[o], l[o + 1], l[o + 2], l[o + 3], l[o], l[o + 1], l[o + 2], l[o + 3]]), splat(e.corner), splat(e.dc))
+}
+
+/// Edges from pixels: `size` 16 or 8. `has_top` and `has_left`: whether the average may use them.
+@inline @overflow(wrap)
+priv fn edges(top: [u8], left: [u8], corner: u8, size: u64, has_top: bool, has_left: bool) -> Edges {
+    let e = Edges { top: [0; 16], left: [0; 16], corner: corner.to_u16().to_i16(), dc: 128 }
+    let t: i32 = 0; let l: i32 = 0
+    for i in 0..size { e.top[i] = top[i].to_u16().to_i16(); t += top[i].to_i32(); e.left[i] = left[i].to_u16().to_i16(); l += left[i].to_i32() }
+    let n = size.to_i32()
+    if has_top && has_left { e.dc = ((t + l + n) / (2 * n)).to_i16() } else if has_top { e.dc = ((t + n / 2) / n).to_i16() } else if has_left { e.dc = ((l + n / 2) / n).to_i16() }
+    e
+}
+
+/// The 16 averages of a large block's small blocks, transformed once more, divided and brought back.
+@overflow(wrap)
+priv fn averages(dc: [i16; 16], s: view Steps, mut n: Numbers) -> [i16; 16] {
+    let t = [0i32; 16]
+    for i in 0..4u64 {
+        let a = dc[i * 4].to_i32(); let b = dc[i * 4 + 1].to_i32(); let c = dc[i * 4 + 2].to_i32(); let d = dc[i * 4 + 3].to_i32()
+        let a0 = a + c; let a1 = b + d; let a2 = b - d; let a3 = a - c
+        t[i * 4] = a0 + a1; t[i * 4 + 1] = a3 + a2; t[i * 4 + 2] = a3 - a2; t[i * 4 + 3] = a0 - a1
+    }
+    let back = [0i32; 16]
+    let last: i32 = -1
+    for i in 0..4u64 {
+        let a0 = t[i] + t[8 + i]; let a1 = t[4 + i] + t[12 + i]; let a2 = t[4 + i] - t[12 + i]; let a3 = t[i] - t[8 + i]
+        back[i] = (a0 + a1) >> 1; back[4 + i] = (a3 + a2) >> 1; back[8 + i] = (a3 - a2) >> 1; back[12 + i] = (a0 - a1) >> 1
+    }
+    for k in 0..16u64 {
+        let at = ZIGZAG[k].to_u64()
+        let i = if at == 0 { 0u64 } else { 1 }
+        let x = back[at]
+        let v = ((x.abs() + s.add[i].to_i32()) * s.by[i].to_i32()) >> 16
+        let signed = if x < 0 { 0 - v } else { v }
+        n.z[24 * 16 + k] = signed.to_i16()
+        if v != 0 { last = k.to_i32() }
+        back[at] = signed * s.q[i].to_i32()
+    }
+    n.last[24] = last
+    let out = [0i16; 16]
+    for i in 0..4u64 {
+        let a0 = back[i] + back[12 + i]; let a1 = back[4 + i] + back[8 + i]; let a2 = back[4 + i] - back[8 + i]; let a3 = back[i] - back[12 + i]
+        t[i] = a0 + a1; t[8 + i] = a0 - a1; t[4 + i] = a3 + a2; t[12 + i] = a3 - a2
+    }
+    for i in 0..4u64 {
+        let d = t[i * 4] + 3
+        let a0 = d + t[i * 4 + 3]; let a1 = t[i * 4 + 1] + t[i * 4 + 2]; let a2 = t[i * 4 + 1] - t[i * 4 + 2]; let a3 = d - t[i * 4 + 3]
+        out[i * 4] = ((a0 + a1) >> 3).to_i16(); out[i * 4 + 1] = ((a3 + a2) >> 3).to_i16(); out[i * 4 + 2] = ((a0 - a1) >> 3).to_i16(); out[i * 4 + 3] = ((a3 - a2) >> 3).to_i16()
+    }
+    out
+}
+
+/// What has been decided about a block, with `rec` as decoders will see it: rows of 32, after one of the pixels
+/// above, each from 8 on, after one of the pixels at the left.
+priv struct Choice { score: u64, numbers: Numbers, rec: [u8; 544], modes: [u8; 16], nonzero: u32 }
+
+priv fn new_choice() -> Choice {
+    Choice { score: 0, numbers: Numbers { z: [0; 400], last: [-1; 25] }, rec: [0; 544], modes: [0; 16], nonzero: 0 }
+}
+
+/// 1 for each of a line of blocks that has numbers.
+@inline(always)
+priv fn has(last: i32, first: i32) -> u64 { if last >= first { 1u64 } else { 0 } }
+
+/// One prediction for all of a large block. `allowed`: a bit for each mode.
+@overflow(wrap)
+priv fn large(src: [u8; 384], e: view Edges, allowed: u32, s: view Segment, c: view Costs, m: view ModeCosts, above: u32, before: u32, fine: bool, mut out: Choice) {
+    let best: u64 = 0xffff_ffff_ffff
+    let mode: u64 = 3
+    for k in 0..4u64 {
+        if (allowed >> k.to_u32()) & 1 == 0 { continue }
+        let sum = std.simd.i32x4.splat(0)
+        for i in 0..8u64 { sum = sum + apart(both(src, i * 32), e.of(k, i % 2 * 2, i / 2)) }
+        let score = std.simd.i32x4.reduce_add(sum).to_u64() * 256 + m.large[k].to_u64() * s.weight
+        if score < best { best = score; mode = k }
+    }
+    let kept: [[simd<i16, 8>; 4]; 8] = [[splat(0); 4]; 8]
+    let dc = [0i16; 16]
+    let off: i32 = 0
+    let bits = m.large[mode].to_u32()
+    let up = [(above & 1).to_u64(), (above >> 1 & 1).to_u64(), (above >> 2 & 1).to_u64(), (above >> 3 & 1).to_u64()]
+    let nonzero: u32 = 0
+    for i in 0..8u64 {
+        let t = forward(less(both(src, i * 32), e.of(mode, i % 2 * 2, i / 2)))
+        let first = t[0].to_array()
+        dc[i * 2] = first[0]; dc[i * 2 + 1] = first[4]
+        let flat = [std.simd.i16x8.from_array([0, first[1], first[2], first[3], 0, first[5], first[6], first[7]]), t[1], t[2], t[3]]
+        if fine {
+            let y = (i / 2).to_u32()
+            let x = i % 2 * 2
+            let l = if x == 0 { (before >> y & 1).to_u64() } else { (nonzero >> (i * 2 - 1).to_u32() & 1).to_u64() }
+            let last0 = refined(in_order(flat, false), s.luma, c, 1, up[x] + l, LARGE_AC, s.fine, mut out.numbers.z[i * 32..i * 32 + 16])
+            let last1 = refined(in_order(flat, true), s.luma, c, 1, up[x + 1] + has(last0, 1), LARGE_AC, s.fine, mut out.numbers.z[i * 32 + 16..i * 32 + 32])
+            up[x] = has(last0, 1); up[x + 1] = has(last1, 1)
+            nonzero |= (up[x] | up[x + 1] << 1).to_u32() << (i * 2).to_u32()
+            out.numbers.last[i * 2] = last0; out.numbers.last[i * 2 + 1] = last1
+            kept[i] = standing(out.numbers.z[i * 32..i * 32 + 16], out.numbers.z[i * 32 + 16..i * 32 + 32], s.luma)
+            continue
+        }
+        let d = divide(flat, s.luma)
+        off += d.left + d.right
+        kept[i] = d.back
+        let y = i / 2
+        let l = if i % 2 == 0 { (before >> y.to_u32() & 1).to_u64() } else { (nonzero >> (i * 2 - 1).to_u32() & 1).to_u64() }
+        let (z0, last0) = ordered(d.level, false)
+        let (z1, last1) = ordered(d.level, true)
+        let x = i % 2 * 2
+        let h0 = has(last0, 1); let h1 = has(last1, 1)
+        bits += block_cost(c, z0, last0, 1, up[x] + l, LARGE_AC) + block_cost(c, z1, last1, 1, up[x + 1] + h0, LARGE_AC)
+        up[x] = h0; up[x + 1] = h1
+        nonzero |= (h0 | h1 << 1).to_u32() << (i * 2).to_u32()
+        out.numbers.last[i * 2] = last0; out.numbers.last[i * 2 + 1] = last1
+        signed(d.level, false, mut out.numbers.z[i * 32..i * 32 + 16]); signed(d.level, true, mut out.numbers.z[i * 32 + 16..i * 32 + 32])
+    }
+    let back = averages(dc, s.large, mut out.numbers)
+    let z = [0u8; 16]
+    for i in 0..16u64 {
+        z[i] = std.num.min(out.numbers.z[384 + i].to_i32().abs(), 255).to_u8()
+        let d = dc[i].to_i32() - back[i].to_i32()
+        off += d * d
+    }
+    bits += block_cost(c, z, out.numbers.last[24], 0, (above >> 8 & 1).to_u64() + (before >> 8 & 1).to_u64(), LARGE_DC)
+    if out.numbers.last[24] >= 0 { nonzero |= 1 << 24 }
+    for i in 0..8u64 {
+        let r = kept[i]
+        let first = r[0].to_array()
+        let whole = [std.simd.i16x8.from_array([back[i * 2], first[1], first[2], first[3], back[i * 2 + 1], first[5], first[6], first[7]]), r[1], r[2], r[3]]
+        place(joined(e.of(mode, i % 2 * 2, i / 2), backward(whole)), mut out.rec, 40 + i / 2 * 128 + i % 2 * 8, 32)
+    }
+    for i in 0..16u64 { out.modes[i] = mode.to_u8() }
+    out.nonzero = nonzero
+    out.score = off.to_u64() * 64 + bits.to_u64() * s.weight
+}
+
+/// Each small block with its own prediction. False when it can't beat `most`. `from_top`: whether the row above is known.
+/// `over` and `beside`: the modes above and at the left. `h`: what modes' bits weigh, in 1/16.
+@overflow(wrap)
+priv fn small(src: [u8; 384], from_top: bool, s: view Segment, c: view Costs, m: view ModeCosts, k: view Picks, above: u32, before: u32, over: [u8], beside: [u8; 4], most: u64, h: u64, mut out: Choice) -> bool {
+    let total = 211 * s.weight * h / 16
+    let up = [(above & 1).to_u64(), (above >> 1 & 1).to_u64(), (above >> 2 & 1).to_u64(), (above >> 3 & 1).to_u64()]
+    let nonzero: u32 = 0
+    let two = std.simd.i16x16.splat(2); let one = std.simd.i16x16.splat(1)
+    for i in 0..16u64 {
+        let x = i % 4; let y = i / 4
+        let o = 40 + y * 128 + x * 4
+        let r: [u8] = out.rec
+        let l3 = r[o + 95]; let l2 = r[o + 63]; let l1 = r[o + 31]; let l0 = r[o - 1]
+        let t = std.simd.u8x16.load(r, o - 33).to_array()
+        let v = std.simd.u8x16.from_array([l3, l3, l2, l1, l0, t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[8], t[8]])
+        let end = std.simd.u8x16.splat(t[8])
+        let a = std.simd.i16x16.widen_u8(v)
+        let b = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(v, end, 1))
+        let d = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(v, end, 2))
+        let (e0, e1) = halves((a + b + b + d + two) >> two)
+        let (f0, f1) = halves((a + b + one) >> one)
+        let three = bytes(e0, e1); let mean = bytes(f0, f1)
+        let px = std.simd.u8x16.load(src, i * 16)
+        let (s0, s1) = halves(std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(px, std.simd.u8x16.from_array([0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7]))))
+        let (s2, s3) = halves(std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(px, std.simd.u8x16.from_array([8, 9, 10, 11, 8, 9, 10, 11, 12, 13, 14, 15, 12, 13, 14, 15]))))
+        let allowed: u32 = if from_top { 0x3ff } else if y == 0 { 0x200 } else if x == 3 { 0x33b } else { 0x3ff }
+        let left_mode = if x == 0 { beside[y] } else { out.modes[i - 1] }
+        let top_mode = if y == 0 { over[x] } else { out.modes[i - 4] }
+        let row = (top_mode.to_u64() * 10 + left_mode.to_u64()) * 10
+        let ctx = up[x] + (if x == 0 { (before >> y.to_u32() & 1).to_u64() } else { (nonzero >> (i - 1).to_u32() & 1).to_u64() })
+        let best: u64 = 0xffff_ffff_ffff
+        let mode: u64 = 9
+        let guess = [splat(0); 4]; let whole = [splat(0); 4]
+        for j in 0..5u64 {
+            if (allowed >> (j * 2).to_u32()) & 3 == 0 { continue }
+            let p = if j == 0 {
+                let dc = ((t[1].to_i32() + t[2].to_i32() + t[3].to_i32() + t[4].to_i32() + l0.to_i32() + l1.to_i32() + l2.to_i32() + l3.to_i32() + 4) >> 3).to_i16()
+                let q0 = t[0].to_u16().to_i16()
+                let side = std.simd.i16x8.from_array([0, 0, 0, 0, l0.to_u16().to_i16() - q0, l1.to_u16().to_i16() - q0, l2.to_u16().to_i16() - q0, l3.to_u16().to_i16() - q0])
+                let lo = splat(0); let hi = splat(255)
+                let t0 = t[1].to_u16().to_i16(); let t1 = t[2].to_u16().to_i16(); let t2 = t[3].to_u16().to_i16(); let t3 = t[4].to_u16().to_i16()
+                [
+                    std.simd.i16x8.min(std.simd.i16x8.max(side + std.simd.i16x8.from_array([dc, dc, dc, dc, t0, t0, t0, t0]), lo), hi),
+                    std.simd.i16x8.min(std.simd.i16x8.max(side + std.simd.i16x8.from_array([dc, dc, dc, dc, t1, t1, t1, t1]), lo), hi),
+                    std.simd.i16x8.min(std.simd.i16x8.max(side + std.simd.i16x8.from_array([dc, dc, dc, dc, t2, t2, t2, t2]), lo), hi),
+                    std.simd.i16x8.min(std.simd.i16x8.max(side + std.simd.i16x8.from_array([dc, dc, dc, dc, t3, t3, t3, t3]), lo), hi),
+                ]
+            } else {
+                let at = (j - 1) * 32
+                let (p0, p1) = halves(std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(three, std.simd.u8x16.load(k.three, at)) | std.simd.u8x16.swizzle(mean, std.simd.u8x16.load(k.two, at))))
+                let (p2, p3) = halves(std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(three, std.simd.u8x16.load(k.three, at + 16)) | std.simd.u8x16.swizzle(mean, std.simd.u8x16.load(k.two, at + 16))))
+                [p0, p1, p2, p3]
+            }
+            let t4 = forward(less([s0, s1, s2, s3], p))
+            let q = divide(t4, s.luma)
+            for side in 0..2u64 {
+                let now = j * 2 + side
+                if (allowed >> now.to_u32()) & 1 == 0 { continue }
+                let score = (if side == 0 { q.left } else { q.right }).to_u64() * 64 + m.small[row + now].to_u64() * s.weight * h / 16
+                if score >= best { continue }
+                let (z, end_at) = ordered(q.level, side == 1)
+                score += block_cost(c, z, end_at, 0, ctx, SMALL).to_u64() * s.weight
+                if score < best { best = score; mode = now; guess = p; whole = t4 }
+            }
+        }
+        total += best
+        if total >= most { return false }
+        let right = mode % 2 == 1
+        let last = refined(in_order(whole, right), s.luma, c, 0, ctx, SMALL, s.fine, mut out.numbers.z[i * 16..i * 16 + 16])
+        let z = out.numbers.z[i * 16..i * 16 + 16]
+        let g = joined(guess, backward(standing(z, z, s.luma)))
+        let g0 = g.0.to_array(); let g1 = g.1.to_array()
+        let n: u64 = if right { 4 } else { 0 }
+        for yy in 0..4u64 { out.rec[o + yy * 32] = g0[n + yy]; out.rec[o + yy * 32 + 1] = g0[n + 8 + yy]; out.rec[o + yy * 32 + 2] = g1[n + yy]; out.rec[o + yy * 32 + 3] = g1[n + 8 + yy] }
+        out.numbers.last[i] = last
+        out.modes[i] = mode.to_u8()
+        up[x] = has(last, 0)
+        nonzero |= up[x].to_u32() << i.to_u32()
+    }
+    out.numbers.last[24] = -1
+    out.nonzero = nonzero
+    out.score = total
+    true
+}
+
+/// The color of a large block. Returns its mode; `rec` gets eight rows of U and V next to each other.
+@overflow(wrap)
+priv fn chroma(src: [u8; 384], u: view Edges, v: view Edges, allowed: u32, s: view Segment, c: view Costs, m: view ModeCosts, above: u32, before: u32, mut n: Numbers, mut rec: [u8; 128], mut nonzero: u32) -> u64 {
+    let best: u64 = 0xffff_ffff_ffff
+    let mode: u64 = 3
+    for k in 0..4u64 {
+        if (allowed >> k.to_u32()) & 1 == 0 { continue }
+        let sum = apart(both(src, 256), u.of(k, 0, 0)) + apart(both(src, 288), v.of(k, 0, 0)) + apart(both(src, 320), u.of(k, 0, 1)) + apart(both(src, 352), v.of(k, 0, 1))
+        let score = std.simd.i32x4.reduce_add(sum).to_u64() * 256 + m.chroma[k].to_u64() * s.weight
+        if score < best { best = score; mode = k }
+    }
+    for i in 0..4u64 {
+        // The pairs lie as U V, U V, and are saved as U U, V V.
+        let p = if i % 2 == 0 { u.of(mode, 0, i / 2) } else { v.of(mode, 0, i / 2) }
+        let t = forward(less(both(src, 256 + i * 32), p))
+        let to = 16 + i % 2 * 4 + i / 2 * 2
+        let part = 4 + (i % 2 * 2).to_u32()
+        let low = i / 2
+        let a0 = if low == 0 { above >> part & 1 } else { nonzero >> (to - 2).to_u32() & 1 }
+        let a1 = if low == 0 { above >> (part + 1) & 1 } else { nonzero >> (to - 1).to_u32() & 1 }
+        let l = before >> (part + low.to_u32()) & 1
+        let last0 = refined(in_order(t, false), s.chroma, c, 0, (a0 + l).to_u64(), CHROMA, (s.fine + 2) / 3, mut n.z[to * 16..to * 16 + 16])
+        let last1 = refined(in_order(t, true), s.chroma, c, 0, a1.to_u64() + has(last0, 0), CHROMA, (s.fine + 2) / 3, mut n.z[to * 16 + 16..to * 16 + 32])
+        n.last[to] = last0; n.last[to + 1] = last1
+        nonzero |= (has(last0, 0) | has(last1, 0) << 1).to_u32() << to.to_u32()
+        place(joined(p, backward(standing(n.z[to * 16..to * 16 + 16], n.z[to * 16 + 16..to * 16 + 32], s.chroma))), mut rec, i / 2 * 64 + i % 2 * 8, 16)
+    }
+    mode
+}
+
+/// Counts a block's steps, and saves its numbers.
+@inline @overflow(wrap)
+priv fn keep(n: view Numbers, i: u64, first: u64, ctx: u64, ty: u64, mut out: Stripe) {
+    let last = n.last[i]
+    let at = ((ty * 8 + BANDS[first].to_u64()) * 3 + ctx) * 22
+    let used = out.used
+    if last < first.to_i32() { out.counts[at] += 1; out.numbers[used] = 0; out.used = used + 1; return }
+    let end = last.to_u64() + 1
+    out.numbers[used] = end.to_i16()
+    used += 1
+    out.counts[at + 1] += 1
+    for k in first..end {
+        let x = n.z[i * 16 + k]
+        out.numbers[used] = x
+        used += 1
+        let next = (ty * 8 + BANDS[k + 1].to_u64()) * 66
+        if x == 0 { out.counts[at + 2] += 1; at = next; continue }
+        let v = x.to_i32().abs()
+        out.counts[at + 3] += 1
+        if v == 1 { out.counts[at + 4] += 1; at = next + 22 } else {
+            out.counts[at + 5] += 1
+            if v <= 4 {
+                out.counts[at + 6] += 1
+                if v == 2 { out.counts[at + 8] += 1 } else { out.counts[at + 9] += 1; out.counts[at + 10 + (if v == 4 { 1u64 } else { 0 })] += 1 }
+            } else {
+                out.counts[at + 7] += 1
+                if v <= 10 { out.counts[at + 12] += 1; out.counts[at + 14 + (if v > 6 { 1u64 } else { 0 })] += 1 } else {
+                    out.counts[at + 13] += 1
+                    if v < 35 { out.counts[at + 16] += 1; out.counts[at + 18 + (if v >= 19 { 1u64 } else { 0 })] += 1 } else { out.counts[at + 17] += 1; out.counts[at + 20 + (if v >= 67 { 1u64 } else { 0 })] += 1 }
+                }
+            }
+            at = next + 44
+        }
+        if k < 15 { out.counts[at + (if k + 1 < end { 1u64 } else { 0 })] += 1 }
+    }
+    out.used = used
+}
+
+/// The probabilities a stripe's counts so far suggest, for its own decisions.
+priv fn learned(counts: [u32]) -> [u8; 1056] {
+    let p = [0u8; 1056]
+    for i in 0..1056u64 {
+        let zero = counts[i * 2] * 8 + codecs.vp8_tables.USUAL[i].to_u32()
+        let all = (counts[i * 2] + counts[i * 2 + 1]) * 8 + 256
+        p[i] = std.num.clamp(zero.to_u64() * 256 / all.to_u64(), 1, 255).to_u8()
+    }
+    p
+}
+
+/// Rows `from` to `from + rows` of large blocks.
+priv fn stripe(px: view Pixels, across: u64, from: u64, rows: u64, group: [u8], segments: [Segment; 4], room: u64) -> Stripe {
+    let out = Stripe {
+        kind: Vec.filled(across * rows, 0u8), modes: Vec.filled(across * rows * 16, 0u8), edge: Vec.filled(across * rows, 0u16),
+        numbers: Vec.filled(across * rows * 160 + 1024, 0i16), used: 0, starts: Vec.with_capacity(rows), counts: Vec.filled(2112, 0u32), deepest: [0; 4],
+    }
+    let costs = new_costs()
+    let m = mode_costs(costs.bit)
+    let k = picks()
+    let n = across * 16
+    // The pixels above, with one block more at the right.
+    let top: Vec<u8> = Vec.filled(n + 16, 127u8)
+    let top_c: Vec<u8> = Vec.filled(n, 127u8)
+    let over: Vec<u8> = Vec.filled(across * 4, 0u8)
+    let above: Vec<u32> = Vec.filled(across, 0u32)
+    let one = new_choice()
+    let many = new_choice()
+    let src = [0u8; 384]
+    let mode_bits: u64 = 0
+    for my in 0..rows {
+        out.starts.push(out.used)
+        costs.set(learned(out.counts))
+        let first = from + my == 0
+        let known = my > 0 || first
+        let left = [129u8; 16]; let left_u = [129u8; 8]; let left_v = [129u8; 8]
+        let corner: u8 = if first { 127 } else { 129 }
+        let corner_u = corner; let corner_v = corner
+        let beside: [u8; 4] = [0, 0, 0, 0]
+        let before: u32 = 0
+        for mx in 0..across {
+            if out.used + 512 > out.numbers.len() {
+                let bigger: Vec<i16> = Vec.filled(out.numbers.len() * 3 / 2, 0i16)
+                let _ = std.slice.copy_from(mut bigger[0..out.used], out.numbers[0..out.used])
+                out.numbers = move bigger
+            }
+            let at = my * across + mx
+            cut(px.y, my * 16 * n + mx * 16, n, 4, mut src[0..256])
+            cut(px.c, my * 8 * n + mx * 16, n, 2, mut src[256..384])
+            let s = segments[group[at]]
+            // Modes go in a part of the file that can't be larger than 512 KB, so their bits weigh more as it fills.
+            let due = room * (at + across) / (across * rows) + 1
+            let h: u64 = if mode_bits * 4 > due * 3 { 16 + 64 * (mode_bits * 4 - due * 3) / due } else { 16 }
+            let e = edges(top[mx * 16..mx * 16 + 16], left, corner, 16, my > 0, mx > 0)
+            // Without the row above only "horizontal" works.
+            let allowed: u32 = if known { 15 } else { 8 }
+            large(src, e, allowed, s, costs, m, above[mx], before, false, mut one)
+            let _ = std.slice.copy_from(mut many.rec[8..24], top[mx * 16..mx * 16 + 16])
+            many.rec[7] = corner
+            let far = std.bytes.load_u32_le(top, if mx + 1 < across { mx * 16 + 16 } else { mx * 16 + 12 })
+            if mx + 1 == across { far = (far >> 24) * 0x0101_0101 }
+            for y in 0..4u64 { std.bytes.store_u32_le_slice(mut many.rec, y * 128 + 24, far) }
+            for y in 0..16u64 { many.rec[y * 32 + 39] = left[y] }
+            let by_small = small(src, known, s, costs, m, k, above[mx], before, over[mx * 4..mx * 4 + 4], beside, one.score, h, mut many)
+            let eu = edges(top_c[mx * 16..mx * 16 + 8], left_u, corner_u, 8, my > 0, mx > 0)
+            let ev = edges(top_c[mx * 16 + 8..mx * 16 + 16], left_v, corner_v, 8, my > 0, mx > 0)
+            corner = top[mx * 16 + 15]; corner_u = top_c[mx * 16 + 7]; corner_v = top_c[mx * 16 + 15]
+            let kind: u8 = 0
+            let marks: u32 = 0
+            if by_small {
+                kind = settle(src, eu, ev, allowed, s, costs, m, false, above[mx], before, mut many, mut top[mx * 16..mx * 16 + 16], mut left, mut top_c[mx * 16..mx * 16 + 16], mut left_u, mut left_v, mut marks, mut out)
+                for i in 0..16u64 { out.modes[at * 16 + i] = many.modes[i] }
+                for i in 0..4u64 { over[mx * 4 + i] = many.modes[12 + i]; beside[i] = many.modes[i * 4 + 3] }
+                mode_bits += 40 * 256
+            } else {
+                large(src, e, 1u32 << one.modes[0].to_u32(), s, costs, m, above[mx], before, true, mut one)
+                kind = settle(src, eu, ev, allowed, s, costs, m, true, above[mx], before, mut one, mut top[mx * 16..mx * 16 + 16], mut left, mut top_c[mx * 16..mx * 16 + 16], mut left_u, mut left_v, mut marks, mut out)
+                for i in 0..16u64 { out.modes[at * 16 + i] = one.modes[0] }
+                for i in 0..4u64 { over[mx * 4 + i] = one.modes[0]; beside[i] = one.modes[0] }
+                mode_bits += 6 * 256
+            }
+            out.kind[at] = kind
+            // Small blocks leave the mark for averages as it was.
+            above[mx] = (marks & 0xff) | (if by_small { above[mx] & 256 } else { marks >> 16 & 256 })
+            before = (marks >> 8 & 0xff) | (if by_small { before & 256 } else { marks >> 16 & 256 })
+            out.edge[at] = above[mx].to_u16()
+        }
+    }
+    out
+}
+
+/// Does what is left for a block when its luma is decided. `marks`: which blocks at its bottom have numbers, then
+/// (from bit 8) at its right, and bit 24 for the averages. Returns its kind.
+@overflow(wrap)
+priv fn settle(src: [u8; 384], u: view Edges, v: view Edges, allowed: u32, s: view Segment, costs: view Costs, m: view ModeCosts, whole: bool, above: u32, before: u32, mut c: Choice, mut top: [u8], mut left: [u8; 16], mut top_c: [u8], mut left_u: [u8; 8], mut left_v: [u8; 8], mut marks: u32, mut out: Stripe) -> u8 {
+    let rec = [0u8; 128]
+    let nonzero = c.nonzero
+    let mode = chroma(src, u, v, allowed, s, costs, m, above, before, mut c.numbers, mut rec, mut nonzero)
+    let _ = std.slice.copy_from(mut top, c.rec[520..536])
+    let _ = std.slice.copy_from(mut top_c, rec[112..128])
+    for y in 0..16u64 { left[y] = c.rec[y * 32 + 55] }
+    for y in 0..8u64 { left_u[y] = rec[y * 16 + 7]; left_v[y] = rec[y * 16 + 15] }
+    let kind = (if whole { 1u64 } else { 0 }) | mode << 1
+    if nonzero == 0 { marks = 0; return (kind | 8).to_u8() }
+    let up = above; let l = before
+    if whole { keep(c.numbers, 24, 0, ((up >> 8 & 1) + (l >> 8 & 1)).to_u64(), LARGE_DC, mut out) }
+    let ty = if whole { LARGE_AC } else { SMALL }
+    let first: u64 = if whole { 1 } else { 0 }
+    for i in 0..16u64 {
+        let x = (i & 3).to_u32(); let y = (i >> 2).to_u32()
+        let a = if y == 0 { up >> x & 1 } else { nonzero >> (i - 4).to_u32() & 1 }
+        let b = if x == 0 { l >> y & 1 } else { nonzero >> (i - 1).to_u32() & 1 }
+        keep(c.numbers, i, first, (a + b).to_u64(), ty, mut out)
+    }
+    for i in 16..24u64 {
+        let part = ((i - 16) / 4 * 2).to_u32()
+        let x = (i & 1).to_u32(); let y = (i >> 1 & 1).to_u32()
+        let a = if y == 0 { up >> (4 + part + x) & 1 } else { nonzero >> (i - 2).to_u32() & 1 }
+        let b = if x == 0 { l >> (4 + part + y) & 1 } else { nonzero >> (i - 1).to_u32() & 1 }
+        keep(c.numbers, i, 0, (a + b).to_u64(), CHROMA, mut out)
+    }
+    marks = (nonzero >> 12 & 15) | (nonzero >> 18 & 3) << 4 | (nonzero >> 22 & 3) << 6
+        | ((nonzero >> 3 & 1) | (nonzero >> 6 & 2) | (nonzero >> 9 & 4) | (nonzero >> 12 & 8)
+            | (nonzero >> 13 & 16) | (nonzero >> 14 & 32) | (nonzero >> 15 & 64) | (nonzero >> 16 & 128)) << 8
+        | (nonzero & 1 << 24)
+    kind.to_u8()
+}
+
+/// The format's arithmetic coder. `range` is 128 to 255 with a bit to spare; `low` has `have` bits ready above eight more.
+priv struct Coder { out: Vec<u8>, used: u64, low: u64, range: u32, have: u32 }
+
+priv fn new_coder(room: u64) -> Coder { Coder { out: Vec.filled(room + 4096, 0u8), used: 0, low: 0, range: 255, have: 0 } }
+
+@inline(always) @overflow(wrap)
+priv fn Coder.put(mut c: Coder, one: bool, zero: u8) {
+    let split = 1 + (((c.range - 1) * zero.to_u32()) >> 8)
+    let range = if one { c.range - split } else { split }
+    if one { c.low += split.to_u64() }
+    let by = range.leading_zeros() - 24
+    c.range = range << by
+    c.low = c.low << by.to_u64()
+    c.have += by
+    if c.have >= 40 { c.spill() }
+}
+
+@inline(never) @overflow(wrap)
+priv fn Coder.spill(mut c: Coder) {
+    let rest = (c.have - 32).to_u64() + 8
+    let word = c.low >> rest
+    c.low &= (1u64 << rest) - 1
+    c.have -= 32
+    if word >> 32 != 0 { c.carry() }
+    std.bytes.store_u32_be_slice(mut c.out[..], c.used, (word & 0xffff_ffff).to_u32())
+    c.used += 4
+}
+
+@cold @overflow(wrap)
+priv fn Coder.carry(mut c: Coder) {
+    let i = c.used
+    while i > 0 {
+        i -= 1
+        c.out[i] += 1
+        if c.out[i] != 0 { return }
+    }
+}
+
+/// Makes sure there is room for a large block.
+@inline
+priv fn Coder.room(mut c: Coder) {
+    if c.used + 4096 > c.out.len() { c.out.resize_u8(c.out.len() * 3 / 2 + 4096, 0) }
+}
+
+priv fn Coder.bits(mut c: Coder, x: u32, n: u32) { for i in 0..n { c.put((x >> (n - 1 - i)) & 1 == 1, 128) } }
+
+/// A flag, and if it isn't 0, `n` bits and the sign.
+priv fn Coder.signed(mut c: Coder, x: i32, n: u32) {
+    c.bits(if x != 0 { 1 } else { 0 }, 1)
+    if x != 0 { c.bits(x.abs().to_u32(), n); c.bits(if x < 0 { 1 } else { 0 }, 1) }
+}
+
+@overflow(wrap)
+priv fn Coder.done(move c: Coder) -> Vec<u8> {
+    let c = move c
+    c.room()
+    // Zeros behind what is there until all of it has gone out.
+    for _ in 0..2 { let by = 40 - c.have; c.low = c.low << by.to_u64(); c.have = 40; c.spill() }
+    let n = c.used
+    let out = move c.out
+    out.truncate(n)
+    out
+}
+
+/// A block's numbers as steps.
+@inline @overflow(wrap)
+priv fn block(mut c: Coder, p: [u8; 1056], numbers: [i16], mut used: u64, first: u64, ctx: u64, ty: u64) -> u32 {
+    let end = numbers[used].to_u64()
+    used += 1
+    let at = ((ty * 8 + BANDS[first].to_u64()) * 3 + ctx) * 11
+    if end == 0 { c.put(false, p[at]); return 0 }
+    c.put(true, p[at])
+    for k in first..end {
+        let x = numbers[used].to_i32()
+        used += 1
+        let next = (ty * 8 + BANDS[k + 1].to_u64()) * 33
+        if x == 0 { c.put(false, p[at + 1]); at = next; continue }
+        c.put(true, p[at + 1])
+        let v = x.abs().to_u32()
+        if v == 1 { c.put(false, p[at + 2]); at = next + 11 } else {
+            c.put(true, p[at + 2])
+            if v <= 4 {
+                c.put(false, p[at + 3])
+                c.put(v != 2, p[at + 4])
+                if v != 2 { c.put(v == 4, p[at + 5]) }
+            } else { far(mut c, p[at..at + 11], v) }
+            at = next + 22
+        }
+        c.put(x < 0, 128)
+        if k < 15 { c.put(k + 1 < end, p[at]) }
+    }
+    1
+}
+
+/// A number from 5.
+@overflow(wrap)
+priv fn far(mut c: Coder, p: [u8], v: u32) {
+    c.put(true, p[3])
+    c.put(v > 10, p[6])
+    if v <= 10 {
+        c.put(v > 6, p[7])
+        if v <= 6 { c.put(v == 6, 159) } else { c.put(v >= 9, 165); c.put(v % 2 == 0, 145) }
+        return
+    }
+    c.put(v >= 35, p[8])
+    if v < 35 { c.put(v >= 19, p[9]) } else { c.put(v >= 67, p[10]) }
+    let (tab, low): ([u8], u32) = if v < 19 { (CAT3, 11) } else if v < 35 { (CAT4, 19) } else if v < 67 { (CAT5, 35) } else { (CAT6, 67) }
+    let n = tab.len().to_u32()
+    for i in 0..n { c.put(((v - low) >> (n - 1 - i)) & 1 == 1, tab[i]) }
+}
+
+/// Every eighth row's numbers, from row `from`.
+@overflow(wrap)
+priv fn part(from: u64, stripes: [Stripe], edge: [u16], tall: u64, across: u64, high: u64, p: [u8; 1056]) -> Vec<u8> {
+    let sum: u64 = 0
+    for s in stripes { sum += s.used }
+    let c = new_coder(sum / 16)
+    let my = from
+    while my < high {
+        let s = stripes[my / tall]
+        let row = my % tall
+        let used = s.starts[row]
+        let before: u32 = 0
+        for mx in 0..across {
+            let at = row * across + mx
+            let kind = s.kind[at]
+            let up: u32 = if my == 0 { 0 } else { edge[(my - 1) * across + mx].to_u32() }
+            if kind & 8 != 0 { before = if kind & 1 == 1 { 0 } else { before & 256 }; continue }
+            c.room()
+            let ty = SMALL
+            let first: u64 = 0
+            if kind & 1 == 1 {
+                before = (before & 255) | block(mut c, p, s.numbers, mut used, 0, ((up >> 8 & 1) + (before >> 8 & 1)).to_u64(), LARGE_DC) << 8
+                ty = LARGE_AC
+                first = 1
+            }
+            let tops = up
+            for y in 0..4u32 {
+                let l = before >> y & 1
+                for x in 0..4u32 {
+                    l = block(mut c, p, s.numbers, mut used, first, ((tops >> x & 1) + l).to_u64(), ty)
+                    tops = (tops & (0xffff_ffff ^ 1 << x)) | l << x
+                }
+                before = (before & (0xffff_ffff ^ 1 << y)) | l << y
+            }
+            for q in 0..2u32 {
+                for y in 0..2u32 {
+                    let i = 4 + q * 2 + y
+                    let l = before >> i & 1
+                    for x in 0..2u32 {
+                        let j = 4 + q * 2 + x
+                        l = block(mut c, p, s.numbers, mut used, 0, ((tops >> j & 1) + l).to_u64(), CHROMA)
+                        tops = (tops & (0xffff_ffff ^ 1 << j)) | l << j
+                    }
+                    before = (before & (0xffff_ffff ^ 1 << i)) | l << i
+                }
+            }
+        }
+        my += 8
+    }
+    c.done()
+}
+
+/// The probabilities that make the file smallest, with what it costs to save them.
+priv fn best_of(counts: [u64], bit: [u16; 257]) -> [u8; 1056] {
+    let p = [0u8; 1056]
+    for i in 0..1056u64 {
+        let zero = counts[i * 2]; let one = counts[i * 2 + 1]
+        let usual = codecs.vp8_tables.USUAL[i]; let kept = codecs.vp8_tables.KEPT[i]
+        let own = if zero + one == 0 { usual } else { std.num.clamp((zero * 256 + (zero + one) / 2) / (zero + one), 1, 255).to_u8() }
+        let old = zero * bit_cost(bit, false, usual).to_u64() + one * bit_cost(bit, true, usual).to_u64() + bit_cost(bit, false, kept).to_u64()
+        let new = zero * bit_cost(bit, false, own).to_u64() + one * bit_cost(bit, true, own).to_u64() + bit_cost(bit, true, kept).to_u64() + 2048
+        p[i] = if new < old { own } else { usual }
+    }
+    p
+}
+
+priv fn share(zero: u64, all: u64) -> u8 { if all == 0 { 255u8 } else { std.num.clamp((zero * 256 + all / 2) / all, 1, 255).to_u8() } }
+
+/// The file's first part: all settings, then the modes.
+priv fn front(stripes: [Stripe], across: u64, high: u64, segments: [Segment; 4], group: [u8], tall: u64, p: [u8; 1056]) -> Vec<u8> {
+    let c = new_coder(across * high * 6)
+    c.bits(0, 2)
+    let sizes = [0u64; 4]
+    for g in group { sizes[g] += 1 }
+    let all = across * high
+    let tree = [share(sizes[0] + sizes[1], all), share(sizes[0], sizes[0] + sizes[1]), share(sizes[2], sizes[2] + sizes[3])]
+    let filter: i32 = 0
+    for s in segments { filter = std.num.max(filter, s.filter) }
+    // Segments, each with its own level and filter.
+    c.bits(1, 1); c.bits(1, 1); c.bits(1, 1); c.bits(1, 1)
+    for s in segments { c.signed(s.level, 7) }
+    for s in segments { c.signed(s.filter, 6) }
+    for x in tree { c.bits(if x != 255 { 1 } else { 0 }, 1); if x != 255 { c.bits(x.to_u32(), 8) } }
+    // The filter: the normal one, not sharp, the same for all modes.
+    c.bits(0, 1); c.bits(filter.to_u32(), 6); c.bits(0, 3); c.bits(0, 1)
+    c.bits(3, 2)
+    c.bits(segments[0].level.to_u32(), 7)
+    c.signed(0, 4); c.signed(0, 4); c.signed(0, 4); c.signed(DC_LESS, 4); c.signed(0, 4)
+    c.bits(0, 1)
+    for i in 0..1056u64 {
+        let other = p[i] != codecs.vp8_tables.USUAL[i]
+        c.put(other, codecs.vp8_tables.KEPT[i])
+        if other { c.bits(p[i].to_u32(), 8) }
+    }
+    let empty: u64 = 0
+    for s in stripes { for k in s.kind { if k & 8 != 0 { empty += 1 } } }
+    let full = share(all - empty, all)
+    c.bits(1, 1); c.bits(full.to_u32(), 8)
+    let over: Vec<u8> = Vec.filled(across * 4, 0u8)
+    for my in 0..high {
+        let s = stripes[my / tall]
+        let beside: [u8; 4] = [0, 0, 0, 0]
+        for mx in 0..across {
+            let at = my % tall * across + mx
+            let kind = s.kind[at]
+            c.room()
+            let g = group[my * across + mx]
+            c.put(g >= 2, tree[0])
+            c.put(g & 1 == 1, if g >= 2 { tree[2] } else { tree[1] })
+            c.put(kind & 8 != 0, full)
+            let m: [u8] = s.modes[at * 16..at * 16 + 16]
+            c.put(kind & 1 == 1, 145)
+            if kind & 1 == 1 {
+                let side = m[0] == 1 || m[0] == 3
+                c.put(side, 156)
+                if side { c.put(m[0] == 1, 128) } else { c.put(m[0] == 2, 163) }
+            } else {
+                for i in 0..16u64 {
+                    let a = if i < 4 { over[mx * 4 + i] } else { m[i - 4] }
+                    let l = if i % 4 == 0 { beside[i / 4] } else { m[i - 1] }
+                    let q = (a.to_u64() * 10 + l.to_u64()) * 9
+                    for j in 0..9u64 { let b = TREE[m[i]][j]; if b != 9 { c.put(b == 1, codecs.vp8_tables.MODES[q + j]) } }
+                }
+            }
+            for i in 0..4u64 { over[mx * 4 + i] = m[12 + i]; beside[i] = m[i * 4 + 3] }
+            let color = kind >> 1 & 3
+            c.put(color != 0, 142)
+            if color != 0 { c.put(color != 2, 114); if color != 2 { c.put(color != 3, 183) } }
+        }
+    }
+    c.done()
+}
+
+/// Colors' averages are divided by less, as in libwebp.
+priv const DC_LESS: i32 = -2
+
+/// Four groups by how busy blocks are, each with its level and filter. libwebp's numbers.
+priv fn grouped(busy: [u8], quality: u32, mut group: Vec<u8>) -> [Segment; 4] {
+    let bins = [0u64; 256]
+    for b in busy { bins[b] += 1 }
+    let low: u64 = 0
+    while bins[low] == 0 { low += 1 }
+    let high: u64 = 255
+    while bins[high] == 0 { high -= 1 }
+    let center = [0i64; 4]
+    for k in 0..4u64 { center[k] = (low + (2 * k + 1) * (high - low) / 8).to_i64() }
+    let of = [0u8; 256]
+    let mean: i64 = 0
+    for _ in 0..6 {
+        let sum = [0u64; 4]; let count = [0u64; 4]
+        let k: u64 = 0
+        for a in low..high + 1 {
+            if bins[a] == 0 { continue }
+            let x = a.to_i64()
+            while k < 3 && (x - center[k + 1]).abs() < (x - center[k]).abs() { k += 1 }
+            of[a] = k.to_u8()
+            sum[k] += a * bins[a]; count[k] += bins[a]
+        }
+        let moved: i64 = 0
+        let total: i64 = 0; let all: i64 = 0
+        for j in 0..4u64 {
+            if count[j] == 0 { continue }
+            let new = ((sum[j] + count[j] / 2) / count[j]).to_i64()
+            moved += (new - center[j]).abs()
+            center[j] = new
+            total += new * count[j].to_i64(); all += count[j].to_i64()
+        }
+        mean = (total + all / 2) / all
+        if moved < 5 { break }
+    }
+    for i in 0..busy.len() { group[i] = of[busy[i]] }
+    let least = center[0]; let most = center[0]
+    for c in center { least = std.num.min(least, c); most = std.num.max(most, c) }
+    let range = std.num.max(most - least, 1)
+    let q = quality.to_f64() / 100.0
+    let base = std.f64.pow(if q < 0.75 { q * 2.0 / 3.0 } else { 2.0 * q - 1.0 }, 1.0 / 3.0)
+    let out: [Segment; 4] = [segment(0, 0); 4]
+    for k in 0..4u64 {
+        let alpha = std.num.clamp(255 * (center[k] - mean) / range, -127, 127)
+        let beta = std.num.clamp(255 * (center[k] - least) / range, 0, 255)
+        let level = std.num.clamp((114.0 * (1.0 - std.f64.pow(base, 1.0 - 0.9 * 0.5 / 128.0 * alpha.to_f64()))).to_i32(), 0, 127)
+        out[k] = segment(level, beta.to_i32())
+    }
+    out
+}
+
+priv fn segment(level: i32, beta: i32) -> Segment {
+    let at = level.to_u64()
+    let dc = codecs.vp8_tables.DC[at]; let ac = codecs.vp8_tables.AC[at]
+    let f = ac / 4 * 300 / (256 + beta)
+    let mean = (dc + 15 * ac + 8) / 16
+    Segment {
+        level, filter: if f < 2 { 0 } else { std.num.min(f, 63) },
+        luma: steps(dc, ac, 96, 80, false), large: steps(dc * 2, codecs.vp8_tables.AC2[at], 96, 108, false),
+        chroma: steps(codecs.vp8_tables.DC[std.num.clamp(level + DC_LESS, 0, 117).to_u64()], ac, 110, 115, false),
+        weight: std.num.max(4 * mean * mean / 128, 1).to_u64(), fine: std.num.max(3 * mean * mean / 128, 1).to_i64(),
+    }
+}
+
+/// A photo as a lossy WebP file. `px`: rows of `stride` bytes, 4 for each pixel, of which the last isn't used, in sRGB.
+/// `quality`: 0 to 100, about the same as libwebp's. `exif`: a TIFF file with the photo's data, or empty.
+/// Empty when the photo can't be saved in this format.
+pub fn encode(px: [u8], w: u32, h: u32, stride: u64, quality: u32, exif: [u8]) -> Vec<u8>
+    needs { std.tasks.Tasks }
+    requires w > 0 && h > 0 && quality <= 100
+{
+    if w > 16383 || h > 16383 { return [] }
+    let across = (w.to_u64() + 15) / 16
+    let high = (h.to_u64() + 15) / 16
+    let tall = std.num.max(TALL, (high + 15) / 16)
+    let n = (high + tall - 1) / tall
+    let cores = std.tasks.Tasks.width()
+    let pixels = std.tasks.for_n_bounded(n, cores) { i => read(px, w.to_u64(), h.to_u64(), stride, across, i * tall, std.num.min((i + 1) * tall, high)) }
+    let busy: Vec<u8> = Vec.with_capacity(across * high)
+    for p in pixels { busy.push_bytes(p.busy) }
+    let group: Vec<u8> = Vec.filled(across * high, 0u8)
+    let segments = grouped(busy, quality, mut group)
+    let stripes = std.tasks.for_n_bounded(n, cores) { i =>
+        let rows = std.num.min(tall, high - i * tall)
+        // Of the 512 KB for modes, in 1/256 bit, with some to spare.
+        stripe(pixels[i], across, i * tall, rows, group[i * tall * across..(i * tall + rows) * across], segments, 450_000 * 8 * 256 * rows / high)
+    }
+    // Small blocks leave the mark for averages as it was, which a stripe can't know of the one above.
+    let edge: Vec<u16> = Vec.filled(across * high, 0u16)
+    for my in 0..high {
+        let s = stripes[my / tall]
+        for mx in 0..across {
+            let at = my % tall * across + mx
+            let i = my * across + mx
+            let old = if my > 0 && s.kind[at] & 1 == 0 { edge[i - across] & 256 } else { 0 }
+            edge[i] = (s.edge[at] & (if s.kind[at] & 1 == 0 { 255 } else { 511 })) | old
+        }
+    }
+    let counts: Vec<u64> = Vec.filled(2112, 0u64)
+    for s in stripes { for i in 0..2112u64 { counts[i] += s.counts[i].to_u64() } }
+    let p = best_of(counts, new_costs().bit)
+    let parts = std.tasks.for_n_bounded(9, cores) { i => if i == 8 { front(stripes, across, high, segments, group, tall, p) } else { part(i, stripes, edge, tall, across, high, p) } }
+    let modes = parts[8].len()
+    if modes >= 1 << 19 { return [] }
+    let out: Vec<u8> = []
+    let tag = 1 << 4 | modes << 5
+    out.push(tag.to_u8()); out.push((tag >> 8).to_u8()); out.push((tag >> 16).to_u8())
+    out.push_bytes([0x9d, 0x01, 0x2a])
+    out.push_u16_le(w.to_u16()); out.push_u16_le(h.to_u16())
+    out.push_bytes(parts[8])
+    for i in 0..7u64 { let l = parts[i].len(); if l >= 1 << 24 { return [] }; out.push(l.to_u8()); out.push((l >> 8).to_u8()); out.push((l >> 16).to_u8()) }
+    for i in 0..8u64 { out.push_bytes(parts[i]) }
+    codecs.riff.file(b"VP8 ", out, w, h, exif)
+}

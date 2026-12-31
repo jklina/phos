@@ -1,0 +1,24 @@
+/// The container of WebP files.
+namespace codecs.riff
+
+/// A WebP file of one picture, `kind` "VP8 " or "VP8L". `exif`: a TIFF file with the photo's data, or empty.
+pub fn file(kind: [u8], data: [u8], w: u32, h: u32, exif: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + exif.len() + 64)
+    out.push_bytes(b"RIFF\x00\x00\x00\x00WEBP")
+    if exif.len() > 0 {
+        out.push_bytes(b"VP8X\x0a\x00\x00\x00\x08\x00\x00\x00")
+        out.push_u16_le((w - 1).to_u16()); out.push(((w - 1) >> 16).to_u8())
+        out.push_u16_le((h - 1).to_u16()); out.push(((h - 1) >> 16).to_u8())
+    }
+    chunk(mut out, kind, data)
+    if exif.len() > 0 { chunk(mut out, b"EXIF", exif) }
+    out.put_u32_le(4, (out.len() - 8).to_u32())
+    out
+}
+
+priv fn chunk(mut out: Vec<u8>, kind: [u8], data: [u8]) {
+    out.push_bytes(kind)
+    out.push_u32_le(data.len().to_u32())
+    out.push_bytes(data)
+    if data.len() % 2 == 1 { out.push(0) }
+}

@@ -25,5 +25,7 @@ priv fn made(format: str, px: [u8], w: u32, h: u32, quality: u32, lossless: bool
     let stride = w.to_u64() * 4
     if format == "jpeg" { return codecs.jpeg.encode(px, w, h, stride, quality, []) }
     if format == "png" { return codecs.png.encode(px, w, h, stride, []) }
+    if format == "webp" && lossless { return codecs.vp8l.encode(px, w, h, stride, []) }
+    if format == "webp" { return codecs.vp8.encode(px, w, h, stride, quality, []) }
     []
 }
