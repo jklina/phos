@@ -1,18 +1,82 @@
-/// Exporting: what the dialog holds, and going through the photos one by one. Pure, like
-/// `app.blood`; `native/export.m` loads the originals and writes the files.
+/// Exporting: what the dialog holds, its preview, and going through the photos one by one. Pure, like
+/// `app.blood`; `native/export.m` loads the originals, makes the preview and writes the files.
 namespace phos
 
-pub const FORMATS: [str; 2] = ["JPEG", "PNG"]
-/// Long edges to choose from; 0 keeps the photo's own size.
-pub const EDGES: [u32; 3] = [0, 1080, 640]
+/// In the order of `SL_JPEG` and so on in C.
+pub const FORMATS: [str; 4] = ["JPEG", "PNG", "WebP", "JPEG XL"]
+priv const ENDINGS: [str; 4] = ["jpg", "png", "webp", "jxl"]
+pub const JPEG: u64 = 0
+pub const PNG: u64 = 1
+pub const WEBP: u64 = 2
+pub const JXL: u64 = 3
 
-@derive(Copy)
+/// The longest edge a file can have. WebP can't hold more, the others are drawn on the graphics chip.
+pub fn most_pixels(format: u64) -> u32 { if format == WEBP { 16_383 } else { 16_384 } }
+
+/// How large the picture is to be: its own size, or pixels along one side. The other side follows.
+@derive(Copy, Eq, Show)
+pub enum Span { Own, Wide { px: u32 }, High { px: u32 }, Long { px: u32 } }
+
+/// What a drag in the preview holds on to, and where that was.
+@derive(Copy, Eq)
+pub enum ProofGrab { None, Line { from: f32 }, Photo { x: f64, y: f64 } }
+
+/// The preview: one photo's files as they would be saved now.
+pub struct Proof {
+    pub key: u32 = 0
+    /// The number `Native.export_open` gave, 0 for none, and which `Native.export_try` was the last.
+    pub run: u32 = 0
+    pub turn: u32 = 0
+    /// The loaded photo, 0 until it is there, and its size. `mended`: with its repairs laid over it.
+    pub image: u32 = 0
+    pub own: Option<(u32, u32)> = .None
+    pub mended: bool = false
+    /// Percent of the original downloaded from iCloud, and why there is no preview, for `export_error`.
+    pub percent: Option<u64> = .None
+    pub failed: u64 = 0
+
+    /// The picture at its new size, before it was saved and as the file has it, and which format that is.
+    pub before: u32 = 0
+    pub after: u32 = 0
+    pub after_of: u64 = 0
+    pub w: u32 = 0
+    pub h: u32 = 0
+    /// Bytes of the file in each format, 0 while not known.
+    pub bytes: [u64; 4] = [0; 4]
+    /// The chosen format's file is as chosen now, all of them are, and what was chosen.
+    pub fresh: bool = false
+    pub done: bool = false
+    pub asked: Option<(u32, u32, FileFormat)> = .None
+
+    /// The middle of the part in view, 0-1 across the picture, and where the line is across the view.
+    pub x: f64 = 0.5
+    pub y: f64 = 0.5
+    pub wipe: f32 = 0.5
+    pub fit: bool = false
+    pub hold: ProofGrab = .None
+    /// What the window shows, in the order of `State.proof_shot`.
+    pub shows: [ui.ImageId; 3] = [ui.ImageId.none(); 3]
+}
+
 pub enum ExportMsg {
     /// Opens the dialog for the chosen photos.
     Ask
     Format { ix: u64 }
-    Edge { ix: u64 }
     Quality { to: f64 }
+    Lossless
+    Size { to: Span }
+    /// Typing a width, or the long edge of several photos, or a height; and done with that.
+    Type { wide: bool, text: str }
+    Typed
+    /// An arrow key in one of those.
+    Step { wide: bool, by: i64 }
+    /// The preview: the whole picture or 100%, dragging, going somewhere, and moving on by some points.
+    Fit { on: bool }
+    Take { line: bool }
+    Drag { dx: f32, dy: f32 }
+    Go { x: f64, y: f64 }
+    Pan { dx: f32, dy: f32 }
+    Wipe { by: f32 }
     /// Asks where to, and starts.
     Start
     Stop
@@ -27,9 +91,14 @@ pub struct Snag { pub name: str, pub error: str = "", pub note: str = "" }
 
 pub struct Outbox {
     pub format: u64 = 0
-    pub edge: u64 = 0
-    /// Percent; only for JPEG.
+    pub span: Span = .Own
+    /// Percent; not for PNG.
     pub quality: f64 = 90.0
+    /// Only for WebP and JPEG XL.
+    pub lossless: bool = false
+    /// What is being typed for the size, and whether that is the width.
+    pub typing: Option<(bool, str)> = .None
+    pub proof: Proof = Proof {}
 
     pub keys: Vec<u32> = []
     /// Where the files go. Remembered between runs.
@@ -51,8 +120,15 @@ pub struct Outbox {
     pub over: bool = false
 }
 
-pub fn Outbox.png(o: Outbox) -> bool { o.format == 1 }
-pub fn Outbox.ext(o: Outbox) -> str { if o.png() { "png" } else { "jpg" } }
+pub fn Outbox.ext(o: Outbox) -> str { ENDINGS[o.format] }
+/// Every pixel stays as it is.
+pub fn Outbox.exact(o: Outbox) -> bool { o.format == PNG || (o.lossless && o.format >= WEBP) }
+pub fn Outbox.file_format(o: Outbox) -> FileFormat {
+    FileFormat { kind: o.format.to_u32(), lossless: if o.lossless && o.format >= WEBP { 1 } else { 0 }, quality: (o.quality / 100.0).to_f32() }
+}
+
+/// A picture's size in pixels as this export makes it.
+pub fn Outbox.fitted(o: Outbox, g: Geometry) -> (u32, u32) { fitted(g.pixels(most_pixels(o.format)), o.span) }
 
 /// The photos to export, in the order they are shown.
 pub fn State.exportable(s: State) -> Vec<u32> {
@@ -63,10 +139,52 @@ pub fn State.exportable(s: State) -> Vec<u32> {
     out
 }
 
-/// The picture's size in pixels: `edge` on its longer side, but never more than it has.
-pub fn Geometry.export_size(g: Geometry, edge: u32) -> (u32, u32) {
-    let own = std.num.max(std.f64.round(std.f64.max(g.w, g.h)).to_u32(), 1)
-    g.fit(if edge == 0 { own } else { std.num.min(edge, own) })
+/// The picture's own size in whole pixels, with neither side longer than `most`.
+pub fn Geometry.pixels(g: Geometry, most: u32) -> (u32, u32) {
+    let w = std.num.max(std.f64.round(g.w).to_u32(), 1)
+    let h = std.num.max(std.f64.round(g.h).to_u32(), 1)
+    if std.num.max(w, h) <= most { (w, h) } else { fitted((w, h), .Long { px: most }) }
+}
+
+/// `b` pixels, when `a` of them next to it become `to`. Rounded, and never none.
+priv fn follows(b: u32, a: u32, to: u32) -> u32 {
+    let n = std.num.max(a, 1).to_u64()
+    std.num.max((b.to_u64() * to.to_u64() * 2 + n) / (n * 2), 1).to_u32()
+}
+
+/// `own` at another size but in the same shape, and never larger.
+pub fn fitted(own: (u32, u32), span: Span) -> (u32, u32) {
+    let (w, h) = own
+    match span {
+        .Own => own
+        .Wide { px } => {
+            let to = std.num.clamp(px, 1, w)
+            (to, follows(h, w, to))
+        }
+        .High { px } => {
+            let to = std.num.clamp(px, 1, h)
+            (follows(w, h, to), to)
+        }
+        .Long { px } => fitted(own, if w >= h { .Wide { px } } else { .High { px } })
+    }
+}
+
+/// A file's size, "870 KB" or "4.4 MB".
+pub fn weight_text(bytes: u64) -> str {
+    if bytes < 999_500 { return "${std.num.max((bytes + 500) / 1000, 1)} KB" }
+    if bytes >= 9_950_000 { return "${grouped((bytes + 500_000) / 1_000_000)} MB" }
+    let tenths = (bytes + 50_000) / 100_000
+    "${tenths / 10}.${tenths % 10} MB"
+}
+
+/// "2.6 MP", or "0.24 MP" when it's less than one.
+pub fn megapixels(w: u32, h: u32) -> str {
+    let hundredths = (w.to_u64() * h.to_u64() + 5000) / 10_000
+    if hundredths >= 100 {
+        let tenths = (hundredths + 5) / 10
+        return "${tenths / 10}.${tenths % 10} MP"
+    }
+    "0.${if hundredths < 10 { "0" } else { "" }}$hundredths MP"
 }
 
 priv const PHOTO_EXTS: [str; 24] = ["jpg", "jpeg", "heic", "heif", "hif", "png", "tif", "tiff", "gif", "webp", "avif", "bmp", "jp2", "psd", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw"]
@@ -87,6 +205,10 @@ pub fn split_path(path: str) -> (str, str) {
     (if dir.is_empty() { "/" } else { dir }, stem_of(parts[parts.len() - 1]))
 }
 
+/// What `EV_PROOF` is about besides a format's file, `SL_PROOF_*` in C. The third is that all is done.
+priv const PROOF_DRAWN: u64 = 4
+priv const PROOF_FAILED: u64 = 6
+
 /// Why `Native` couldn't export a photo, `SL_NO_*` in C.
 pub fn export_error(why: u64) -> str {
     match why {
@@ -103,7 +225,8 @@ pub fn export_error(why: u64) -> str {
 /// Starts, once the user has said where. `stem` names the file when there is one photo.
 pub fn State.begin_export(mut s: State, move dir: str, move stem: str) {
     if s.out.running || !(s.dialog is .Export) || s.out.keys.is_empty() { return }
-    let o = Outbox { format: s.out.format, edge: s.out.edge, quality: s.out.quality, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
+    s.end_proof()
+    let o = Outbox { format: s.out.format, span: s.out.span, quality: s.out.quality, lossless: s.out.lossless, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
     s.out = move o
     s.menu = .None
     s.todo.push(.SavePrefs)
@@ -112,6 +235,14 @@ pub fn State.begin_export(mut s: State, move dir: str, move stem: str) {
 
 /// A result from `Native` about the photo being exported.
 fn State.export_event(mut s: State, ev: NativeEvent) {
+    if s.out.proof.run != 0 && ev.status == s.out.proof.run {
+        s.proof_event(ev)
+        return
+    }
+    if ev.kind == EV_PROOF {
+        if ev.count != 0 { s.todo.push(.DropImage { image: ev.count.to_u32() }) }
+        return
+    }
     if !s.out.running || s.out.run == 0 || ev.status != s.out.run {
         // From an export given up since.
         if ev.kind == EV_EXPORT_READY { s.todo.push(.DropImage { image: ev.count.to_u32() }) }
@@ -121,7 +252,7 @@ fn State.export_event(mut s: State, ev: NativeEvent) {
         s.out.percent = .Some(std.num.min(ev.count, 100))
     } else if ev.kind == EV_EXPORT_READY {
         s.out.percent = .None
-        if ev.total >> 32 != 0 && EDGES[s.out.edge] == 0 { s.out.note = "Made smaller: 16,384 pixels is the longest edge Phos can save." }
+        if ev.total >> 32 != 0 && s.out.span is .Own { s.out.note = "Made smaller: 16,384 pixels is the longest edge Phos can save." }
         s.todo.push(.ExportSave { image: ev.count.to_u32(), w: (ev.total & 0xffff).to_u32(), h: ((ev.total >> 16) & 0xffff).to_u32() })
     } else {
         let name = s.out.name.clone()
@@ -147,30 +278,72 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
             if !(s.dialog is .None) || s.chosen().is_empty() { return }
             s.wrap_up()
             s.out.keys = s.exportable()
+            s.out.typing = .None
+            // A width or height means one shape. Several photos have a long edge in common.
+            if s.out.keys.len() > 1 && s.out.span is .Wide { .. } | .High { .. } { s.out.span = .Own }
+            s.out.proof = Proof { key: s.out.keys[0] }
+            s.todo.push(.ProofOpen { key: s.out.keys[0] })
             s.open_dialog(.Export, mut cmds)
         }
         .Format { ix } => {
-            s.menu = .None
-            s.out.format = std.num.min(ix, 1)
+            s.out.format = std.num.min(ix, FORMATS.len() - 1)
+            s.prove()
         }
-        .Edge { ix } => {
-            s.menu = .None
-            s.out.edge = std.num.min(ix, EDGES.len() - 1)
+        .Quality { to } => {
+            s.out.quality = std.f64.clamp(std.f64.round(to), 50.0, 100.0)
+            s.prove()
         }
-        .Quality { to } => s.out.quality = std.f64.clamp(std.f64.round(to), 50.0, 100.0)
-        .Start => if s.dialog is .Export && !s.out.running { s.todo.push(.ChooseFolder) }
+        .Lossless => {
+            s.out.lossless = !s.out.lossless
+            s.prove()
+        }
+        .Size { to } => {
+            s.out.typing = .None
+            s.out.span = to
+            s.prove()
+        }
+        .Type { wide, text } => {
+            let digits = ""
+            for c in std.bytes.of_str(text).view_of() { if std.text.is_ascii_digit(c) && digits.len() < 5 { digits.push("${c - '0'}") } }
+            let n = std.num.parse_u32(digits) ?? 0
+            s.out.typing = .Some((wide, digits))
+            if n > 0 { s.out.span = s.side_span(wide, n) }
+            s.prove()
+        }
+        .Typed => s.out.typing = .None
+        .Step { wide, by } => {
+            let (w, h) = s.new_size()
+            let now = if s.out.keys.len() > 1 { if s.out.span is .Long { px } { px } else { std.num.max(w, h) } } else if wide { w } else { h }
+            s.out.typing = .None
+            s.out.span = s.side_span(wide, std.num.clamp(now.to_i64() + by, 1, 99_999).to_u32())
+            s.prove()
+        }
+        .Fit { on } => {
+            s.out.proof.fit = on
+            s.look_at(s.out.proof.x, s.out.proof.y)
+        }
+        .Take { line } => s.out.proof.hold = if line { .Line { from: s.out.proof.wipe } } else { .Photo { x: s.out.proof.x, y: s.out.proof.y } }
+        .Drag { dx, dy } => match s.out.proof.hold {
+            .Line { from } => s.out.proof.wipe = std.num.clamp(from + dx / s.proof_room().w, 0.02, 0.98)
+            .Photo { x, y } => if s.proof_stage() is .Some(st) { s.look_at(x - (dx / st.w).to_f64(), y - (dy / st.h).to_f64()) }
+            .None => {}
+        }
+        .Go { x, y } => s.look_at(x, y)
+        .Pan { dx, dy } => if s.proof_stage() is .Some(st) { s.look_at(s.out.proof.x + (dx / st.w).to_f64(), s.out.proof.y + (dy / st.h).to_f64()) }
+        .Wipe { by } => s.out.proof.wipe = std.num.clamp(s.out.proof.wipe + by, 0.02, 0.98)
+        .Start => if s.dialog is .Export && !s.out.running {
+            s.out.typing = .None
+            s.todo.push(.ChooseFolder)
+        }
         .Stop => {
             if !(s.dialog is .Export) { return }
-            if !(s.menu is .None) {
-                s.menu = .None
-                return
-            }
             s.dialog = .None
+            s.end_proof()
+            s.todo.push(.ExportStop)
             if !s.out.running { return }
             s.out.running = false
             s.out.over = false
             s.out.run = 0
-            s.todo.push(.ExportStop)
             s.say(if s.out.done == 0 { "Export cancelled" } else { "Export cancelled after ${s.out.done} of ${photos_text(s.out.keys.len())}" }, mut cmds)
             if s.out.done > 0 { s.toast_show = .Files }
         }
@@ -187,4 +360,161 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Show => s.todo.push(.ShowFile)
     }
+}
+
+// ---- the preview ----
+
+/// Lets go of the preview.
+pub fn State.end_proof(mut s: State) {
+    for image in [s.out.proof.image, s.out.proof.before, s.out.proof.after] { if image != 0 { s.todo.push(.DropImage { image }) } }
+    s.out.proof = Proof {}
+}
+
+/// The previewed photo's edit, and its geometry at the size it was loaded, or is said to have until then.
+pub fn State.proof_geometry(s: State) -> (Geometry, Edit) {
+    let key = s.out.proof.key
+    let a = s.asset(key) ?? Asset {}
+    let (w, h) = s.out.proof.own ?? (a.w, a.h)
+    let edit = s.edit_of(key)
+    (edit.geometry(w, h, false), edit)
+}
+
+/// The previewed picture's own size in pixels, and the one it gets.
+pub fn State.own_size(s: State) -> (u32, u32) { s.proof_geometry().0.pixels(most_pixels(s.out.format)) }
+pub fn State.new_size(s: State) -> (u32, u32) { fitted(s.own_size(), s.out.span) }
+
+priv fn State.side_span(s: State, wide: bool, px: u32) -> Span { if s.out.keys.len() > 1 { .Long { px } } else if wide { .Wide { px } } else { .High { px } } }
+
+/// The own size of photo `i` of the export, and the one it gets.
+pub fn State.sizes_of(s: State, i: u64) -> ((u32, u32), (u32, u32)) {
+    let key = s.out.keys[i]
+    if key == s.out.proof.key { return (s.own_size(), s.new_size()) }
+    let a = s.asset(key) ?? Asset {}
+    let own = s.edit_of(key).geometry(a.w, a.h, false).pixels(most_pixels(s.out.format))
+    (own, fitted(own, s.out.span))
+}
+
+/// Has the preview made again when something about the files changed.
+priv fn State.prove(mut s: State) {
+    if s.out.proof.image == 0 { return }
+    let (w, h) = s.new_size()
+    let want = (w, h, s.out.file_format())
+    if s.out.proof.asked == .Some(want) { return }
+    s.out.proof.asked = .Some(want)
+    s.out.proof.turn += 1
+    s.out.proof.fresh = false
+    s.out.proof.done = false
+    if !s.todo.contains(.ProofMake) { s.todo.push(.ProofMake) }
+}
+
+priv fn State.drop_later(mut s: State, image: u32) { if image != 0 { s.todo.push(.DropImage { image }) } }
+
+/// A result from `Native` about the preview.
+priv fn State.proof_event(mut s: State, ev: NativeEvent) {
+    if ev.kind == EV_EXPORT_PROGRESS { s.out.proof.percent = .Some(std.num.min(ev.count, 100)) }
+    if ev.kind == EV_EXPORT_FAILED { s.out.proof.failed = ev.total }
+    if ev.kind == EV_EXPORT_READY {
+        s.drop_later(s.out.proof.image)
+        s.out.proof.percent = .None
+        s.out.proof.image = ev.count.to_u32()
+        s.out.proof.own = .Some(((ev.total & 0xffff).to_u32(), ((ev.total >> 16) & 0xffff).to_u32()))
+        s.prove()
+    }
+    if ev.kind != EV_PROOF { return }
+    let what = (ev.total >> 40) & 0xff
+    let n = ev.total & 0xff_ffff_ffff
+    let image = ev.count.to_u32()
+    let now = ev.total >> 48 == (s.out.proof.turn & 0xffff).to_u64()
+    if what < FORMATS.len() {
+        // Also from a moment ago, so that something moves while the quality is dragged.
+        s.out.proof.bytes[what] = n
+        if now && what == s.out.format { s.out.proof.fresh = true }
+        if image != 0 {
+            s.drop_later(s.out.proof.after)
+            s.out.proof.after = image
+            s.out.proof.after_of = what
+        }
+    } else if what == PROOF_DRAWN {
+        s.drop_later(s.out.proof.before)
+        s.drop_later(s.out.proof.after)
+        s.out.proof.before = image
+        s.out.proof.after = 0
+        s.out.proof.w = (n & 0xffff).to_u32()
+        s.out.proof.h = ((n >> 16) & 0xffff).to_u32()
+        s.out.proof.bytes = [0; 4]
+        s.look_at(s.out.proof.x, s.out.proof.y)
+    } else if now {
+        s.out.proof.done = true
+        if what == PROOF_FAILED { s.out.proof.failed = 3 }
+    }
+}
+
+/// Bytes that all files take in `format`. With several photos, as much for each pixel as the previewed one.
+pub fn State.weight(s: State, format: u64) -> Option<u64> {
+    let one = s.out.proof.bytes[format]
+    if one == 0 { return .None }
+    if s.out.keys.len() < 2 { return .Some(one) }
+    let all = 0.0f64
+    for i in 0..s.out.keys.len() {
+        let (w, h) = s.sizes_of(i).1
+        all += w.to_f64() * h.to_f64()
+    }
+    .Some((one.to_f64() * all / (s.out.proof.w.to_f64() * s.out.proof.h.to_f64())).to_u64())
+}
+
+/// The dialog's size, with whole points around it so that the preview's pixels are the screen's.
+pub fn State.export_size(s: State) -> ui.Size {
+    let side = std.f32.floor(std.num.max(34.0, (s.win.w - 1180.0) / 2.0))
+    let top = std.f32.floor(std.num.max(24.0, (s.win.h - 700.0) / 2.0))
+    ui.Size { w: std.f32.floor(s.win.w) - 2.0 * side, h: std.f32.floor(s.win.h) - 2.0 * top }
+}
+
+pub const EXPORT_SIDE: f32 = 336.0
+
+pub fn State.proof_room(s: State) -> ui.Size {
+    let all = s.export_size()
+    ui.Size { w: all.w - 2.0 - EXPORT_SIDE, h: all.h - 2.0 }
+}
+
+/// Where the preview's picture is, once there is one. At 100% each of its pixels is one of the screen's.
+pub fn State.proof_stage(s: State) -> Option<Stage> {
+    let p = s.out.proof.clone()
+    if p.w == 0 || p.h == 0 || p.before == 0 { return .None }
+    let room = s.proof_room()
+    let k = 1.0 / s.scale
+    if p.fit { k = std.num.min(k, std.num.min(room.w / p.w.to_f32(), room.h / p.h.to_f32())) }
+    let w = p.w.to_f32() * k
+    let h = p.h.to_f32() * k
+    let see_w = std.num.min(w, room.w)
+    let see_h = std.num.min(h, room.h)
+    let x = std.num.clamp(p.x.to_f32() * w - see_w / 2.0, 0.0, w - see_w)
+    let y = std.num.clamp(p.y.to_f32() * h - see_h / 2.0, 0.0, h - see_h)
+    .Some(Stage { w, h, see: ui.Rect.new(x, y, see_w, see_h) })
+}
+
+/// Brings a place in the picture to the middle, as far as its edges allow.
+priv fn State.look_at(mut s: State, x: f64, y: f64) {
+    s.out.proof.x = std.f64.clamp(x, 0.0, 1.0)
+    s.out.proof.y = std.f64.clamp(y, 0.0, 1.0)
+    let .Some(st) = s.proof_stage() else { return }
+    if s.out.proof.fit { return }  // 100% comes back to where it was
+    s.out.proof.x = ((st.see.x + st.see.w / 2.0) / st.w).to_f64()
+    s.out.proof.y = ((st.see.y + st.see.h / 2.0) / st.h).to_f64()
+}
+
+/// The small picture that shows which part is in view.
+pub fn State.proof_map(s: State) -> ui.Size { fit(s.out.proof.w.to_f64(), s.out.proof.h.to_f64(), ui.Size { w: 118.0, h: 90.0 }) }
+
+/// What to draw for the preview: 0 the picture before saving, 1 the file, 2 the small one.
+pub fn State.proof_shot(s: State, which: u64) -> Option<Shot> {
+    let .Some(st) = s.proof_stage() else { return .None }
+    let image = if which == 1 { s.out.proof.after } else { s.out.proof.before }
+    if image == 0 { return .None }
+    if which == 2 {
+        let map = s.proof_map()
+        let w = px(map.w * s.scale)
+        let h = px(map.h * s.scale)
+        return .Some(Shot { image, edit: Edit.new(), whole: false, w, h, part: Tile { w, h } })
+    }
+    .Some(st.shot(image, s.scale))
 }

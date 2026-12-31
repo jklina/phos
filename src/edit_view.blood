@@ -144,7 +144,7 @@ priv fn stage_text(s: State) -> str {
 
 priv fn percent(x: f64) -> str { "${std.f64.round(x * 100.0).to_u64()}%" }
 
-priv fn tag(mut v: ui.View<Msg>, key: str, text: str) {
+fn tag(mut v: ui.View<Msg>, key: str, text: str) {
     let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DIM, 0.8)), radius: 4.0 })
     v.row(key, ui.Box { w: .Hug, h: pt(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v => words(mut v, text, 12.0, ui.FACE_REGULAR, TEXT) }
 }
@@ -238,7 +238,7 @@ priv fn brush_marks(s: State, mut v: ui.View<Msg>, st: Stage) {
     }
 }
 
-priv fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
 /// The crop: outside dimmed, a white border, thirds, and corner marks.
 priv fn crop_box(c: Crop, mut v: ui.View<Msg>, w: f32, h: f32) {

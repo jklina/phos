@@ -624,12 +624,24 @@ priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs 
 priv fn export_save(mut s: State, mut d: Disk, mut l: Looks, image: u32, w: u32, h: u32) needs { Native, std.sys.Fs } {
     let edit = s.edit_of(s.out.keys[s.out.at])
     let g = edit.geometry(w, h, false)
-    let (pw, ph) = g.export_size(EDGES[s.out.edge])
+    let (pw, ph) = s.out.fitted(g)
     let look = l.ready(mut d, image, edit, false)
     if look == 0 && edit.look is .Some(_) { s.out.note = "Its look is missing, so it was left out." }
     let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
     Native.export_save(s.out.run, image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), pw, ph,
-        std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), if s.out.png() { 1 } else { 0 }, (s.out.quality / 100.0).to_f32())
+        std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), s.out.file_format())
+}
+
+/// Has the files made that the export dialog shows.
+priv fn proof_make(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.sys.Fs } {
+    let p = s.out.proof.image
+    if p == 0 { return }
+    let (g, edit) = s.proof_geometry()
+    let (w, h) = s.out.fitted(g)
+    // The repairs only have to be laid over it once.
+    let look = if s.out.proof.mended { l.find(mut d, edit) } else { l.ready(mut d, p, edit, false) }
+    s.out.proof.mended = true
+    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), w, h, s.out.file_format())
 }
 
 priv fn app_path() -> str needs { Native } {
@@ -859,8 +871,10 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .ChooseFolder => choose_folder(mut s)
             .ExportOpen { key } => {
                 s.out.name = photo_name(key)
-                s.out.run = Native.export_open(key)
+                s.out.run = Native.export_open(key, 1)
             }
+            .ProofOpen { key } => s.out.proof.run = Native.export_open(key, 0)
+            .ProofMake => proof_make(mut s, mut d, mut l)
             .ExportSave { image, w, h } => export_save(mut s, mut d, mut l, image, w, h)
             .ExportStop => Native.export_stop(0)
             .LookForUpdate => Native.update_look()
@@ -1082,6 +1096,27 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     if ok { s.desk.histogram = ui.ImageId.external(e.histogram) }
     e.counted = .Some((now.image, now.edit.clone(), now.depth))
     r.invalidate(ui.app.MAIN)
+}
+
+/// The pictures of the export dialog, in the order of `State.proof_shot`, and what each last showed.
+priv struct Proofs { slots: [ui.ExternalSlot; 3], of: [Option<Shot>; 3] = [.None, .None, .None], up: bool = false }
+
+/// Brings the export dialog's pictures up to date, and lets go of them when it closes.
+priv fn paint_proof(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut p: Proofs) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+    let up = s.out.proof.before != 0
+    if !up && !p.up { return }
+    for i in 0u64..3 {
+        if !up {
+            p.of[i] = .None
+            let _ = r.with_window(ui.app.MAIN) { mut w => w.clear_external(p.slots[i]) }
+            Native.surface_drop(3 + i.to_u32())
+            continue
+        }
+        let shot = s.proof_shot(i)
+        let a = if shot is .Some(x) { Asset { w: x.w, h: x.h } } else { Asset {} }
+        if paint(mut r, p.slots[i], 3 + i.to_u32(), shot, mut p.of[i], mut s.out.proof.shows[i], a, 0) { r.wake_now() }
+    }
+    p.up = up
 }
 
 /// Tiles of the Presets screen: a picture slot each, which preset has it and what it last showed.
@@ -1409,7 +1444,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let easel = Easel { after: one, before: two, histogram: three }
     let tiles: Vec<TileSlot> = []
     let sun = Sun { slot: four }
-    for n in 5u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
+    let .Some(five) = ui.ExternalSlot.new(5) else { return 4 }
+    let .Some(six) = ui.ExternalSlot.new(6) else { return 4 }
+    let .Some(seven) = ui.ExternalSlot.new(7) else { return 4 }
+    let proofs = Proofs { slots: [five, six, seven] }
+    for n in 8u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
     let looks = Looks {}
     let words: Option<Words> = .None
     let fresh = Fresh {}
@@ -1561,6 +1600,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         }
         paint_sun(mut r, mut s, mut sun, win.scale, still)
         paint_edit(mut r, mut s, mut easel, mut looks, mut d, win.scale)
+        paint_proof(mut r, mut s, mut proofs)
         if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
         if redraw_late(mut r, mut s, mut looks, mut d, mut late, mut deep) { r.wake_now() }
         if upload(mut r, mut s, mut looks, mut d, mut late, mut px) { r.wake_now() }
@@ -1583,11 +1623,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
                 if settled == 61 { log("update: ${s.update.version} ${s.update.stage} ${s.update.why}") }
             }
             if settled == 30 { log("scene ready") }
-            // These also wait for a model.
+            // These also wait for a model, or for the files in the export dialog.
             if settled == scene_wait(scene) {
                 let done = false
                 // There may be no finished frame to take right now.
-                if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
+                if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 && (!(s.dialog is .Export) || s.out.running || s.out.proof.done) } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }
                 if done { return 0 }
                 settled -= 1
             }
@@ -1619,7 +1659,7 @@ priv fn paint_sun(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sun:
         if s.intro.is_none() { return }
         s.intro = ui.ImageId.none()
         let _ = r.with_window(ui.app.MAIN) { mut w => w.clear_external(sun.slot) }
-        Native.eclipse_drop()
+        Native.surface_drop(2)
         r.invalidate(ui.app.MAIN)
         return
     }

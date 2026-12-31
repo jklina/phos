@@ -1,0 +1,344 @@
+/// The export dialog: a photo as its file will look, and beside it the format, quality and size.
+namespace phos
+
+fn export_as(s: State, mut v: ui.View<Msg>) {
+    v.key(.Enter, ui.Mods {}, send_out(.Start))
+    v.row("both", ui.Box.fill()) { mut v =>
+        proof_view(s, mut v)
+        v.col("side", ui.Box { w: pt(EXPORT_SIDE), h: .Fill }) { mut v =>
+            v.scroll("choices", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("in", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+                    title(mut v, "Export ${photos_text(s.out.keys.len())}")
+                    formats(s, mut v)
+                    if s.out.format != PNG { quality(s, mut v) }
+                    size(s, mut v)
+                }
+            }
+            v.col("end", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 20.0, right: 20.0, top: 0.0, bottom: 18.0, specified: true } }) { mut v =>
+                v.rect("line", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(RAISE2)) }) })
+                total(s, mut v)
+                v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+                    button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
+                    button(mut v, "ok", "Export", ButtonLook { primary: true }, send_out(.Start))
+                }
+            }
+        }
+    }
+}
+
+/// The room between the sides of the controls.
+priv const INSIDE: f32 = EXPORT_SIDE - 40.0
+
+priv fn small(mut v: ui.View<Msg>, text: str, color: u32) { words(mut v, text, 12.0, ui.FACE_REGULAR, color) }
+
+/// A name at the left, and what it is now at the right.
+priv fn name_row(mut v: ui.View<Msg>, key: str, left: str, right: str) {
+    v.row(key, ui.Box { h: pt(18.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+        words(mut v, left, 13.0, ui.FACE_REGULAR, TEXT)
+        words(mut v, right, 13.0, ui.FACE_REGULAR, MUTED)
+    }
+}
+
+priv const USES: [str; 4] = [
+    "Opens everywhere."
+    "An exact copy, and by far the largest file."
+    "For websites. Every current browser opens it, some older apps don’t."
+    "Usually the smallest file. Preview and Photos open it, many other apps and browsers can’t yet."
+]
+
+priv fn formats(s: State, mut v: ui.View<Msg>) {
+    let most: u64 = 1
+    for i in 0..FORMATS.len() { most = std.num.max(most, s.weight(i) ?? 0) }
+    v.col("formats", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
+        name_row(mut v, "label", "Format", "")
+        for r in 0u64..2 {
+            v.row_ix(r, ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
+                for i in r * 2..r * 2 + 2 { format_card(s, mut v, i, most) }
+            }
+        }
+        v.text("use", USES[s.out.format], v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
+    }
+}
+
+/// A format with the size of its file, and a bar to compare that with the others.
+priv fn format_card(s: State, mut v: ui.View<Msg>, i: u64, most: u64) {
+    let on = s.out.format == i
+    let w = (INSIDE - 7.0) / 2.0
+    let bytes = s.weight(i)
+    let st = v.style(ui.Style { bg: .Some(rgb(if on { RAISE2 } else { RAISE })), hover_bg: .Some(rgb(RAISE2)), border_w: 1.5, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 7.0, focus_for: v.scope_id().index(i) })
+    v.col_ix(i, ui.Box { gap: 3.0, pad: ui.Insets.xy(10.0, 6.0), style: st, ..fixed(w, 56.0) }) { mut v =>
+        v.on_click(send_out(.Format { ix: i }))
+        words(mut v, FORMATS[i], 13.0, ui.FACE_SEMIBOLD, TEXT)
+        small(mut v, file_text(s, i), MUTED)
+        let part = (bytes ?? 0).to_f32() / most.to_f32()
+        if bytes is .Some(_) { v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { 0x8b8b8b })), corners: .Capsule }), ..fixed(std.num.max(part * (w - 20.0), 3.0), 3.0) }) }
+    }
+    v.describe_label("${FORMATS[i]}, ${file_text(s, i)}")
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// "870 KB", or that it isn't known yet, or never will be.
+priv fn file_text(s: State, i: u64) -> str {
+    if s.weight(i) is .Some(n) { weight_text(n) } else if s.out.proof.failed != 0 || s.out.proof.done { "No estimate" } else { "Measuring…" }
+}
+
+priv fn quality(s: State, mut v: ui.View<Msg>) {
+    v.col("quality", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        name_row(mut v, "label", "Quality", if s.out.exact() { "Exact" } else { "${number(s.out.quality)}%" })
+        slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: INSIDE, zero: 50.0, unit: "%", off: s.out.exact() }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
+        if s.out.format >= WEBP {
+            let st = ring(mut v, v.scope_id().child("lossless"))
+            v.row("lossless", ui.Box { h: pt(26.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+                v.on_click(send_out(.Lossless))
+                tick_box(mut v, s.out.lossless)
+                words(mut v, "Lossless, keeps every pixel exactly", 13.0, ui.FACE_REGULAR, TEXT)
+            }
+            v.describe(if s.out.lossless { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}
+
+/// Tenths of a percent that `a` is of `b`, "51.2%".
+priv fn share(a: u32, b: u32) -> str {
+    let x = (a.to_u64() * 2000 + b.to_u64()) / (b.to_u64() * 2)
+    if x == 0 { return "less than 0.1%" }
+    if x % 10 == 0 { "${x / 10}%" } else { "${x / 10}.${x % 10}%" }
+}
+
+priv fn size(s: State, mut v: ui.View<Msg>) {
+    let many = s.out.keys.len() > 1
+    let own = s.own_size()
+    let now = s.new_size()
+    v.col("size", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        name_row(mut v, "label", "Size", if many { "" } else { "${share(now.0, own.0)} of the photo" })
+        v.row("fields", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
+            if many { side(s, mut v, true, "Long edge, in pixels", if s.out.span is .Long { px } { "$px" } else { "" }) }
+            else {
+                side(s, mut v, true, "Width", "${now.0}")
+                v.row("x", ui.Box { w: .Hug, h: pt(30.0), align: .Center }) { mut v => words(mut v, "×", 13.0, ui.FACE_REGULAR, MUTED) }
+                side(s, mut v, false, "Height", "${now.1}")
+            }
+        }
+        chips(s, mut v, own, now)
+        let well = v.style(ui.Style { bg: .Some(rgb(0x1a1a1a)), radius: 7.0 })
+        if many { shapes(s, mut v, well) } else { v.col("sum", ui.Box { h: .Hug, gap: 5.0, pad: ui.Insets.xy(11.0, 9.0), style: well }) { mut v => sum(s, mut v, own, now) } }
+        if too_large(s, own) is .Some(text) { note(mut v, "large", text, 0xffd0a8) }
+    }
+}
+
+/// Says why a typed size isn't used.
+priv fn too_large(s: State, own: (u32, u32)) -> Option<str> {
+    if s.out.typing is .None { return .None }
+    match s.out.span {
+        .Wide { px } if px > own.0 => .Some("The photo is ${count(own.0)} pixels wide. Phos doesn’t make it larger.")
+        .High { px } if px > own.1 => .Some("The photo is ${count(own.1)} pixels high. Phos doesn’t make it larger.")
+        _ => .None
+    }
+}
+
+priv fn side(s: State, mut v: ui.View<Msg>, wide: bool, name: str, value: str) {
+    let shown = if s.out.typing is .Some((w, text)) && w == wide { text } else { value }
+    v.col(if wide { "w" } else { "h" }, ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
+        small(mut v, name, MUTED)
+        let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("field") })
+        v.field("field", name, shown, ui.FieldSpec { h: pt(30.0), style: st }) { move text => send_out(.Type { wide, text }) }
+        v.on_input_masked(ui.InputMask.of(.Blur)) { move ev => if ev.kind is .Blur { .Send(send_out(.Typed)) } else { .Pass } }
+        for (key, by) in [(ui.KeyIn.Up, 1i64), (ui.KeyIn.Down, -1i64)] {
+            v.on_key(key, ui.Mods {}, send_out(.Step { wide, by }))
+            v.on_key(key, ui.Mods { shift: true }, send_out(.Step { wide, by: by * 100 }))
+        }
+    }
+}
+
+priv fn chips(s: State, mut v: ui.View<Msg>, own: (u32, u32), now: (u32, u32)) {
+    let long = std.num.max(own.0, own.1)
+    let list: Vec<(str, Span)> = [("Original", Span.Own)]
+    if s.out.keys.len() > 1 { list.push(("4,000", .Long { px: 4000 })) } else { list.push(("Half", .Long { px: std.num.max(long / 2, 1) })) }
+    list.push(("2,048", .Long { px: 2048 }))
+    list.push(("1,080", .Long { px: 1080 }))
+    v.row("chips", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        for i in 0..list.len() {
+            let (name, span) = list[i].clone()
+            let one = s.out.keys.len() == 1
+            let lit = if one { now == fitted(own, span) && (i == 0 || now != own) } else { span == s.out.span }
+            let off = one && span is .Long { px } && px > long
+            button(mut v, "c$i", name, ButtonLook { lit, off, h: 26.0, size: 12.0, side: 10.0 }, send_out(.Size { to: span }))
+        }
+    }
+}
+
+/// A line of the sum: what it is about, how it's worked out, on a second line too, and what comes of it.
+priv struct SumLine { name: str, how: str, more: str = "", is: str }
+
+priv fn line(mut v: ui.View<Msg>, l: SumLine) {
+    v.row(l.name, ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("name", ui.Box { w: pt(44.0), h: pt(16.0), align: .Center }) { mut v => small(mut v, l.name, MUTED) }
+        v.col("how", ui.Box { h: .Hug }) { mut v =>
+            v.row("a", ui.Box { h: pt(16.0), align: .Center }) { mut v => small(mut v, l.how, MUTED) }
+            if !l.more.is_empty() { v.row("b", ui.Box { h: pt(16.0), align: .Center }) { mut v => small(mut v, l.more, MUTED) } }
+        }
+        v.row("is", ui.Box { w: .Hug, h: pt(16.0), align: .Center }) { mut v => words(mut v, l.is, 12.0, ui.FACE_SEMIBOLD, TEXT) }
+    }
+}
+
+/// "= 1,252.35" when the other side doesn't come out as whole pixels.
+pub fn before_rounding(other: u32, to: u32, own: u32) -> str {
+    let top = other.to_u64() * to.to_u64()
+    let n = own.to_u64()
+    if top % n == 0 { return "" }
+    let hundredths = (top * 200 + n) / (n * 2)
+    let part = hundredths % 100
+    "= ${grouped(hundredths / 100)}.${if part < 10 { "0" } else { "" }}$part"
+}
+
+priv fn count(x: u32) -> str { grouped(x.to_u64()) }
+
+/// How the size comes about, from the side that was given to the one that follows.
+priv fn sum(s: State, mut v: ui.View<Msg>, own: (u32, u32), now: (u32, u32)) {
+    line(mut v, SumLine { name: "Photo", how: "${count(own.0)} × ${count(own.1)}", is: megapixels(own.0, own.1) })
+    if now == own {
+        line(mut v, SumLine { name: "File", how: "The same size", is: "100%" })
+        return
+    }
+    let high = s.out.span is .High { .. } || (s.out.span is .Long { .. } && own.1 > own.0)
+    let (names, a, b, to, other) = if high { (("Height", "Width"), own.1, own.0, now.1, now.0) } else { (("Width", "Height"), own.0, own.1, now.0, now.1) }
+    line(mut v, SumLine { name: names.0, how: "${count(to)} ÷ ${count(a)}", is: share(to, a) })
+    line(mut v, SumLine { name: names.1, how: "${count(b)} × ${count(to)} ÷ ${count(a)}", more: before_rounding(b, to, a), is: "${count(other)} px" })
+}
+
+/// Photos the list of sizes shows; more would only be slow.
+priv const SHAPES_MAX: u64 = 100
+
+/// What several photos become.
+priv fn shapes(s: State, mut v: ui.View<Msg>, well: ui.StyleId) {
+    let n = std.num.min(s.out.keys.len(), SHAPES_MAX)
+    let rows = n + if s.out.keys.len() > n { 1 } else { 0 }
+    v.scroll("shapes", ui.Box { w: .Fill, h: pt(std.num.min(rows, 5).to_f32() * 21.0 + 13.0), style: well }) { mut v =>
+        v.col("rows", ui.Box { h: .Hug, gap: 5.0, pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
+            for i in 0..n {
+                let ((w, h), (to_w, to_h)) = s.sizes_of(i)
+                v.row_ix(i, ui.Box { h: pt(16.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                    small(mut v, "${count(w)} × ${count(h)}", MUTED)
+                    words(mut v, if to_w == w && to_h == h { "as it is" } else { "${count(to_w)} × ${count(to_h)}" }, 12.0, ui.FACE_SEMIBOLD, TEXT)
+                }
+            }
+            if s.out.keys.len() > n { small(mut v, "And ${grouped(s.out.keys.len() - n)} more.", MUTED) }
+        }
+    }
+}
+
+priv fn total(s: State, mut v: ui.View<Msg>) {
+    let (w, h) = s.new_size()
+    let n = s.out.keys.len()
+    v.row("total", ui.Box { h: pt(26.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+        small(mut v, if n > 1 { "All ${grouped(n)} files, about" } else { "${count(w)} × ${count(h)} px, ${megapixels(w, h)}" }, MUTED)
+        // Quieter while it is still that of a moment ago.
+        words(mut v, file_text(s, s.out.format), if s.weight(s.out.format) is .Some(_) { 20.0 } else { 13.0 }, ui.FACE_SEMIBOLD, if s.out.proof.fresh { TEXT } else { MUTED })
+    }
+}
+
+// ---- the preview ----
+
+/// The photo before and after saving, side by side at one line, which can be dragged as well as the photo.
+priv fn proof_view(s: State, mut v: ui.View<Msg>) {
+    let room = s.proof_room()
+    let p = s.out.proof.clone()
+    let back = v.style(ui.Style { bg: .Some(rgb(STAGE)), clip_children: true, radii: .Some(ui.CornerRadii { tl: 11.0, bl: 11.0, tr: 0.0, br: 0.0 }) })
+    v.stack("proof", ui.Box { style: back, ..fixed(room.w, room.h) }) { mut v =>
+        let .Some(st) = s.proof_stage() else {
+            waiting(s, mut v, room)
+            return
+        }
+        // On whole pixels of the screen, or it would be blurred.
+        let left = std.f32.round((room.w - st.see.w) / 2.0 * s.scale) / s.scale
+        let top = std.f32.round((room.h - st.see.h) / 2.0 * s.scale) / s.scale
+        let x = std.f32.round(p.wipe * room.w)
+        let both = !p.shows[1].is_none()
+        v.stack("photo", ui.Box { ..ui.Box.fill() }) { mut v =>
+            for i in [1u64, 0] {
+                if p.shows[i].is_none() { continue }
+                // The picture before saving ends at the line, and stands in until there is a file.
+                let end = if i == 0 && both { std.num.clamp(x - left, 0.0, st.see.w) } else { st.see.w }
+                if end <= 0.0 { continue }
+                v.row("at$i", ui.Box { pad: ui.Insets { left, top, specified: true }, ..ui.Box.fill() }) { mut v =>
+                    v.row("cut", ui.Box { style: v.style(ui.Style { clip_children: true }), ..fixed(end, st.see.h) }) { mut v => v.image("image", ui.Size { w: st.see.w, h: st.see.h }, p.shows[i]) }
+                }
+            }
+        }
+        v.on_drag { ev => .Some(send_out(if ev.kind is .Start { .Take { line: both && std.f32.abs(ev.start_x - ev.rect.x - x) < 12.0 } } else { .Drag { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y } })) }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev => if ev.kind is .Wheel { dx, dy, .. } { .Send(send_out(.Pan { dx, dy })) } else { .Pass } }
+        v.describe_image("The photo as it will be saved")
+        if both { divider(mut v, x, room) }
+        v.row("tags", ui.Box { justify: .SpaceBetween, pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v =>
+            tag(mut v, "l", if both { "Before saving" } else { "Saving…" })
+            if both { tag(mut v, "r", FORMATS[p.after_of]) }
+        }
+        v.row("below", ui.Box { justify: .SpaceBetween, align: .End, pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v =>
+            if !p.shows[2].is_none() && !p.fit && (st.see.w < st.w || st.see.h < st.h) { map(s, mut v, st) } else { v.space() }
+            v.row("zoom", ui.Box { w: .Hug, h: .Hug, gap: 4.0, pad: ui.Insets.all(3.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x161616, 0.85)), radius: 8.0 }) }) { mut v =>
+                button(mut v, "fit", "Fit", ButtonLook { lit: p.fit, plain: !p.fit, h: 26.0, size: 12.0, side: 10.0 }, send_out(.Fit { on: true }))
+                button(mut v, "full", "100%", ButtonLook { lit: !p.fit, plain: p.fit, h: 26.0, size: 12.0, side: 10.0 }, send_out(.Fit { on: false }))
+            }
+        }
+    }
+}
+
+/// The thumbnail until the photo is there, and what it is waiting for.
+priv fn waiting(s: State, mut v: ui.View<Msg>, room: ui.Size) {
+    let p = s.out.proof.clone()
+    let (w, h) = s.own_size()
+    let box = fit(w.to_f64(), h.to_f64(), ui.Size { w: room.w, h: room.h })
+    v.col("center", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => v.stack("photo", fixed(box.w, box.h)) { mut v => picture(s, mut v, p.key, box.w, box.h) } }
+    let text = if p.failed != 0 { "There’s no preview. ${export_error(p.failed)}" } else if p.percent is .Some(n) { "Getting the original from iCloud, $n%" } else { "Opening the photo…" }
+    v.row("tags", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v => tag(mut v, "t", text) }
+}
+
+priv fn divider(mut v: ui.View<Msg>, x: f32, room: ui.Size) {
+    v.row("divider", ui.Box { pad: ui.Insets { left: x - 1.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0xffffff)) }), ..fixed(2.0, room.h) })
+    }
+    v.decorative()
+    v.row("grip", ui.Box { align: .Center, pad: ui.Insets { left: std.num.max(x - 20.0, 0.0), specified: true }, ..ui.Box.fill() }) { mut v =>
+        v.stack("knob", fixed(40.0, 26.0)) { mut v =>
+            v.button_box("line", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(rgb(0xffffff)), corners: .Capsule, focus_for: v.scope_id().child("line") }), .Noop)
+            v.describe_label("Compare before and after saving")
+            v.on_drag { ev => .Some(send_out(if ev.kind is .Start { .Take { line: true } } else { .Drag { dx: ev.x - ev.start_x, dy: 0.0 } })) }
+            v.on_key(.Left, ui.Mods {}, send_out(.Wipe { by: -0.03 }))
+            v.on_key(.Right, ui.Mods {}, send_out(.Wipe { by: 0.03 }))
+            v.row("arrows", ui.Box { align: .Center, justify: .Center, gap: 2.0, ..ui.Box.fill() }) { mut v =>
+                glyph(mut v, "l", "chevron.left", 12.0, 9.0, ON_ACCENT)
+                glyph(mut v, "r", "chevron.right", 12.0, 9.0, ON_ACCENT)
+            }
+        }
+    }
+}
+
+/// The whole picture, small, with a frame around the part in view. A click or drag goes there.
+priv fn map(s: State, mut v: ui.View<Msg>, st: Stage) {
+    let size = s.proof_map()
+    let edge = v.style(ui.Style { bg: .Some(rgb(0x707070)), radius: 3.0 })
+    v.row("map", ui.Box { pad: ui.Insets.all(1.0), style: edge, ..fixed(size.w + 2.0, size.h + 2.0) }) { mut v =>
+        v.stack("in", ui.Box { style: v.style(ui.Style { clip_children: true }), ..fixed(size.w, size.h) }) { mut v =>
+            v.image("image", size, s.out.proof.shows[2])
+            v.decorative()
+            v.canvas("frame", size) { mut g, _now =>
+                let l = st.see.x / st.w * size.w + 0.75
+                let t = st.see.y / st.h * size.h + 0.75
+                let r = std.num.max((st.see.x + st.see.w) / st.w * size.w - 0.75, l + 2.0)
+                let b = std.num.max((st.see.y + st.see.h) / st.h * size.h - 0.75, t + 2.0)
+                for (width, ink) in [(3.5f32, ui.Color.from_rgb(0x161616, 0.6)), (1.5f32, rgb(0xffffff))] {
+                    let pen = ui.canvas.StrokeStyle { width, ink }
+                    g.line(at(l, t), at(r, t), pen)
+                    g.line(at(r, t), at(r, b), pen)
+                    g.line(at(r, b), at(l, b), pen)
+                    g.line(at(l, b), at(l, t), pen)
+                }
+            }
+            v.decorative()
+            v.button_box("hit", "", .Fill, .Fill, v.style(ui.Style { bg: .Some(ui.Color.clear()), focus_for: v.scope_id().child("hit") }), .Noop)
+            v.describe_label("Part of the photo in view. The arrow keys move it.")
+            v.on_drag { ev => .Some(send_out(.Go { x: ((ev.x - ev.rect.x) / ev.rect.w).to_f64(), y: ((ev.y - ev.rect.y) / ev.rect.h).to_f64() })) }
+            for (key, dx, dy) in [(ui.KeyIn.Left, -40.0f32, 0.0f32), (ui.KeyIn.Right, 40.0f32, 0.0f32), (ui.KeyIn.Up, 0.0f32, -40.0f32), (ui.KeyIn.Down, 0.0f32, 40.0f32)] { v.on_key(key, ui.Mods {}, send_out(.Pan { dx, dy })) }
+        }
+    }
+}

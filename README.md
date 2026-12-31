@@ -22,7 +22,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
 - **Presets.** 16 are built in, and you can import Lightroom `.xmp` presets and `.cube` looks.
-- **Export.** JPEG or PNG, one photo or many.
+- **Export.** JPEG, PNG, WebP or JPEG XL, one photo or many. See the file at 100% next to the photo, with its size, before you save it.
 - **AI access.** A local MCP server, off until you turn it on, lets an AI app find, sort and edit photos.
 
 | Library | Presets |
@@ -51,7 +51,7 @@ You need:
 - a Mac with Apple silicon and macOS 15 or later
 - Xcode, or its Command Line Tools, 16.3 or later
 - Blood 0.0.26
-- about 550 MB of downloads for the models, fetched on the first build
+- about 550 MB of downloads for the models, and the source of two image libraries, fetched on the first build
 
 **1. Install Blood** and switch to the version Phos uses. Newer ones may not build it.
 
@@ -129,6 +129,8 @@ Phos is under the [MIT License](LICENSE). The models and the stock photos aren't
 | Event names | Apple's on-device model, part of macOS 27 | |
 | Quick repair | LaMa | [Apache 2.0](native/Repair-LICENSE.txt) |
 | Generate | FLUX.2 klein 4B by Black Forest Labs | Apache 2.0 |
+
+WebP and JPEG XL files are written by [libwebp](https://github.com/webmproject/libwebp) and [libjxl](https://github.com/libjxl/libjxl), with Highway, Brotli and Little CMS. They have BSD and MIT licenses, which are inside the app.
 
 The photos in the screenshots are stock photos from Unsplash and Pexels, listed in [`credits.json`](mockups/assets/stock/credits.json) and used under those sites' licenses.
 

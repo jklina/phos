@@ -7,3 +7,4 @@ native/repair-model/
 native/face-model/
 native/fill/.build/
 native/fill/.swiftpm/
+native/codecs/

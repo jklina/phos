@@ -37,6 +37,7 @@ enum {
     SL_EV_TAKEN = 30,    // count: the key given to sl_camera_take; status: one of SL_ADD_*; total: the new photo's key
     SL_EV_WIPED = 31,    // status: the camera; count of total photos were deleted from it
     SL_EV_EJECTED = 32,  // status 1: the camera couldn't be ejected
+    SL_EV_PROOF = 33,    // of sl_export_try. count: an image, yours to drop, or 0; total: a number, plus what * 2^40, plus the turn's last 16 bits * 2^48
     SL_EV_TITLE = 28,    // status: 0 when names can't be found on this Mac now; sl_title_take has the name
 };
 enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4,
@@ -174,7 +175,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
                            uint32_t w, uint32_t h, const sl_part *part);
 // The first screen's eclipse, the same way. turn: 0-1, how far around its light is.
 uint64_t sl_eclipse(uint32_t w, uint32_t h, float turn);
-void     sl_eclipse_drop(void);   // frees its surfaces
+void     sl_surface_drop(uint32_t slot);   // frees a slot's surfaces; the eclipse has slot 2
 double   sl_render_ms(void);   // time the last render took on the graphics chip
 
 // ---- removing things (repair.m) ----
@@ -196,14 +197,25 @@ void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees
 // ---- export ----
 // One photo at a time: open it, then save it when it is ready. Files are only ever added.
 
+enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_FORMATS = 4, SL_PROOF_DRAWN = 4, SL_PROOF_DONE = 5, SL_PROOF_FAILED = 6 };
+// quality: 0-1, not for PNG. lossless: only for WebP and JPEG XL.
+typedef struct { uint32_t kind, lossless; float quality; } sl_format;
+
 // Loads the original at full size, from iCloud if need be, and returns a number for this export.
 // The size comes as width, plus height * 2^16, plus 2^32 when it was too large and got smaller.
-uint32_t sl_export_open(uint32_t key);
-// Draws the image as w by h pixels and saves it as "stem.jpg" or "stem.png" in dir, or "stem 2.jpg"
-// and so on when that exists. quality: 0-1. Takes the image.
+// awake 1: keeps the Mac from sleeping until sl_export_stop.
+uint32_t sl_export_open(uint32_t key, uint32_t awake);
+// Draws the image as w by h pixels and saves it as "stem.jpg" in dir, with the ending of its format, or
+// "stem 2.jpg" and so on when that exists. Takes the image.
 void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                         uint32_t w, uint32_t h, const uint8_t *dir, uint64_t dir_len, const uint8_t *stem, uint64_t stem_len,
-                        uint32_t png, float quality);
+                        const sl_format *format);
+// Makes the files without saving them, and leaves the image alone. In SL_EV_PROOF, what is SL_PROOF_DRAWN with the
+// picture as drawn, and its size as width plus height * 2^16; then the format, with the bytes of its file, 0 when it
+// couldn't be made; the first is the one asked for, and has the file as it looks when opened. Then SL_PROOF_DONE.
+// A new call takes the place of the last one, whose events may still come.
+void     sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                       uint32_t w, uint32_t h, const sl_format *format);
 uint64_t sl_export_path(uint8_t *out, uint64_t cap);        // the file saved last
 // Call when all are done, or to give up. wait 1: returns once no file is half written.
 void     sl_export_stop(uint32_t wait);

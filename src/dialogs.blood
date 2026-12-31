@@ -12,7 +12,12 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
     v.stack("dialog", ui.Box { style: back, ..ui.Box.fill() }) { mut v =>
         v.col("center", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v =>
             let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x242424)), border_w: 1.0, border: .Some(rgb(0x444444)), radius: 12.0 })
-            v.col("panel", ui.Box { w: pt(400.0), h: .Hug, gap: 16.0, pad: ui.Insets.all(24.0), style: st }) { mut v =>
+            let box = ui.Box { w: pt(400.0), h: .Hug, gap: 16.0, pad: ui.Insets.all(24.0), style: st }
+            if s.dialog is .Export && !s.out.running {
+                let size = s.export_size()
+                box = ui.Box { w: pt(size.w), h: pt(size.h), pad: ui.Insets.all(1.0), style: st }
+            }
+            v.col("panel", box) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, if s.dialog is .Export { .Export { do: .Stop } } else { .Ask { dialog: .None } })
                 match s.dialog {
@@ -139,52 +144,10 @@ priv fn outcome_rows(mut v: ui.View<Msg>, list: [Outcome]) {
     }
 }
 
-priv fn send_out(move m: ExportMsg) -> Msg { .Export { do: move m } }
+fn send_out(move m: ExportMsg) -> Msg { .Export { do: move m } }
 
 /// The room inside a dialog.
 priv const DIALOG_W: f32 = 352.0
-
-/// From one labelled menu to the next, and to the list under it.
-priv const FORM_ROW: f32 = 61.0
-priv const FORM_LIST: f32 = 49.0
-
-priv fn form_menu(mut v: ui.View<Msg>, name: str, options: [str], at: u64, open: Option<ui.Id>, menu: Menu) {
-    v.col(name, ui.Box { h: pt(FORM_ROW - 16.0), gap: 5.0 }) { mut v =>
-        v.row("label", ui.Box { h: pt(18.0), align: .Center }) { mut v => words(mut v, name, 13.0, ui.FACE_REGULAR, TEXT) }
-        choice(mut v, "menu", name, DIALOG_W, options, at, if open is .Some(list) { .Apart { list } } else { .Closed }, .Open { menu }, false) { _i => Msg.Noop }
-    }
-}
-
-priv fn export_as(s: State, mut v: ui.View<Msg>) {
-    title(mut v, "Export ${photos_text(s.out.keys.len())}")
-    let sizes: Vec<str> = [if e == 0 { "Original size" } else { "$e px" } for e in EDGES]
-    let format = s.menu is .Format
-    let edge = s.menu is .Edge
-    v.stack("form", ui.Box { h: .Hug }) { mut v =>
-        let list = v.scope_id().child("over").child("list")
-        v.col("rows", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
-            form_menu(mut v, "Format", FORMATS, s.out.format, if format { .Some(list) } else { .None }, .Format)
-            form_menu(mut v, "Long edge", sizes, s.out.edge, if edge { .Some(list) } else { .None }, .Edge)
-            if !s.out.png() {
-                v.col("quality", ui.Box { h: .Hug, gap: 5.0 }) { mut v =>
-                    v.row("label", ui.Box { h: pt(18.0), align: .Center }) { mut v => words(mut v, "Quality ${number(s.out.quality)}%", 13.0, ui.FACE_REGULAR, TEXT) }
-                    slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: DIALOG_W, zero: 50.0, unit: "%" }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
-                }
-            }
-            v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
-                button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
-                button(mut v, "ok", "Export", ButtonLook { primary: true }, send_out(.Start))
-            }
-        }
-        if format || edge {
-            v.col("over", ui.Box { h: .Hug, pad: ui.Insets { top: FORM_LIST + if edge { FORM_ROW } else { 0.0 }, specified: true } }) { mut v =>
-                if format { options_list(mut v, FORMATS, s.out.format) { i => send_out(.Format { ix: i }) } }
-                else { options_list(mut v, sizes, s.out.edge) { i => send_out(.Edge { ix: i }) } }
-            }
-        }
-    }
-    v.key(.Enter, ui.Mods {}, send_out(.Start))
-}
 
 priv fn exporting(s: State, mut v: ui.View<Msg>) {
     let n = s.out.keys.len()

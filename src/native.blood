@@ -44,6 +44,7 @@ pub const EV_CAMERA: u32 = 29
 pub const EV_TAKEN: u32 = 30
 pub const EV_WIPED: u32 = 31
 pub const EV_EJECTED: u32 = 32
+pub const EV_PROOF: u32 = 33
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1
@@ -110,7 +111,7 @@ pub extern service Native {
     fn render_pixels(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, mut out: [u8]) -> u32 = "sl_render_pixels"
     fn render_surface(slot: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile) -> u64 = "sl_render_surface"
     fn eclipse(w: u32, h: u32, turn: f32) -> u64 = "sl_eclipse"
-    fn eclipse_drop() = "sl_eclipse_drop"
+    fn surface_drop(slot: u32) = "sl_surface_drop"
     fn image_mend(image: u32, patches: [u32], keep: u32) -> u32 = "sl_image_mend"
     fn patch_put(data: [u8]) -> u32 = "sl_patch_put"
     fn repair(image: u32, spots: [f32], fill: u32, ask: u32) = "sl_repair"
@@ -150,8 +151,9 @@ pub extern service Native {
     fn title_want(keys: [u32]) = "sl_title_want"
     fn title_take(mut out: [u8]) -> u64 = "sl_title_take"
     fn render_ms() -> f64 = "sl_render_ms"
-    fn export_open(key: u32) -> u32 = "sl_export_open"
-    fn export_save(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: [u8], stem: [u8], png: u32, quality: f32) = "sl_export_save"
+    fn export_open(key: u32, awake: u32) -> u32 = "sl_export_open"
+    fn export_save(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: [u8], stem: [u8], format: FileFormat) = "sl_export_save"
+    fn export_try(run: u32, turn: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, format: FileFormat) = "sl_export_try"
     fn export_path(mut out: [u8]) -> u64 = "sl_export_path"
     fn export_stop(wait: u32) = "sl_export_stop"
     fn drops_allow(host: u64, on: u32) = "sl_drops_allow"
@@ -171,6 +173,10 @@ pub extern service Native {
     fn old_open() -> u32 = "sl_old_open"
     fn log(line: [u8]) = "sl_log"
 }
+
+/// How a file is to be saved, `sl_format` in C: which of `FORMATS`, and 0 to 1 for quality.
+@repr(C) @derive(Copy, Eq)
+pub struct FileFormat { pub kind: u32 = 0, pub lossless: u32 = 0, pub quality: f32 = 0.9 }
 
 /// One edit as the shader reads it, `sl_recipe` in C. Made by `Edit.recipe`.
 @repr(C)

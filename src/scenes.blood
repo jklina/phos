@@ -236,11 +236,19 @@ priv fn stage_presets(mut s: State, scene: str) {
 priv fn stage_export(mut s: State, scene: str) {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     s.only(s.shown[16])
-    if scene == "exportmany" { s.pick(s.shown[14], .Range) }
+    if scene == "exportmany" || scene == "exportseveral" { s.pick(s.shown[14], .Range) }
     on(mut s, .Go { to: .Presets }, mut cmds)
     on(mut s, .Export { do: .Ask }, mut cmds)
-    if scene == "exportmenu" { s.menu = .Edge }
-    if scene == "exportpng" { s.out.format = 1 }
+    if scene == "exportpng" { on(mut s, .Export { do: .Format { ix: PNG } }, mut cmds) }
+    if scene == "exportjxl" {
+        on(mut s, .Export { do: .Format { ix: JXL } }, mut cmds)
+        on(mut s, .Export { do: .Quality { to: 50.0 } }, mut cmds)
+        on(mut s, .Export { do: .Size { to: .Wide { px: 1100 } } }, mut cmds)
+    }
+    if scene == "exportseveral" {
+        on(mut s, .Export { do: .Format { ix: WEBP } }, mut cmds)
+        on(mut s, .Export { do: .Size { to: .Long { px: 1080 } } }, mut cmds)
+    }
     if scene == "exportmany" || scene == "exportlist" || scene == "exportnone" {
         s.out.running = true
         s.out.name = "Lake at sunrise"

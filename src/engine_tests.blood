@@ -385,9 +385,9 @@ test "the first screen's eclipse is drawn at any size, all the way around" {
         for turn in [0.0f32, 0.3, 0.999] { assert Native.eclipse(320, 200, turn) != 0 }
         assert Native.eclipse(200, 320, 0.0) != 0
         assert Native.eclipse(0, 320, 0.0) == 0
-        Native.eclipse_drop()
-        Native.eclipse_drop()
+        Native.surface_drop(2)
+        Native.surface_drop(2)
         assert Native.eclipse(200, 320, 0.5) != 0
-        Native.eclipse_drop()
+        Native.surface_drop(2)
     }
 }

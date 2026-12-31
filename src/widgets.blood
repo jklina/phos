@@ -121,20 +121,16 @@ pub enum MenuState {
     Closed
     Open
     Off
-    /// Open, with the list drawn by the caller: inside a dialog it would end up behind what follows.
-    /// `list` is that list.
-    Apart { list: ui.Id }
 }
 
 /// A pop-up menu: a bordered button showing the choice, and the list below it while open.
 fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: u64, state: MenuState, toggle: Msg, up: bool, pick: u64 -> Msg) {
     let off = state is .Off
-    let open = state is .Open | .Apart { .. }
-    let list = state is .Open
-    let rows = if state is .Apart { list: there } { there } else { v.scope_id().child(key).child("list") }
+    let open = state is .Open
+    let rows = v.scope_id().child(key).child("list")
     let st = v.style(ui.Style { bg: .Some(rgb(BG)), hover_bg: .Some(rgb(if off { BG } else { RAISE })), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, opacity: if off { OFF } else { 1.0 }, focus_for: v.scope_id().child(key).child("now") })
     v.col(key, ui.Box { gap: 4.0, justify: if up { .End } else { .Start }, ..fixed(w, 22.0) }) { mut v =>
-        if list && up { options_list(mut v, options, at, pick) }
+        if open && up { options_list(mut v, options, at, pick) }
         v.row("now", ui.Box { h: pt(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
             if !off {
                 v.on_click(toggle.clone())
@@ -146,7 +142,7 @@ fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: 
         }
         v.describe_label("$name: ${options[at]}")
         v.describe(if off { ui.DISABLED } else if open { ui.EXPANDED } else { 0u8 }, "")
-        if list && !up { options_list(mut v, options, at, pick) }
+        if open && !up { options_list(mut v, options, at, pick) }
     }
 }
 

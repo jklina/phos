@@ -492,7 +492,20 @@ pub struct Shot {
     pub depth: bool = false
 }
 
-priv fn px(v: f32) -> u32 { std.num.max(std.f32.round(v).to_u32(), 1) }
+fn px(v: f32) -> u32 { std.num.max(std.f32.round(v).to_u32(), 1) }
+
+/// The part in view of `image`, which is as large as the whole picture.
+fn Stage.shot(st: Stage, image: u32, scale: f32) -> Shot {
+    let w = px(st.w * scale)
+    let h = px(st.h * scale)
+    Shot { image, edit: Edit.new(), whole: false, w, h, part: st.part(scale, w, h) }
+}
+
+priv fn Stage.part(st: Stage, scale: f32, w: u32, h: u32) -> Tile {
+    let pw = std.num.min(px(st.see.w * scale), w)
+    let ph = std.num.min(px(st.see.h * scale), h)
+    Tile { x: std.num.min(std.f32.round(st.see.x * scale).to_u32(), w - pw), y: std.num.min(std.f32.round(st.see.y * scale).to_u32(), h - ph), w: pw, h: ph }
+}
 
 /// What the stage shows now, `before` for the left side of Compare.
 pub fn State.shot(s: State, scale: f32, before: bool) -> Option<Shot> {
@@ -500,9 +513,7 @@ pub fn State.shot(s: State, scale: f32, before: bool) -> Option<Shot> {
     let st = s.stage()
     let w = px(st.w * scale)
     let h = px(st.h * scale)
-    let pw = std.num.min(px(st.see.w * scale), w)
-    let ph = std.num.min(px(st.see.h * scale), h)
-    let part = Tile { x: std.num.min(std.f32.round(st.see.x * scale).to_u32(), w - pw), y: std.num.min(std.f32.round(st.see.y * scale).to_u32(), h - ph), w: pw, h: ph }
+    let part = st.part(scale, w, h)
     if s.screen is .Presets { return .Some(Shot { image: s.desk.image, edit: s.previewed(), whole: false, w, h, part }) }
     let plain = before || (s.desk.original && !s.cropping())
     let edit = if plain { s.desk.edit.shape_only() } else { s.desk.edit.clone() }

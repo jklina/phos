@@ -136,17 +136,26 @@ test "a menu by keyboard: open, choose, and back on its button" {
     assert k.a.s.menu is .None
 }
 
-test "a menu in the export dialog by keyboard" {
+test "the export dialog by keyboard" {
     let k = Keys.new(some_photos(30))
     assert k.to("Export, button")
     k.key(.Space, ui.Mods {})
     assert k.a.s.dialog is .Export
-    assert k.to("Long edge")
+    assert k.to("JPEG XL") && k.ringed()
     k.key(.Space, ui.Mods {})
-    k.key(.Down, ui.Mods {})
-    k.key(.Down, ui.Mods {})
+    assert k.a.s.out.format == JXL
+    assert k.to("Lossless") && k.ringed()
     k.key(.Space, ui.Mods {})
-    assert k.a.s.out.edge == 1 && k.a.s.dialog is .Export
+    assert k.a.s.out.lossless
+    let (w, h) = k.a.s.own_size()
+    assert k.to("Width") && k.ringed()
+    k.key(.Down, ui.Mods { shift: true })
+    assert k.a.s.new_size().0 == w - 100 && k.a.s.dialog is .Export
+    assert k.to("Height")
+    k.key(.Down, ui.Mods {})
+    assert k.a.s.out.span is .High { px } && px < h
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.todo.contains(Todo.ChooseFolder)
     k.key(.Escape, ui.Mods {})
     assert k.a.s.dialog is .None && k.said().starts_with("Export, button")
 }

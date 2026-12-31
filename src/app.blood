@@ -81,8 +81,6 @@ pub enum Menu {
     Shape
     Look
     Folder
-    Format
-    Edge
     Into
     /// Rename and Delete on one preset's tile.
     Tile { id: u32 }
@@ -196,6 +194,9 @@ pub enum Todo {
     /// Asks where to export to, then calls `State.begin_export`.
     ChooseFolder
     ExportOpen { key: u32 }
+    /// Loads the photo that the export dialog shows, and makes its files from it as they are asked for now.
+    ProofOpen { key: u32 }
+    ProofMake
     /// Draws and saves the loaded photo, `w` by `h` pixels.
     ExportSave { image: u32, w: u32, h: u32 }
     ExportStop
@@ -1193,7 +1194,8 @@ pub fn State.set_access(mut s: State, status: u32) {
 /// Access was taken away: finish what was going on, and go back to the first screen.
 priv fn State.shut(mut s: State) {
     s.wrap_up()
-    if s.out.running {
+    s.end_proof()
+    if s.out.running || s.dialog is .Export {
         s.out.running = false
         s.out.over = false
         s.out.run = 0
@@ -1230,7 +1232,7 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
         }
     } else if ev.kind == EV_DROP {
         s.intake.over = ev.status == 1 && s.can_import()
-    } else if ev.kind >= EV_EXPORT_READY && ev.kind <= EV_EXPORT_FAILED {
+    } else if (ev.kind >= EV_EXPORT_READY && ev.kind <= EV_EXPORT_FAILED) || ev.kind == EV_PROOF {
         s.export_event(ev)
     } else if ev.kind == EV_PINCH {
         s.pinch(ev.status.to_f32() / 1000000.0, ev.count.to_f32(), ev.total.to_f32())

@@ -68,6 +68,8 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - The Events page has a heading for each month, by the first day of an event. Its right edge follows the page, not the calendar: a year with more events gets more room, so dragging never runs ahead of the photos. On a page of up to 6 windows the plain scroll bar stays. The preview's photos are loaded once the pointer waits for a moment, or passing over the years would ask for all of them.
 - "Last import" has what Phos added the last time, from a camera or dropped on the window; the preference `latest` keeps their ids. What Photos itself or iCloud adds isn't in it.
 - A camera's photos are copied one at a time to a temporary folder, checked against the size the camera gave, added, and removed from there. A RAW file and its JPEG become one photo. `sl_camera_delete` checks everything again itself: imported in this run, not protected or part of a video, and found in the library that moment. AI apps don't see cameras.
+- The export dialog really makes the files it shows. The chosen format is encoded and opened again, then the others are made for their sizes only. For a 22-megapixel photo that took about 5 seconds, 3.5 of them WebP. Several photos are estimated from the first one, by their pixels.
+- Blood's own image package can't write JPEG XL, and writes WebP without a quality setting only. In a test with five stock photos its lossless WebP files were 2 to 51% larger than libwebp's, so libwebp does both.
 - Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
 
 ## Defaults the user can still change
@@ -79,5 +81,6 @@ Go ahead with the default if there's no answer, and mention it when it becomes v
 | Start from the photo as edited in Photos, or the untouched original? | As edited in Photos |
 | Can Photos albums be changed inside Phos? | No. They are shown as they are; Phos albums are separate and editable |
 | Are favorites taken from Photos? | Yes, the first time a photo is seen. Later changes in either app stay separate |
+| How large can an export be? | As large as the photo, never larger, and at most 16,384 pixels long, 16,383 for WebP |
 | Where do exports go? | Ask with a save panel; remember the last folder |
 | What happens to edits when a photo is deleted from Photos? | Kept, but hidden, in case it comes back |

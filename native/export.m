@@ -1,10 +1,11 @@
-// Exporting: loads originals and writes new JPEG and PNG files. READ ONLY towards Photos.
+// Exporting: loads originals, shows what the files will look like, and writes them. READ ONLY towards Photos.
 #import <ImageIO/ImageIO.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
 #include "phos.h"
+#import "codecs.h"
 #import "shared.h"
 #import "library.h"
 #import "render.h"
@@ -15,6 +16,7 @@ static pthread_mutex_t g_writing = PTHREAD_MUTEX_INITIALIZER;  // guards the two
 static NSString *g_path;
 static NSDictionary *g_taken;   // the open photo's capture date, as image properties
 static id<NSObject> g_awake;    // keeps the Mac from sleeping or slowing the app; main thread only
+static _Atomic uint32_t g_try;  // the preview now wanted
 
 static BOOL live(uint32_t run) { return atomic_load(&g_run) == run; }
 
@@ -82,11 +84,11 @@ static void give_up(void) {
     if (rid != PHInvalidImageRequestID) [PHImageManager.defaultManager cancelImageRequest:rid];
 }
 
-uint32_t sl_export_open(uint32_t key) {
+uint32_t sl_export_open(uint32_t key, uint32_t awake) {
     @autoreleasepool {
         give_up();
         uint32_t run = atomic_load(&g_run);
-        if (!g_awake) g_awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Exporting photos"];
+        if (awake && !g_awake) g_awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Exporting photos"];
         SLItem *it = sl_item(key);
         if (!it) failed(run, SL_NO_PHOTO);
         else if (!it->path) ask(run, it);
@@ -97,13 +99,19 @@ uint32_t sl_export_open(uint32_t key) {
     }
 }
 
-static NSData *file_of(CGImageRef picture, NSDictionary *taken, BOOL png, float quality) {
+static NSString *const ENDINGS[] = {@"jpg", @"png", @"webp", @"jxl"};
+
+static NSData *file_of(CGImageRef picture, NSDictionary *taken, sl_format f, BOOL (^stopped)(void)) {
+    NSDictionary *exif = taken[(id)kCGImagePropertyExifDictionary];
+    if (f.kind == SL_WEBP) return sl_webp_of(picture, exif, f.quality, f.lossless, stopped);
+    if (f.kind == SL_JXL) return sl_jxl_of(picture, exif, f.quality, f.lossless);
+    BOOL png = f.kind == SL_PNG;
     NSMutableData *data = [NSMutableData new];
     CGImageDestinationRef to = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,
         png ? CFSTR("public.png") : CFSTR("public.jpeg"), 1, NULL);
     if (!to) return nil;
     NSMutableDictionary *props = [NSMutableDictionary dictionaryWithDictionary:taken];
-    if (!png) props[(id)kCGImageDestinationLossyCompressionQuality] = @(quality);
+    if (!png) props[(id)kCGImageDestinationLossyCompressionQuality] = @(f.quality);
     CGImageDestinationAddImage(to, picture, (__bridge CFDictionaryRef)props);
     BOOL ok = CGImageDestinationFinalize(to);
     CFRelease(to);
@@ -132,8 +140,9 @@ static int write_new(NSData *data, NSString *dir, NSString *stem, NSString *ext,
 
 void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                     uint32_t w, uint32_t h, const uint8_t *dir, uint64_t dir_len, const uint8_t *stem, uint64_t stem_len,
-                    uint32_t png, float quality) {
+                    const sl_format *format) {
     @autoreleasepool {
+        sl_format f = *format;
         NSString *folder = sl_text_of(dir, dir_len);
         NSString *name = sl_text_of(stem, stem_len);
         sl_draw_whole(image, r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
@@ -141,12 +150,12 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
             pthread_mutex_lock(&g_writing);
             NSDictionary *date = g_taken;
             pthread_mutex_unlock(&g_writing);
-            NSData *data = picture ? file_of(picture, date, png, quality) : nil;
+            NSData *data = picture ? file_of(picture, date, f, ^BOOL { return !live(run); }) : nil;
             if (!data) { failed(run, SL_NO_PICTURE); return; }
             pthread_mutex_lock(&g_writing);
             BOOL go = live(run);
             NSString *path;
-            int wrong = go ? write_new(data, folder, name, png ? @"png" : @"jpg", &path) : 0;
+            int wrong = go ? write_new(data, folder, name, ENDINGS[f.kind], &path) : 0;
             if (go && !wrong) g_path = path;
             pthread_mutex_unlock(&g_writing);
             if (!go) return;
@@ -155,7 +164,90 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
             failed(run, wrong == ENOSPC || wrong == EDQUOT ? SL_NO_SPACE : wrong == EACCES || wrong == EPERM || wrong == EROFS
                 ? SL_NO_PERMISSION : wrong == ENOENT || wrong == ENOTDIR ? SL_NO_FOLDER : SL_NO_WRITE);
         });
+        sl_image_drop(image);
     }
+}
+
+// ---- the preview ----
+
+// What was drawn last, and how large the files made from it are. Only touched on trying().
+static CGImageRef g_drawn;
+static uint32_t g_drawn_of, g_drawn_run;
+static NSMutableDictionary<NSString *, NSNumber *> *g_sizes;
+
+static dispatch_queue_t trying(void) {
+    static dispatch_once_t once;
+    static dispatch_queue_t q;
+    dispatch_once(&once, ^{ q = sl_queue("phos.proof", QOS_CLASS_USER_INITIATED); });
+    return q;
+}
+
+static void forget(void) {
+    CGImageRelease(g_drawn);
+    g_drawn = NULL;
+    g_sizes = nil;
+}
+
+static void tell(uint32_t run, uint32_t turn, uint32_t what, uint32_t image, uint64_t n) {
+    sl_push_event((sl_event){.kind = SL_EV_PROOF, .status = run, .count = image, .total = n | (uint64_t)what << 40 | (uint64_t)(turn & 0xffff) << 48});
+}
+
+// The chosen format first, as it's the one that is looked at, then how large the others would be.
+static void weigh(uint32_t run, uint32_t turn, sl_format f) {
+    pthread_mutex_lock(&g_writing);
+    NSDictionary *date = g_taken;
+    pthread_mutex_unlock(&g_writing);
+    BOOL (^stale)(void) = ^BOOL { return !live(run) || atomic_load(&g_try) != turn; };
+    for (uint32_t i = 0; i < SL_FORMATS && !stale(); i++) @autoreleasepool {
+        uint32_t kind = (f.kind + i) % SL_FORMATS;
+        sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality};
+        NSString *name = [NSString stringWithFormat:@"%u %u %.2f", kind, one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
+        NSNumber *known = g_sizes[name];
+        if (i && known) { tell(run, turn, kind, 0, known.unsignedLongLongValue); continue; }
+        NSData *file = file_of(g_drawn, date, one, stale);
+        if (file) g_sizes[name] = @(file.length);
+        uint32_t image = 0;
+        if (!i && file && !stale()) {
+            // Opened again as any app would, so what shows is what the file has.
+            CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL);
+            image = src ? sl_image_load(src, MAX_SIDE, NULL) : 0;
+            if (src) CFRelease(src);
+        }
+        if (file) tell(run, turn, kind, image, file.length); else if (!stale()) tell(run, turn, kind, 0, 0);
+    }
+    if (!stale()) tell(run, turn, SL_PROOF_DONE, 0, 0);
+}
+
+void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                   uint32_t w, uint32_t h, const sl_format *format) {
+    atomic_store(&g_try, turn);
+    sl_format f = *format;
+    sl_recipe recipe = *r;
+    NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
+    BOOL (^stale)(void) = ^BOOL { return !live(run) || atomic_load(&g_try) != turn; };
+    dispatch_async(trying(), ^{
+        if (stale()) return;
+        if (g_drawn && g_drawn_run == run && g_drawn_of == image && CGImageGetWidth(g_drawn) == w && CGImageGetHeight(g_drawn) == h) { weigh(run, turn, f); return; }
+        // A size being typed changes with every key.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (g_drawn ? 200 : 0) * NSEC_PER_MSEC), trying(), ^{
+            if (stale()) return;
+            sl_draw_whole(image, &recipe, steps.bytes, curve_len, w, h, stale, ^(CGImageRef picture, BOOL flat) {
+                if (stale()) return;
+                if (!picture) { tell(run, turn, SL_PROOF_FAILED, 0, 0); return; }
+                CGImageRetain(picture);
+                dispatch_async(trying(), ^{
+                    if (stale()) { CGImageRelease(picture); return; }
+                    forget();
+                    g_drawn = picture;
+                    g_drawn_run = run;
+                    g_drawn_of = image;
+                    g_sizes = [NSMutableDictionary new];
+                    tell(run, turn, SL_PROOF_DRAWN, sl_image_adopt(picture), w | (uint64_t)h << 16);
+                    weigh(run, turn, f);
+                });
+            });
+        });
+    });
 }
 
 uint64_t sl_export_path(uint8_t *out, uint64_t cap) {
@@ -173,6 +265,7 @@ uint64_t sl_export_path(uint8_t *out, uint64_t cap) {
 void sl_export_stop(uint32_t wait) {
     @autoreleasepool {
         give_up();
+        dispatch_async(trying(), ^{ forget(); });
         if (g_awake) [NSProcessInfo.processInfo endActivity:g_awake];
         g_awake = nil;
         if (wait) { pthread_mutex_lock(&g_writing); pthread_mutex_unlock(&g_writing); }

@@ -980,7 +980,7 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
 
 // Three surfaces take turns in each slot, so none is drawn into while the window shows it.
 typedef struct { IOSurfaceRef surf[3]; __strong id<MTLTexture> tex[3]; int last; } swap_set;
-static swap_set g_swaps[3];  // the last for the first screen
+static swap_set g_swaps[6];  // 2 is for the first screen, the last three for the export dialog
 
 static BOOL size_set(swap_set *s, uint32_t w, uint32_t h) {
     if (s->tex[0].width == w && s->tex[0].height == h) return YES;
@@ -1007,7 +1007,7 @@ static int free_one(swap_set *s) {
 
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                            uint32_t w, uint32_t h, const sl_part *part) {
-    if (slot > 1 || curve_len != CURVE_STEPS || !w || !h || !part->w || !part->h || part->w > MAX_SIDE
+    if (slot == 2 || slot > 5 || curve_len != CURVE_STEPS || !w || !h || !part->w || !part->h || part->w > MAX_SIDE
         || part->h > MAX_SIDE || !ready()) return 0;
     @autoreleasepool {
         SLPhoto *img = held(image, SLPhoto.class);
@@ -1067,8 +1067,9 @@ uint64_t sl_eclipse(uint32_t w, uint32_t h, float turn) {
     }
 }
 
-void sl_eclipse_drop(void) {
-    swap_set *s = &g_swaps[2];
+void sl_surface_drop(uint32_t slot) {
+    if (slot > 5) return;
+    swap_set *s = &g_swaps[slot];
     for (int i = 0; i < 3; i++) {
         s->tex[i] = nil;
         if (s->surf[i]) CFRelease(s->surf[i]);
@@ -1102,6 +1103,18 @@ static CGImageRef draw_strips(id<MTLTexture> img, SLDepth *map, SLLook *l, const
     return out;
 }
 
+// Makes the depth map and keeps it, for when the photo is drawn again.
+static SLDepth *keep_map(SLPhoto *p) {
+    os_unfair_lock_lock(&g_mu);
+    int turn = p->turn;
+    os_unfair_lock_unlock(&g_mu);
+    SLDepth *map = depth_map(p);
+    os_unfair_lock_lock(&g_mu);
+    if (map && p->turn == turn) { p->map = map; p->depth = DEPTH_READY; }
+    os_unfair_lock_unlock(&g_mu);
+    return map;
+}
+
 void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
                    BOOL (^stopped)(void), void (^done)(CGImageRef, BOOL)) {
     static dispatch_once_t once;
@@ -1110,13 +1123,12 @@ void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint6
     // Taken now, as the window may let go of either while this one waits.
     __block SLPhoto *img = ready() ? held(image, SLPhoto.class) : nil;
     SLLook *l = img ? look_of(r) : nil;
-    drop(image);
     BOOL fits = curve_len == CURVE_STEPS && w && h && w <= MAX_SIDE && h <= MAX_SIDE;
     sl_recipe recipe = *r;
     NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
     dispatch_async(q, ^{
         @autoreleasepool {
-            SLDepth *map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: depth_map(img) : nil;
+            SLDepth *map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: keep_map(img) : nil;
             CGImageRef out = img && fits ? draw_strips(picture_of(img, &recipe), map, l, &recipe, steps.bytes, w, h, stopped) : NULL;
             img = nil;  // hundreds of megabytes, not needed while the file is made
             done(out, !map && wants_depth(&recipe));
