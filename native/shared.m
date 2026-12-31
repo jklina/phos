@@ -47,3 +47,15 @@ int sl_by_size(const void *a, const void *b) {
     float x = *(const float *)a, y = *(const float *)b;
     return (x > y) - (x < y);
 }
+
+uint64_t sl_put_text(NSString *s, uint8_t *out, uint64_t cap) {
+    if (!s) return 0;
+    NSUInteger used = 0;  // stops at a whole character when it does not fit
+    [s getBytes:out maxLength:cap usedLength:&used encoding:NSUTF8StringEncoding options:0
+          range:NSMakeRange(0, s.length) remainingRange:NULL];
+    return used;
+}
+
+NSString *sl_text_of(const uint8_t *s, uint64_t len) {
+    return [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
+}

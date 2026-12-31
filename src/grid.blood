@@ -36,71 +36,70 @@ pub fn Grid.build(move ratios: Vec<f32>, width: f32, target: f32) -> Grid { Grid
 
 /// The same with a new row at each of `starts`. The last row of each set isn't stretched.
 pub fn Grid.sets(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) -> Grid {
-    let next: u64 = 0
-    let rows: Vec<Row> = []
-    let y: f64 = 0.0
-    let first: u64 = 0
-    let sum: f32 = 0.0
-    let n = ratios.len()
-    if width > 0.0 && target > 0.0 {
-        for i in 0..n {
-            let r = ratios[i]
-            let gaps = PHOTO_GAP * (i - first).to_f32()
-            while next < starts.len() && starts[next] < i { next += 1 }
-            let ends = next < starts.len() && starts[next] == i
-            if i > first && (ends || (sum + r) * target + gaps > width) {
-                let full = (width - PHOTO_GAP * (i - first - 1).to_f32()) / sum
-                let h = if ends { std.num.min(target, full) } else { full }
-                rows.push(Row { first, end: i, y, h })
-                y += (h + UNDER_H + ROW_GAP).to_f64()
-                first = i
-                sum = 0.0
-            }
-            sum += r
-        }
-        if first < n {
-            let full = (width - PHOTO_GAP * (n - first - 1).to_f32()) / sum
-            let h = std.num.min(target, full)
-            rows.push(Row { first, end: n, y, h })
-            y += (h + UNDER_H + ROW_GAP).to_f64()
-        }
-    }
-    Grid { rows, ratios, height: y, under: UNDER_H + ROW_GAP }
+    Grid.stacked(rows_of(ratios, width, target, starts), move ratios, UNDER_H + ROW_GAP, [])
 }
 
 /// Photos of a camera, with a heading above each of `starts` and nothing under them.
 pub fn Grid.days(move ratios: Vec<f32>, width: f32, target: f32, starts: [u64]) -> Grid {
-    let g = Grid.sets(move ratios, width, target, starts)
-    g.under = PHOTO_GAP
-    g.height = 0.0
-    for i in 0..g.rows.len() {
-        let first = g.rows[i].first
-        g.rows[i].head = if (starts.any { x => x == first }) { YEAR_H } else { 0.0 }
-        g.rows[i].y = g.height
-        g.height += g.tall(g.rows[i]).to_f64()
+    Grid.stacked(rows_of(ratios, width, target, starts), move ratios, PHOTO_GAP, starts)
+}
+
+/// Puts rows under each other, `under` apart, with room for a heading above those that begin at one of `heads`.
+priv fn Grid.stacked(move rows: Vec<Row>, move ratios: Vec<f32>, under: f32, heads: [u64]) -> Grid {
+    let g = Grid { ratios, under }
+    let next: u64 = 0
+    for row in rows {
+        let x = row
+        while next < heads.len() && heads[next] < x.first { next += 1 }
+        if next < heads.len() && heads[next] == x.first { x.head = YEAR_H }
+        x.y = g.height
+        g.height += g.tall(x).to_f64()
+        g.rows.push(x)
     }
     g
 }
 
+/// Which photos go in which row, and how high it is.
+priv fn rows_of(ratios: [f32], width: f32, target: f32, starts: [u64]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if width <= 0.0 || target <= 0.0 { return rows }
+    let next: u64 = 0
+    let first: u64 = 0
+    let sum: f32 = 0.0
+    let n = ratios.len()
+    for i in 0..n {
+        let r = ratios[i]
+        let gaps = PHOTO_GAP * (i - first).to_f32()
+        while next < starts.len() && starts[next] < i { next += 1 }
+        let ends = next < starts.len() && starts[next] == i
+        if i > first && (ends || (sum + r) * target + gaps > width) {
+            let full = (width - PHOTO_GAP * (i - first - 1).to_f32()) / sum
+            rows.push(Row { first, end: i, y: 0.0, h: if ends { std.num.min(target, full) } else { full } })
+            first = i
+            sum = 0.0
+        }
+        sum += r
+    }
+    if first < n { rows.push(Row { first, end: n, y: 0.0, h: std.num.min(target, (width - PHOTO_GAP * (n - first - 1).to_f32()) / sum) }) }
+    rows
+}
+
 /// Covers of `n` events, all the same size, with a heading and a new row at each of `starts`.
 pub fn Grid.covers(n: u64, width: f32, starts: [u64]) -> Grid {
-    let g = Grid { under: COVER_UNDER }
-    if width <= 0.0 { return g }
+    if width <= 0.0 { return Grid { under: COVER_UNDER } }
     let across = std.num.max(std.f32.floor((width + COVER_GAP) / (COVER_W + COVER_GAP)), 1.0)
     // A little less, or rounding could make a row too wide.
     let w = std.num.max((width + COVER_GAP) / across - COVER_GAP - 0.01, 1.0)
     let h = std.f32.round(w * 0.63)
-    g.ratios = Vec.filled<f32>(n, w / h)
+    let rows: Vec<Row> = []
     let first: u64 = 0
     while first < n {
         let end = std.num.min(first + across.to_u64(), n)
         for x in starts { if x > first && x < end { end = x } }
-        let row = Row { first, end, y: g.height, h, head: if (starts.any { x => x == first }) { YEAR_H } else { 0.0 } }
-        g.rows.push(row)
-        g.height += g.tall(row).to_f64()
+        rows.push(Row { first, end, y: 0.0, h })
         first = end
     }
-    g
+    Grid.stacked(move rows, Vec.filled<f32>(n, w / h), COVER_UNDER, starts)
 }
 
 /// How tall a row is with what is above and under it.

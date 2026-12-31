@@ -293,7 +293,6 @@ pub fn State.count_people(mut s: State) {
             else if x.photos != y.photos { y.photos.cmp(x.photos) } else { x.id.cmp(y.id) }
     }
     s.people.shown = [s.people.list[i].id for i in shown]
-    s.tell_who()
 }
 
 /// What to call someone.
@@ -327,6 +326,7 @@ pub fn State.who(s: State) -> u32 { if s.source is .Person { id } { id } else { 
 priv fn State.people_changed(mut s: State) {
     s.todo.push(.SavePeople)
     s.count_people()
+    s.tell_who()
     s.refresh()
 }
 
@@ -366,6 +366,7 @@ pub fn State.hide_person(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.people.hiding = false
     s.todo.push(.SavePeople)
     s.count_people()
+    s.tell_who()
     s.visit(.People)
 }
 

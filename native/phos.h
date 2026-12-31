@@ -219,7 +219,8 @@ void     sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix);
 
 // ---- cameras and cards (camera.m) ----
 enum { SL_CAMERA_READING = 0, SL_CAMERA_READY = 1, SL_CAMERA_SHUT = 2, SL_CAMERA_FAILED = 3 };  // SHUT: a phone that has to be unlocked
-#define SL_SHOT_KEY 0x30000000u   // photos on cameras have keys above this, and sl_thumb_request takes them
+#define SL_SHOT_KEY 0x30000000u   // photos on cameras have keys above this and below the next, and sl_thumb_request takes them
+#define SL_SHOT_END 0x40000000u
 // videos: how many are on it that belong to no photo. ejectable: sl_camera_eject works.
 typedef struct { uint32_t id, state, percent, locked, shots, videos, ejectable; } sl_camera;
 // known: imported before, or in the library. stays: can't be deleted. day: since 1970, 0 if unknown.

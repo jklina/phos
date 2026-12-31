@@ -399,12 +399,18 @@ pub fn State.photo_added(mut s: State, ix: u64, how: u32, key: u32) {
         s.intake.new.push(key)
         return
     }
-    s.refuse_file(path_name(s.intake.photos[ix]), match how {
+    s.refuse_file(path_name(s.intake.photos[ix]), add_error(how))
+}
+
+/// Why a photo couldn't be added to Apple Photos.
+pub fn add_error(how: u32) -> str {
+    match how {
         1 => "macOS can’t read this file as a photo."
         2 => "There isn’t enough space for it on this Mac."
         3 => "Phos isn’t allowed to add photos to Apple Photos."
+        5 => "It couldn’t be copied from the camera."
         _ => "Apple Photos couldn’t add it. Try again."
-    })
+    }
 }
 
 pub fn State.refuse_file(mut s: State, name: str, why: str) { s.intake.results.push(Outcome { name: name.clone(), error: why.clone() }) }

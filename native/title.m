@@ -48,8 +48,6 @@ uint64_t sl_title_take(uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         NSString *t;
         @synchronized (NSApp) { t = g_title; g_title = nil; }
-        NSUInteger used = 0;
-        [t getBytes:out maxLength:cap usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, t.length) remainingRange:NULL];
-        return used;
+        return sl_put_text(t, out, cap);
     }
 }

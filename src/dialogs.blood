@@ -116,20 +116,26 @@ priv fn imported(s: State, mut v: ui.View<Msg>) {
     let came = s.intake.added.len() + photos
     title(mut v, if came == 0 { "Nothing was imported" } else { "Imported $came of ${files_text(n + photos)}" })
     if photos > 0 { note(mut v, "photos", "Added ${photos_text(photos)} to Apple Photos.", MUTED) }
-    if n <= 5 { outcomes(s, mut v) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => outcomes(s, mut v) } }
+    outcomes(mut v, s.intake.results)
     done(mut v)
 }
 
-priv fn outcomes(s: State, mut v: ui.View<Msg>) {
+/// What became of each file, scrolling when there are many.
+fn outcomes(mut v: ui.View<Msg>, list: [Outcome]) {
+    if list.len() <= 5 { outcome_rows(mut v, list) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => outcome_rows(mut v, list) } }
+}
+
+priv fn outcome_rows(mut v: ui.View<Msg>, list: [Outcome]) {
     v.col("files", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
-        for i in 0..s.intake.results.len() {
-            let r = s.intake.results[i].clone()
+        for i in 0..std.num.min(list.len(), SNAGS_MAX) {
+            let r = list[i].clone()
             v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
                 words(mut v, r.name, 13.0, ui.FACE_SEMIBOLD, TEXT)
                 if r.error.is_empty() { note(mut v, "ok", "Added to ${r.folder.title()}.", MUTED) } else { note(mut v, "bad", r.error, ERROR) }
                 if !r.left_out.is_empty() { note(mut v, "left", "Left out: ${joined(r.left_out)}.", MUTED) }
             }
         }
+        if list.len() > SNAGS_MAX { words(mut v, "And ${grouped(list.len() - SNAGS_MAX)} more.", 13.0, ui.FACE_REGULAR, MUTED) }
     }
 }
 
@@ -314,6 +320,21 @@ fn tick_box(mut v: ui.View<Msg>, on: bool) {
     v.col("box", ui.Box { align: .Center, justify: .Center, style: box, ..fixed(16.0, 16.0) }) { mut v => if on { glyph(mut v, "tick", "checkmark", 12.0, 9.5, ON_ACCENT) } }
 }
 
+/// A box to tick, with what it does and a quieter line under it.
+fn tick_row(mut v: ui.View<Msg>, key: str, on: bool, off: bool, label: str, more: str, msg: Msg) {
+    let st = v.style(ui.Style { opacity: if off { OFF } else { 1.0 }, radius: 6.0, focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(0.0, 4.0), style: st }) { mut v =>
+        if !off { v.on_click(msg.clone()) }
+        tick_box(mut v, on && !off)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("label", label, v.style(ui.Style { color: .Some(rgb(TEXT)) }))
+            v.text("more", more, v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
+        }
+    }
+    v.describe_label("$label. $more")
+    v.describe(if off { ui.DISABLED } else if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
 priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
     let on = s.checked(ix)
     let some = s.already_in(ix)
@@ -348,27 +369,16 @@ priv fn updates(s: State, mut v: ui.View<Msg>) {
         progress(mut v, DIALOG_W, if u is .Checking { 1.0 } else { s.update.percent().to_f32() / 100.0 }, "Downloading the update")
         note(mut v, "state", if u is .Checking { "Checking the new version…" } else { "${size_text(s.update.done)} of ${size_text(s.update.total)}" }, MUTED)
     }
-    let on = !s.update.off
-    v.col("auto", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: v.scope_id().child("switch") })
-        v.row("switch", ui.Box { h: pt(32.0), align: .Center, gap: 10.0, style: st }) { mut v =>
-            v.on_click(.Update { do: .Switch })
-            tick_box(mut v, on)
-            words(mut v, "Look for updates automatically", 13.0, ui.FACE_REGULAR, TEXT)
-        }
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-        note(mut v, "what", "When it opens, and once a day, Phos asks GitHub which version is the newest. It sends nothing about you or your photos.", MUTED)
-    }
+    tick_row(mut v, "auto", !s.update.off, false, "Look for updates automatically", "When it opens, and once a day, Phos asks GitHub which version is the newest. It sends nothing about you or your photos.", .Update { do: .Switch })
+    // The button that goes on, which Return presses too.
+    let act: Option<UpdateMsg> = if u is .Ready { .Some(.Reopen) } else if u is .New && s.update.can == UP_CAN { .Some(.Get) } else { .None }
     v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
         if u is .Getting | .Checking { button(mut v, "cancel", "Cancel", ButtonLook {}, .Update { do: .Stop }) }
         if u is .Failed { button(mut v, "again", "Try again", ButtonLook {}, .Update { do: .Look }) }
-        let ready = u is .Ready || (u is .New && s.update.can == UP_CAN)
-        button(mut v, "ok", if u is .New | .Ready { "Later" } else if u is .Getting | .Checking { "Hide" } else { "Done" }, ButtonLook { primary: !ready }, .Ask { dialog: .None })
-        if u is .Ready { button(mut v, "go", "Reopen Phos", ButtonLook { primary: true }, .Update { do: .Reopen }) } else if ready {
-            button(mut v, "go", "Update, ${size_text(s.update.parcel().bytes)}", ButtonLook { primary: true }, .Update { do: .Get })
-        }
+        button(mut v, "ok", if u is .New | .Ready { "Later" } else if u is .Getting | .Checking { "Hide" } else { "Done" }, ButtonLook { primary: act is .None }, .Ask { dialog: .None })
+        if act is .Some(x) { button(mut v, "go", if x is .Reopen { "Reopen Phos" } else { "Update, ${size_text(s.update.parcel().bytes)}" }, ButtonLook { primary: true }, .Update { do: x }) }
     }
-    v.key(.Enter, ui.Mods {}, if u is .Ready { .Update { do: .Reopen } } else if u is .New && s.update.can == UP_CAN { .Update { do: .Get } } else { .Ask { dialog: .None } })
+    v.key(.Enter, ui.Mods {}, if act is .Some(x) { .Update { do: x } } else { .Ask { dialog: .None } })
 }
 
 priv fn shortcuts(mut v: ui.View<Msg>) {

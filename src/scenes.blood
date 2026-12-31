@@ -303,6 +303,12 @@ fn stage_pets(mut s: State, scene: str) needs { Native } {
     if scene == "petguess" { s.visit(.Guesses { id: s.pet() }) } else if scene == "pets" { s.visit(.Pets) }
 }
 
+/// Scenes that wait for a model or a camera, by how they begin.
+priv const SLOW: [str; 12] = ["twins", "similar", "screenshots", "camera", "pe", "event", "editdepth", "editrepair", "editfog", "editcloud", "editrays", "editlamp"]
+
+/// How many frames to draw before the picture is taken.
+fn scene_wait(scene: str) -> u64 { if (SLOW.any { x => scene.starts_with(x) }) { 480 } else { 90 } }
+
 /// The pretend camera, with `-camera 1` or `-camera locked`: "camera", "cameraall", "camerapick", "cameramenu", "camerarun",
 /// "camerabad", and "cameradone", "camerawipe" and "camerawiped", which really import into the developer library.
 fn stage_camera(mut s: State, scene: str) {
@@ -318,10 +324,10 @@ fn stage_camera(mut s: State, scene: str) {
         on(mut s, .Camera { do: .Into { ix: 1 } }, mut cmds)
         on(mut s, .Camera { do: .Import }, mut cmds)
     }
-    if scene == "camerarun" { s.cams.haul = Haul { camera: s.cams.list[0].id, name: "EOS R6", all: 48, back: 12, busy: true, now: 1 } }
+    if scene == "camerarun" { s.cams.haul = Haul { camera: s.cams.list[0].id, name: "EOS R6", all: 48, got: [k for k in 1u32..13], busy: true, now: 1 } }
     if scene == "camerabad" {
-        let bad: Vec<Outcome> = [Outcome { name: "IMG_0412.CR3", error: "It couldn’t be copied from the camera." }, Outcome { name: "IMG_0413.CR3", error: "Apple Photos can’t read this file." }]
-        s.cams.haul = Haul { name: "EOS R6", all: 48, back: 48, got: [k for k in 1u32..47], spare: [k for k in 1u32..46], bad }
+        let bad: Vec<Outcome> = [Outcome { name: "IMG_0412.CR3", error: add_error(5) }, Outcome { name: "IMG_0413.CR3", error: add_error(1) }]
+        s.cams.haul = Haul { name: "EOS R6", all: 48, got: [k for k in 1u32..47], spare: [k for k in 1u32..46], bad }
         s.dialog = .Taken
     }
 }

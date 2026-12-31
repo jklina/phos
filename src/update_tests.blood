@@ -8,11 +8,6 @@ priv fn copy_of(version: str, models: str) -> State {
     s
 }
 
-priv fn does(mut s: State, move m: Msg) {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    on(mut s, move m, mut cmds)
-}
-
 priv fn told_of(mut s: State, status: u32, text: str) { s.update_event(NativeEvent { kind: EV_UPDATE, status }, text) }
 
 priv fn takes(s: State, name: str) -> bool { s.todo.any { t => t is .GetUpdate { file, .. } && file == name } }
@@ -32,11 +27,11 @@ test "only a release that can be downloaded counts" {
 test "a newer version is offered, without the models when they are the same" {
     for (models, file) in [("aa", "Phos-update.zip"), ("bb", "Phos.zip"), ("", "Phos.zip")] {
         let s = copy_of("0.2.0", models)
-        does(mut s, .Update { do: .Due })
+        tell(mut s, .Update { do: .Due })
         assert s.todo.contains(.LookForUpdate) && s.update.label().is_empty()
         told_of(mut s, UP_INFO, NEWS)
         assert s.update.stage == .New && s.update.label() == "Update" && s.dialog == .None
-        does(mut s, .Update { do: .Get })
+        tell(mut s, .Update { do: .Get })
         assert takes(s, file)
     }
 }
@@ -44,38 +39,38 @@ test "a newer version is offered, without the models when they are the same" {
 test "the same or an older version, or one for a later macOS, is not offered" {
     for v in ["0.3.0", "0.4.0"] {
         let s = copy_of(v, "aa")
-        does(mut s, .Update { do: .Look })
+        tell(mut s, .Update { do: .Look })
         told_of(mut s, UP_INFO, NEWS)
         assert s.update.stage == .Newest
     }
     let s = copy_of("0.2.0", "aa")
     s.update.macos = "14.9.9"
-    does(mut s, .Ask { dialog: .Updates })
+    tell(mut s, .Ask { dialog: .Updates })
     told_of(mut s, UP_INFO, NEWS)
     assert s.update.stage == .Failed && s.update.why.contains("macOS 15.0")
 }
 
 test "turned off, it only looks when asked, and a copy built from source never does" {
     let s = copy_of("0.2.0", "aa")
-    does(mut s, .Update { do: .Switch })
+    tell(mut s, .Update { do: .Switch })
     assert s.update.off && s.todo.contains(.SavePrefs)
-    does(mut s, .Update { do: .Due })
+    tell(mut s, .Update { do: .Due })
     assert !s.todo.contains(.LookForUpdate)
-    does(mut s, .Ask { dialog: .Updates })
+    tell(mut s, .Ask { dialog: .Updates })
     assert s.todo.contains(.LookForUpdate)
     let own = copy_of("0.2.0", "")
     own.update.can = UP_NEVER
-    does(mut own, .Update { do: .Due })
-    does(mut own, .Ask { dialog: .Updates })
+    tell(mut own, .Update { do: .Due })
+    tell(mut own, .Ask { dialog: .Updates })
     assert !own.todo.contains(.LookForUpdate)
 }
 
 test "failing to look only shows when the user asked" {
     let s = copy_of("0.2.0", "aa")
-    does(mut s, .Update { do: .Due })
+    tell(mut s, .Update { do: .Due })
     told_of(mut s, UP_NO_INFO, "")
     assert s.update.stage == .Quiet
-    does(mut s, .Ask { dialog: .Updates })
+    tell(mut s, .Ask { dialog: .Updates })
     told_of(mut s, UP_NO_INFO, "")
     assert s.update.stage == .Failed && !s.update.why.is_empty()
 }
@@ -83,14 +78,14 @@ test "failing to look only shows when the user asked" {
 test "phos quits by itself only while the dialog is open" {
     for open in [true, false] {
         let s = copy_of("0.2.0", "aa")
-        does(mut s, .Ask { dialog: .Updates })
+        tell(mut s, .Ask { dialog: .Updates })
         told_of(mut s, UP_INFO, NEWS)
-        does(mut s, .Update { do: .Get })
+        tell(mut s, .Update { do: .Get })
         told_of(mut s, UP_CHECKING, "")
-        if !open { does(mut s, .Ask { dialog: .None }) }
+        if !open { tell(mut s, .Ask { dialog: .None }) }
         told_of(mut s, UP_READY, "")
         assert s.todo.contains(.SwapUpdate) == open && s.update.label() == "Update ready"
-        does(mut s, .Update { do: .Reopen })
+        tell(mut s, .Update { do: .Reopen })
         assert s.todo.contains(.SwapUpdate)
         s.swapped(true)
         assert s.update.leaving
@@ -99,44 +94,58 @@ test "phos quits by itself only while the dialog is open" {
 
 test "a small download that doesn't check out is followed by the full one, then given up" {
     let s = copy_of("0.2.0", "aa")
-    does(mut s, .Ask { dialog: .Updates })
+    tell(mut s, .Ask { dialog: .Updates })
     told_of(mut s, UP_INFO, NEWS)
-    does(mut s, .Update { do: .Get })
+    tell(mut s, .Update { do: .Get })
     told_of(mut s, UP_BAD, "")
     assert s.update.stage == .Getting && takes(s, "Phos.zip")
     told_of(mut s, UP_BAD, "")
     assert s.update.stage == .Failed && !s.todo.contains(.SwapUpdate)
     // What a stopped download still says is ignored.
-    does(mut s, .Ask { dialog: .Updates })
+    tell(mut s, .Ask { dialog: .Updates })
     told_of(mut s, UP_INFO, NEWS)
-    does(mut s, .Update { do: .Get })
-    does(mut s, .Update { do: .Stop })
+    tell(mut s, .Update { do: .Get })
+    tell(mut s, .Update { do: .Stop })
     told_of(mut s, UP_READY, "")
     assert s.update.stage == .New && !s.todo.contains(.SwapUpdate) && s.todo.contains(.StopUpdate)
 }
 
 test "an update waits for an import from a camera" {
     let s = copy_of("0.2.0", "aa")
-    does(mut s, .Ask { dialog: .Updates })
+    tell(mut s, .Ask { dialog: .Updates })
     told_of(mut s, UP_INFO, NEWS)
-    does(mut s, .Update { do: .Get })
+    tell(mut s, .Update { do: .Get })
     s.cams.haul = Haul { name: "EOS R6", busy: true }
     told_of(mut s, UP_READY, "")
-    does(mut s, .Update { do: .Reopen })
+    tell(mut s, .Update { do: .Reopen })
     assert s.update.stage == .Ready && !s.todo.contains(.SwapUpdate) && (s.toast.contains("EOS R6") || s.to_say.contains("EOS R6"))
     s.cams.haul.busy = false
-    does(mut s, .Update { do: .Reopen })
+    tell(mut s, .Update { do: .Reopen })
     assert s.todo.contains(.SwapUpdate)
 }
 
 test "after a failed look it looks again the next day" {
     let s = copy_of("0.2.0", "aa")
-    does(mut s, .Ask { dialog: .Updates })
+    tell(mut s, .Ask { dialog: .Updates })
     told_of(mut s, UP_NO_INFO, "")
     s.todo.clear()
-    does(mut s, .Update { do: .Due })
+    tell(mut s, .Update { do: .Due })
     assert !s.todo.contains(.LookForUpdate)
-    does(mut s, .Ask { dialog: .None })
-    does(mut s, .Update { do: .Due })
+    tell(mut s, .Ask { dialog: .None })
+    tell(mut s, .Update { do: .Due })
     assert s.todo.contains(.LookForUpdate)
+}
+
+test "nothing that is going on is cut off by an update" {
+    let s = copy_of("0.2.0", "aa")
+    s.update.stage = .Ready
+    s.intake.busy = true
+    tell(mut s, .Update { do: .Reopen })
+    s.intake.busy = false
+    s.deleting = true
+    tell(mut s, .Update { do: .Reopen })
+    assert !s.todo.contains(.SwapUpdate)
+    s.deleting = false
+    tell(mut s, .Update { do: .Reopen })
+    assert s.todo.contains(.SwapUpdate)
 }

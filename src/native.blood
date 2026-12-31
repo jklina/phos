@@ -34,6 +34,12 @@ pub const EV_ADDED: u32 = 25
 pub const EV_FACES: u32 = 26
 pub const EV_UPDATE: u32 = 27
 pub const EV_TITLE: u32 = 28
+/// Some of `SL_ADD_*`.
+pub const ADD_DONE: u32 = 0
+pub const ADD_NO_SPACE: u32 = 2
+pub const ADD_NO_ACCESS: u32 = 3
+pub const ADD_GONE: u32 = 6
+pub const ADD_STOPPED: u32 = 7
 pub const EV_CAMERA: u32 = 29
 pub const EV_TAKEN: u32 = 30
 pub const EV_WIPED: u32 = 31

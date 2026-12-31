@@ -33,7 +33,7 @@ priv fn state_of(groups: [Vec<Snap>]) -> State needs { std.sys.Fs } fails { std.
 }
 
 /// What `main.blood` does for `FoldEvents`.
-priv fn folded(mut s: State) { for i in 0..s.events.list.len() { s.events.list[i].fold = s.events.list[i].words.lower() } }
+priv fn folded(mut s: State) { for i in 0..s.events.list.len() { if s.events.list[i].fold.is_empty() { s.events.list[i].fold = s.events.list[i].findable().lower() } } }
 
 priv fn tell_events(mut s: State, move m: Msg) {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()

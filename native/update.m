@@ -7,6 +7,7 @@
 #include <sys/stdio.h>
 #include <unistd.h>
 #include "phos.h"
+#import "shared.h"
 
 static NSString *const RELEASES = @"https://github.com/jklina/phos/releases/";
 enum { INFO_MAX = 65536 };
@@ -63,10 +64,7 @@ uint64_t sl_update_text(uint32_t which, uint8_t *out, uint64_t cap) {
         NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
         NSString *s = which == 0 ? own(@"CFBundleShortVersionString") : which == 1 ? own(@"PhosModels") : which == 2 ? g_info
             : [NSString stringWithFormat:@"%ld.%ld.%ld", (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion];
-        NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
-        if (d.length > cap) return 0;
-        memcpy(out, d.bytes, d.length);
-        return d.length;
+        return sl_put_text(s, out, cap);
     }
 }
 
@@ -129,9 +127,13 @@ static BOOL unpack(NSURL *zip, NSURL *stage, NSString *version, NSString *team) 
     return [about[@"CFBundleShortVersionString"] isEqual:version] && trusted(app, team);
 }
 
-@interface SLFetch : NSObject <NSURLSessionDownloadDelegate> { @public uint32_t run; NSURL *stage; NSString *version, *team; } @end
+@interface SLFetch : NSObject <NSURLSessionDownloadDelegate> { @public uint32_t run; int64_t told; NSURL *stage; NSString *version, *team; } @end
 @implementation SLFetch
 - (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didWriteData:(int64_t)n totalBytesWritten:(int64_t)done totalBytesExpectedToWrite:(int64_t)all {
+    // Once for each percent, as every time draws the window.
+    int64_t part = all > 0 ? done * 100 / all : done >> 22;
+    if (part == told) return;
+    told = part;
     if (run == g_run) tell(SL_UP_GETTING, (uint64_t)MAX(done, 0), (uint64_t)MAX(all, 0));
 }
 - (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didFinishDownloadingToURL:(NSURL *)at {
@@ -152,8 +154,8 @@ static BOOL unpack(NSURL *zip, NSURL *stage, NSString *version, NSString *team) 
 void sl_update_get(const uint8_t *version, uint64_t version_len, const uint8_t *file, uint64_t file_len, uint64_t bytes) {
     @autoreleasepool {
         sl_update_stop();
-        NSString *v = [[NSString alloc] initWithBytes:version length:version_len encoding:NSUTF8StringEncoding];
-        NSString *f = [[NSString alloc] initWithBytes:file length:file_len encoding:NSUTF8StringEncoding];
+        NSString *v = sl_text_of(version, version_len);
+        NSString *f = sl_text_of(file, file_len);
         NSURL *u = v && f ? [NSURL URLWithString:[place() stringByAppendingFormat:@"download/v%@/%@", v, f]] : nil;
         NSURL *home = NSBundle.mainBundle.bundleURL;
         if (!u || !own_team()) { tell(SL_UP_NOT_GOT, 0, 0); return; }

@@ -42,19 +42,20 @@ pub struct Haul {
     /// Still to do, last one first, and the one being copied.
     pub left: Vec<u32> = []
     pub now: u32 = 0
-    pub back: u64 = 0
     /// Those that were imported, as they are on the camera and in the library.
     pub got: Vec<u32> = []
     pub new: Vec<u32> = []
     pub bad: Vec<Outcome> = []
     pub busy: bool = false
-    pub over: bool = false
     pub stopped: bool = false
     /// It was unplugged.
     pub gone: bool = false
     /// Those that may be deleted from the camera, asked in the dialog.
     pub spare: Vec<u32> = []
 }
+
+/// How many are done with.
+pub fn Haul.done(h: Haul) -> u64 { h.got.len() + h.bad.len() }
 
 pub struct Cameras {
     pub list: Vec<Camera> = []
@@ -117,12 +118,12 @@ pub fn State.set_cameras(mut s: State, move list: Vec<Camera>) {
         if s.cams.ejecting == c.id { s.cams.ejecting = 0 }
     }
     if !(s.source is .Camera { .. }) { return }
-    if s.camera() is .None {
+    let .Some(at) = s.camera() else {
         s.visit(.All)
         return
     }
     let kept: Set<u32> = Set.new()
-    for k in s.cams.picked.items_view() { if s.shot_of(k) is .Some(_) { let _ = kept.insert(k) } }
+    for x in s.cams.list[at].shots { if s.cams.picked.contains(x.key) { let _ = kept.insert(x.key) } }
     s.cams.picked = move kept
     s.refresh()
 }
@@ -132,7 +133,7 @@ fn State.camera_tiles(s: State) -> (Vec<u32>, Vec<u64>) {
     let keys: Vec<u32> = []
     let starts: Vec<u64> = []
     let .Some(i) = s.camera() else { return (keys, starts) }
-    let c = s.cams.list[i].clone()
+    let c = s.cams.list[i]
     if !(c.ready is .Yes) { return (keys, starts) }
     let day: i32 = 0
     for x in c.shots {
@@ -167,24 +168,20 @@ pub fn State.pick_shot(mut s: State, key: u32, how: How) {
 
 // ---- importing ----
 
-/// What Import would bring in: the selected photos, or else all new ones. Oldest first.
-pub fn State.to_take(s: State) -> Vec<u32> {
-    let .Some(i) = s.camera() else { return [] }
-    let some = !s.cams.picked.is_empty()
-    let out: Vec<u32> = []
-    let n = s.cams.list[i].shots.len()
-    for k in 0..n {
-        let x = s.cams.list[i].shots[n - 1 - k]
-        if if some { s.cams.picked.contains(x.key) } else { x.known == 0 } { out.push(x.key) }
-    }
+/// What Import brings in: the photos in `picked`, or else all new ones. Oldest first.
+priv fn Camera.to_take(c: Camera, picked: Set<u32>) -> Vec<u32> {
+    let out: Vec<u32> = [x.key for x in c.shots if if picked.is_empty() { x.known == 0 } else { picked.contains(x.key) }]
+    out.reverse()
     out
 }
 
+pub fn State.to_take(s: State) -> Vec<u32> { if s.camera() is .Some(i) { s.cams.list[i].to_take(s.cams.picked) } else { [] } }
+
 priv fn State.start_haul(mut s: State, ix: u64, keys: [u32]) {
-    if s.cams.haul.busy || s.cams.wiping || keys.is_empty() { return }
+    if s.camera_busy() || keys.is_empty() { return }
     let c = s.cams.list[ix].clone()
-    let left: Vec<u32> = []
-    for i in 0..keys.len() { left.push(keys[keys.len() - 1 - i]) }
+    let left = keys.to_vec()
+    left.reverse()
     s.cams.haul = Haul { camera: c.id, name: c.name.clone(), all: keys.len(), left, busy: true }
     s.cams.picked.clear()
     s.next_shot()
@@ -195,7 +192,6 @@ priv fn State.next_shot(mut s: State) {
     let n = s.cams.haul.left.len()
     if n == 0 {
         s.cams.haul.now = 0
-        s.cams.haul.over = true
         return
     }
     let key = s.cams.haul.left[n - 1]
@@ -207,8 +203,7 @@ priv fn State.next_shot(mut s: State) {
 /// What became of the photo being copied: `SL_ADD_*`, and its key in the library.
 pub fn State.shot_taken(mut s: State, shot: u32, how: u32, key: u32, name: str) {
     if !s.cams.haul.busy || shot != s.cams.haul.now { return }
-    s.cams.haul.back += 1
-    if how == 0 {
+    if how == ADD_DONE {
         s.cams.haul.got.push(shot)
         s.cams.haul.new.push(key)
         if s.cams.album != 0 { s.cams.filing.push((s.cams.album, key)) }
@@ -219,18 +214,12 @@ pub fn State.shot_taken(mut s: State, shot: u32, how: u32, key: u32, name: str) 
                 s.cams.list[i].fresh -= 1
             }
         }
-    } else if how == 6 { s.cams.haul.gone = true }
-    else if how == 7 { s.cams.haul.stopped = true }
+    } else if how == ADD_GONE { s.cams.haul.gone = true }
+    else if how == ADD_STOPPED { s.cams.haul.stopped = true }
     else {
-        s.cams.haul.bad.push(Outcome { name: name.clone(), error: match how {
-            1 => "Apple Photos can’t read this file."
-            2 => "There isn’t enough space for it on this Mac."
-            3 => "Phos isn’t allowed to add photos to Apple Photos."
-            5 => "It couldn’t be copied from the camera."
-            _ => "Apple Photos couldn’t add it."
-        } })
+        s.cams.haul.bad.push(Outcome { name: name.clone(), error: add_error(how) })
         // The others would end the same way.
-        if how == 2 || how == 3 { s.cams.haul.stopped = true }
+        if how == ADD_NO_SPACE || how == ADD_NO_ACCESS { s.cams.haul.stopped = true }
     }
     s.next_shot()
 }
@@ -240,12 +229,10 @@ pub fn State.auto_haul(mut s: State) {
     // The dialog is about the last import.
     if s.dialog is .Taken { return }
     for i in 0..s.cams.list.len() {
-        if !(s.cams.list[i].ready is .Yes) || s.cams.list[i].ran || s.cams.haul.busy || s.cams.wiping { continue }
+        if !(s.cams.list[i].ready is .Yes) || s.cams.list[i].ran || s.camera_busy() { continue }
         s.cams.list[i].ran = true
         if !s.cams.list[i].auto { continue }
-        let keys: Vec<u32> = []
-        let n = s.cams.list[i].shots.len()
-        for k in 0..n { if s.cams.list[i].shots[n - 1 - k].known == 0 { keys.push(s.cams.list[i].shots[n - 1 - k].key) } }
+        let keys = s.cams.list[i].to_take(Set.new())
         s.start_haul(i, keys)
     }
 }
@@ -272,19 +259,20 @@ pub fn State.file_haul(mut s: State) -> bool {
     any
 }
 
-/// Photos are on their way from a camera, or being deleted from one, so Phos shouldn't quit by itself.
+/// Photos are on their way from a camera, or being deleted from one.
 pub fn State.camera_busy(s: State) -> bool { s.cams.haul.busy || s.cams.wiping }
 
 /// The import is over and it can be said.
-pub fn State.haul_done(s: State) -> bool { s.cams.haul.busy && s.cams.haul.over && s.dialog is .None && !s.cropping() }
+pub fn State.haul_done(s: State) -> bool { s.cams.haul.busy && s.cams.haul.now == 0 && s.dialog is .None && !s.cropping() }
 
 priv fn State.end_haul(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.cams.haul.busy = false
     let n = s.cams.haul.got.len()
     s.cams.haul.spare = []
     if s.camera_ix(s.cams.haul.camera) is .Some(i) {
-        let c = s.cams.list[i].clone()
-        if c.wipe && !c.locked { s.cams.haul.spare = [x.key for x in c.shots if x.stays == 0 && s.cams.haul.got.contains(x.key)] }
+        let got: Set<u32> = Set.new()
+        for k in s.cams.haul.got { let _ = got.insert(k) }
+        if s.cams.list[i].wipe && !s.cams.list[i].locked { s.cams.haul.spare = [x.key for x in s.cams.list[i].shots if x.stays == 0 && got.contains(x.key)] }
     }
     if s.source is .Camera { .. } { s.refresh() }
     let name = s.cams.haul.name.clone()
@@ -308,7 +296,7 @@ pub fn State.wiped(mut s: State, done: u64, all: u64) {
 }
 
 pub fn State.haul_pace(s: State, id: u32) -> Pace {
-    if s.cams.haul.busy && s.cams.haul.camera == id { .Runs { done: s.cams.haul.back, all: s.cams.haul.all } } else { .Done }
+    if s.cams.haul.busy && s.cams.haul.camera == id { .Runs { done: s.cams.haul.done(), all: s.cams.haul.all } } else { .Done }
 }
 
 fn State.on_camera(mut s: State, m: CameraMsg, mut cmds: ui.Cmds<Msg>) {
@@ -366,7 +354,7 @@ fn State.on_camera(mut s: State, m: CameraMsg, mut cmds: ui.Cmds<Msg>) {
             s.menu = .None
             s.cams.album = if ix == 0 || ix > s.own.len() { 0 } else { s.own[ix - 1].id }
         }
-        .Eject => if !s.cams.haul.busy && !s.cams.wiping {
+        .Eject => if !s.camera_busy() {
             s.cams.ejecting = id
             s.todo.push(.Eject { id })
         }
@@ -399,7 +387,7 @@ pub fn day_text(day: i32) -> str {
 
 fn camera_head(s: State, mut v: ui.View<Msg>, c: Camera) {
     if c.shots.len() > c.fresh && c.ready is .Yes { button(mut v, "all", if s.cams.all { "Show new" } else { "Show all" }, ButtonLook {}, .Camera { do: .All }) }
-    if c.ejectable { icon_button(mut v, "eject", "eject", "Eject ${c.name}", s.cams.haul.busy || s.cams.wiping, .Camera { do: .Eject }) }
+    if c.ejectable { icon_button(mut v, "eject", "eject", "Eject ${c.name}", s.camera_busy(), .Camera { do: .Eject }) }
     slider(mut v, "size", "Thumbnail size", s.target, Track { min: THUMB_MIN, max: THUMB_TOP, step: 5.0, w: 130.0, zero: THUMB_MIN }) { x, _last => Msg.Size { pt: x } }
 }
 
@@ -435,32 +423,11 @@ priv fn shot_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     let at = v.id_at("shot", key.to_u64())
     let over = v.hover_within(at)
     v.stack_at("shot", key.to_u64(), ui.Box { style: ring(mut v, at), ..fixed(w + 2.0 * EDGE, h + 2.0 * EDGE) }) { mut v =>
-        if on { chosen_ring(mut v, s.cams.picked.len() == 1) }
-        v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
-            let under = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 })
-            let dim = v.style(ui.Style { opacity: if x.known == 1 { 0.4 } else { 1.0 } })
-            v.col("under", ui.Box { style: under, ..fixed(w, h) }) { mut v => v.col("dim", ui.Box { style: dim, ..fixed(w, h) }) { mut v => picture(s, mut v, key, w, h) } }
-        }
-        if over || on { check(mut v, on) }
+        framed(s, mut v, key, w, h, on, s.cams.picked.len() == 1, x.known == 1, over || on)
     }
     pick_on_click(mut v, key, h, false)
     v.describe_image("Photo ${i + 1} of ${s.shown.len()}, ${day_text(x.day)}${if x.known == 1 { ", imported before" } else { "" }}")
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-}
-
-/// A box to tick, with what it does and a quieter line under it.
-priv fn tick_row(mut v: ui.View<Msg>, key: str, on: bool, off: bool, label: str, more: str, msg: Msg) {
-    let st = v.style(ui.Style { opacity: if off { OFF } else { 1.0 }, radius: 6.0, focus_for: v.scope_id().child(key) })
-    v.row(key, ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets.xy(0.0, 4.0), style: st }) { mut v =>
-        if !off { v.on_click(msg.clone()) }
-        tick_box(mut v, on && !off)
-        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("label", label, v.style(ui.Style { color: .Some(rgb(TEXT)) }))
-            v.text("more", more, v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
-        }
-    }
-    v.describe_label("$label. $more")
-    v.describe(if off { ui.DISABLED } else if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
 /// What to do with the photos on it, in place of a photo's facts.
@@ -470,14 +437,14 @@ fn camera_panel(s: State, mut v: ui.View<Msg>, c: Camera, room: f32) {
         let h = s.cams.haul.clone()
         words(mut v, "Importing from ${h.name}", 15.0, ui.FACE_SEMIBOLD, TEXT)
         v.spacer("g0", .Fill, pt(2.0))
-        progress(mut v, room, h.back.to_f32() / std.num.max(h.all, 1).to_f32(), "Importing")
-        words(mut v, "${grouped(h.back)} of ${photos_text(h.all)}", 13.0, ui.FACE_REGULAR, MUTED)
+        progress(mut v, room, h.done().to_f32() / std.num.max(h.all, 1).to_f32(), "Importing")
+        words(mut v, "${grouped(h.done())} of ${photos_text(h.all)}", 13.0, ui.FACE_REGULAR, MUTED)
         button(mut v, "stop", if h.stopped { "Stopping" } else { "Stop" }, ButtonLook { fill: true, off: h.stopped }, .Camera { do: .Stop })
         v.text("keep", "Leave ${h.name} connected until this is done. You can go on using Phos.", quiet)
         return
     }
-    let n = s.to_take().len()
     let picked = s.cams.picked.len()
+    let n = if picked > 0 { picked } else { c.fresh }
     words(mut v, if picked == 0 { "Import" } else { "${photos_text(picked)} selected" }, 15.0, ui.FACE_SEMIBOLD, TEXT)
     if !(c.ready is .Yes) { return }
     if !s.own.is_empty() {
@@ -497,17 +464,6 @@ fn camera_panel(s: State, mut v: ui.View<Msg>, c: Camera, room: f32) {
     if c.videos > 0 { v.text("videos", if c.videos == 1 { "1 video stays on it, as Phos doesn’t show videos." } else { "${grouped(c.videos)} videos stay on it, as Phos doesn’t show videos." }, quiet) }
 }
 
-priv fn failures(mut v: ui.View<Msg>, bad: [Outcome]) {
-    v.col("files", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
-        for i in 0..std.num.min(bad.len(), SNAGS_MAX) {
-            v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
-                words(mut v, bad[i].name, 13.0, ui.FACE_SEMIBOLD, TEXT)
-                note(mut v, "bad", bad[i].error, ERROR)
-            }
-        }
-    }
-}
-
 /// What couldn't be imported, and whether to delete the others from the camera. Return doesn't delete.
 fn camera_result(s: State, mut v: ui.View<Msg>) {
     let h = s.cams.haul.clone()
@@ -516,7 +472,7 @@ fn camera_result(s: State, mut v: ui.View<Msg>) {
     let bad = h.bad.len()
     title(mut v, if bad == 0 { "Delete ${photos_text(spare)} from ${h.name}?" } else if got == 0 { "Nothing was imported" } else { "Imported ${grouped(got)} of ${photos_text(h.all)}" })
     if bad > 0 {
-        if bad <= 4 { failures(mut v, h.bad) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(200.0) }) { mut v => failures(mut v, h.bad) } }
+        outcomes(mut v, h.bad)
         note(mut v, "stay", if bad == 1 { "It stays on ${h.name}." } else { "They stay on ${h.name}." }, MUTED)
     }
     if spare == 0 {

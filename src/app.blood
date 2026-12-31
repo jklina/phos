@@ -579,36 +579,31 @@ fn State.by_rating(s: State, keys: [u32]) -> Vec<u32> {
 
 /// Works out which photos the grid shows and in what order.
 fn State.refilter(mut s: State) {
-    if s.source is .People {
-        s.starts.clear()
-        s.place = []
-        s.shown = [PERSON_KEY + id for id in s.people.shown if s.query_fold.is_empty() || std.text.contains(s.people.list[s.people.person(id) ?? 0].fold, s.query_fold)]
-        return
-    }
-    if s.source is .Pets {
-        s.starts.clear()
-        s.place = []
-        s.shown = [PET_KEY + id for id in s.pets.shown if s.query_fold.is_empty() || std.text.contains(s.pets.list[s.pets.pet(id) ?? 0].fold, s.query_fold)]
-        return
-    }
-    if s.source is .Events | .Camera { .. } {
-        let (tiles, starts) = if s.source is .Events { s.event_tiles() } else { s.camera_tiles() }
+    if s.on_tiles() {
+        let fold = s.query_fold.clone()
+        let none: Vec<u64> = []
+        let (tiles, starts) = match s.source {
+            .People => ([PERSON_KEY + id for id in s.people.shown if fold.is_empty() || std.text.contains(s.people.list[s.people.person(id) ?? 0].fold, fold)], none)
+            .Pets => ([PET_KEY + id for id in s.pets.shown if fold.is_empty() || std.text.contains(s.pets.list[s.pets.pet(id) ?? 0].fold, fold)], none)
+            .Events => s.event_tiles()
+            _ => s.camera_tiles()
+        }
         s.starts = move starts
         s.place = []
         s.shown = move tiles
         return
     }
     let with: Vec<bool> = []
-    if s.source is .Event { .. } | .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } {
+    if s.source is .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } {
         with = Vec.filled<bool>(s.at.len(), false)
-        if s.source is .Event { .. } { if s.event() is .Some(i) { for k in s.events.list[i].keys { if k.to_u64() < with.len() { with[k.to_u64()] = true } } } }
-        else if s.source is .Person { id } { s.people.mark(id, mut with) } else { s.pets.mark_for(s.source, mut with) }
+        if s.source is .Person { id } { s.people.mark(id, mut with) } else { s.pets.mark_for(s.source, mut with) }
     }
     let keys: Vec<u32> = []
     let n = s.assets.len()
     let member: Vec<u32> = match s.source {
         .Album { id } => if s.album_ix(id) is .Some(i) { positions(s.albums[i].keys, s.at.len()) } else { [] }
         .Own { id } => if s.own_ix(id) is .Some(i) { positions(s.own[i].keys, s.at.len()) } else { [] }
+        .Event { .. } => if s.event() is .Some(i) { positions(s.events.list[i].keys, s.at.len()) } else { [] }
         .Tag { id } => if s.tag_ix(id) is .Some(i) { positions(s.tags[i].keys, s.at.len()) } else { [] }
         _ => []
     }
@@ -625,9 +620,9 @@ fn State.refilter(mut s: State) {
             .All | .Archived | .Duplicates | .Similar => a.shared == 0
             .Screenshots => a.shot == 1 && a.shared == 0
             .People | .Pets | .Events | .Camera { .. } => false
-            .Event { .. } | .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => with[key.to_u64()]
+            .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => with[key.to_u64()]
             .Favorites => s.favorite(key)
-            .Album { .. } | .Own { .. } | .Tag { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
+            .Album { .. } | .Own { .. } | .Tag { .. } | .Event { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
             .Picks => s.mark(key).flag is .Pick
             .Rejected => s.mark(key).flag is .Reject
             .Edited => s.is_edited(key)
@@ -778,7 +773,13 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
             i += 1
         } }
     }
-    s.grid = if s.source is .Camera { .. } { Grid.days(move ratios, s.grid_w(), s.target, s.starts) } else if s.source is .Events { Grid.covers(s.shown.len(), s.grid_w(), s.starts) } else { Grid.sets(move ratios, s.grid_w(), if s.on_tiles() { person_w(s.grid_w()) } else { s.target }, s.starts) }
+    let w = s.grid_w()
+    s.grid = match s.source {
+        .Camera { .. } => Grid.days(move ratios, w, s.target, s.starts)
+        .Events => Grid.covers(s.shown.len(), w, s.starts)
+        .People | .Pets => Grid.sets(move ratios, w, person_w(w), s.starts)
+        _ => Grid.sets(move ratios, w, s.target, s.starts)
+    }
     s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
@@ -790,6 +791,16 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
 
 /// The Events, People or Pets page, or a camera: tiles in place of photos of the library.
 pub fn State.on_tiles(s: State) -> bool { s.source is .Events | .People | .Pets | .Camera { .. } }
+
+/// The line of the sidebar a list belongs to.
+pub fn Source.home(at: Source) -> Source {
+    match at {
+        .Event { .. } => .Events
+        .Person { .. } => .People
+        .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => .Pets
+        _ => at
+    }
+}
 
 /// Goes to another list. On the pages of events, people and pets no photo is selected, so that no key changes one unseen.
 fn State.visit(mut s: State, source: Source) {
@@ -1026,8 +1037,18 @@ fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
     s.dialog = dialog
     // Asking for the dialog asks for an answer; one that is there already stays.
     if dialog is .Updates && !(s.update.stage is .New) { s.on_update(.Look, mut cmds) }
-    if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } | .Title | .Tags | .NamePerson | .NamePet | .NameEvent {
-        s.album_name = if dialog is .NameEvent { s.title() } else if dialog is .Title { s.titled(s.active) } else if dialog is .Tags { joined(s.shared_tags(s.chosen())) } else if dialog is .NamePerson && s.people.person(s.who()) is .Some(i) { s.people.list[i].name.clone() } else if dialog is .NamePet && s.pet() != 0 { s.pets.name(s.pet()) } else { "" }
+    // What the field of a dialog with one starts with.
+    let typed: Option<str> = match dialog {
+        .NameEvent => .Some(s.title())
+        .Title => .Some(s.titled(s.active))
+        .Tags => .Some(joined(s.shared_tags(s.chosen())))
+        .NamePerson => .Some(if s.people.person(s.who()) is .Some(i) { s.people.list[i].name.clone() } else { "" })
+        .NamePet => .Some(if s.pet() != 0 { s.pets.name(s.pet()) } else { "" })
+        .NewAlbum | .NewPreset | .RenamePreset { .. } => .Some("")
+        _ => .None
+    }
+    if typed is .Some(text) {
+        s.album_name = text
         s.album_error = ""
         cmds.focus(name_field())
     }

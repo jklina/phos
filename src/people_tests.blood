@@ -33,11 +33,6 @@ priv fn crowd() -> State {
     s
 }
 
-priv fn tell_people(mut s: State, move m: Msg) {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    on(mut s, move m, mut cmds)
-}
-
 test "faces that are alike become one person, shown once they are in three photos" {
     let s = crowd()
     assert s.people.shown.len() == 2 && s.people.finds.faces.len() == 10
@@ -47,16 +42,16 @@ test "faces that are alike become one person, shown once they are in three photo
     let f = s.person_face(s.shown[0]) ?? Face { photo: 0, nth: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, good: 0, wide: 0 }
     assert f.photo >= 1 && f.photo <= 8 && std.f32.abs(f.y - 0.2) < 0.001 && std.f32.abs(f.w - 0.5) < 0.001 && f.wide == 120
     // Nothing on this page can be selected or changed by a key.
-    tell_people(mut s, .All)
-    tell_people(mut s, .Move { way: .Right, extend: false })
-    tell_people(mut s, .Rate { n: 5 })
-    tell_people(mut s, .Archive)
+    tell(mut s, .All)
+    tell(mut s, .Move { way: .Right, extend: false })
+    tell(mut s, .Rate { n: 5 })
+    tell(mut s, .Archive)
     assert s.picked.is_empty() && s.active == 0 && s.archive == 0
-    tell_people(mut s, .Show { source: .Person { id: one } })
+    tell(mut s, .Show { source: .Person { id: one } })
     assert s.shown == [8u32, 4, 3, 2, 1].to_vec() && s.title() == "Unnamed person"
     // Archived photos don't count.
     s.only(4)
-    tell_people(mut s, .Archive)
+    tell(mut s, .Archive)
     assert s.shown.len() == 4 && s.people.list[s.people.person(one) ?? 99].photos == 4
 }
 
@@ -94,8 +89,8 @@ test "photos of someone else are taken away and stay away" {
     let a = s.people.shown[0]
     s.visit(.Person { id: a })
     s.only(2)
-    tell_people(mut s, .Pick { key: 3, how: .Toggle })
-    tell_people(mut s, .NotPerson)
+    tell(mut s, .Pick { key: 3, how: .Toggle })
+    tell(mut s, .NotPerson)
     assert s.shown == [8u32, 4, 1].to_vec() && s.toast == "Took 2 photos away from Unnamed person"
     // They are alike, so they become someone together, who isn't joined up again however alike.
     let other = s.people.finds.faces[s.people.finds.faces_of(2)[0]].who
@@ -110,12 +105,12 @@ test "hidden people leave the page and the search until shown again" {
     let a = s.people.shown[0]
     s.visit(.Person { id: a })
     s.name_person("Ada", "ada")
-    tell_people(mut s, .HidePerson)
+    tell(mut s, .HidePerson)
     assert s.source is .People && s.shown.len() == 1 && s.people.hidden == 1 && s.note() == "1 person is hidden." && s.people.names_in(1).is_empty()
-    tell_people(mut s, .HiddenPeople)
+    tell(mut s, .HiddenPeople)
     assert s.shown == [PERSON_KEY + a].to_vec()
     s.visit(.Person { id: a })
-    tell_people(mut s, .HidePerson)
+    tell(mut s, .HidePerson)
     assert s.people.hidden == 0 && s.shown.len() == 2
 }
 

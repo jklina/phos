@@ -29,7 +29,7 @@
 @interface SLCamera : NSObject <ICCameraDeviceDelegate> {
 @public
     uint32_t cid, state, videos;
-    BOOL locked, gone;
+    BOOL locked, gone, again;  // again: it will be read again in a moment
     ICCameraDevice *dev;
     NSString *name, *pid;
     NSArray<SLShot *> *shots;  // newest first
@@ -53,6 +53,12 @@ static void changed(void) {
     });
 }
 
+static void note_error(const char *what, NSError *e) {
+    if (!e) return;
+    printf("camera: %s %s %ld\n", what, e.domain.UTF8String, (long)e.code);
+    fflush(stdout);
+}
+
 static SLCamera *camera(uint32_t cid) {
     for (SLCamera *c in g_cams) if (c->cid == cid) return c;
     return nil;
@@ -66,8 +72,7 @@ static BOOL is_kind(ICCameraFile *f, UTType *want) {
     return [t conformsToType:want];
 }
 
-static SLShot *shot_of(SLCamera *c, ICCameraFile *f) {
-    for (SLShot *s in c->shots) if (s->file == f) return s;
+static SLShot *new_shot(ICCameraFile *f) {
     SLShot *s = [SLShot new];
     s->key = ++g_last_key;
     s->file = f;
@@ -135,6 +140,8 @@ static void read_camera(SLCamera *c) {
         if (!sets[k]) sets[k] = [NSMutableArray new];
         [sets[k] addObject:(ICCameraFile *)x];
     }
+    NSMapTable<ICCameraFile *, SLShot *> *had = [NSMapTable mapTableWithKeyOptions:NSMapTableObjectPointerPersonality valueOptions:NSMapTableStrongMemory];
+    for (SLShot *s in c->shots) [had setObject:s forKey:s->file];
     NSMutableArray<SLShot *> *shots = [NSMutableArray new];
     c->videos = 0;
     c->locked = c->dev.locked || ![c->dev.capabilities containsObject:ICCameraDeviceCanDeleteOneFile];
@@ -149,7 +156,7 @@ static void read_camera(SLCamera *c) {
         if (!plain.count && !raws.count) { c->videos += others; continue; }
         BOOL pair = plain.count == 1 && raws.count == 1;
         for (ICCameraFile *f in pair ? plain : [plain arrayByAddingObjectsFromArray:raws]) {
-            SLShot *s = shot_of(c, f);
+            SLShot *s = [had objectForKey:f] ?: new_shot(f);
             ICCameraFile *raw = pair ? raws[0] : nil;
             // Once imported it stays when something was wrong with it, or when its RAW file isn't the one that came along.
             s->stays = others || f.locked || raw.locked || (s->lid && (s->stays || raw != s->raw));
@@ -158,6 +165,16 @@ static void read_camera(SLCamera *c) {
         }
     }
     take_shots(c, shots);
+}
+
+// Again, soon: a camera can tell of thousands of changes one by one.
+static void read_again(SLCamera *c) {
+    if (c->state != SL_CAMERA_READY || c->again) return;
+    c->again = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 3 / 10), dispatch_get_main_queue(), ^{
+        c->again = NO;
+        if (c->state == SL_CAMERA_READY && !c->gone) read_camera(c);
+    });
 }
 
 // ---- finding cameras ----
@@ -184,10 +201,7 @@ static void drop_camera(ICDevice *d) {
 
 @implementation SLCamera
 - (void)opened:(NSError *)e {
-    if (e) {
-        printf("camera: %s %ld\n", e.domain.UTF8String, (long)e.code);
-        fflush(stdout);
-    }
+    note_error("opening", e);
     state = dev.accessRestrictedAppleDevice ? SL_CAMERA_SHUT : e ? SL_CAMERA_FAILED : state;
     changed();
 }
@@ -198,11 +212,11 @@ static void drop_camera(ICDevice *d) {
 - (void)deviceDidBecomeReadyWithCompleteContentCatalog:(ICCameraDevice *)d { read_camera(self); }
 - (void)cameraDevice:(ICCameraDevice *)d didAddItems:(NSArray<ICCameraItem *> *)items {
     // While it is still being read, only to show how far that is.
-    if (state == SL_CAMERA_READY) read_camera(self); else changed();
+    if (state == SL_CAMERA_READY) read_again(self); else changed();
 }
-- (void)cameraDevice:(ICCameraDevice *)d didRemoveItems:(NSArray<ICCameraItem *> *)items { if (state == SL_CAMERA_READY) read_camera(self); }
+- (void)cameraDevice:(ICCameraDevice *)d didRemoveItems:(NSArray<ICCameraItem *> *)items { read_again(self); }
 - (void)cameraDevice:(ICCameraDevice *)d didRenameItems:(NSArray<ICCameraItem *> *)items {}
-- (void)cameraDeviceDidChangeCapability:(ICCameraDevice *)d { if (state == SL_CAMERA_READY) read_camera(self); }
+- (void)cameraDeviceDidChangeCapability:(ICCameraDevice *)d { read_again(self); }
 - (void)cameraDevice:(ICCameraDevice *)d didReceivePTPEvent:(NSData *)data {}
 - (void)cameraDevice:(ICCameraDevice *)d didReceiveThumbnail:(CGImageRef)t forItem:(ICCameraItem *)i error:(NSError *)e {}
 - (void)cameraDevice:(ICCameraDevice *)d didReceiveMetadata:(NSDictionary *)m forItem:(ICCameraItem *)i error:(NSError *)e {}
@@ -302,7 +316,7 @@ void sl_camera_start(void) {
 
 void sl_camera_before(const uint8_t *seen, uint64_t len) {
     if (!g_before) g_before = [NSMutableSet new];
-    NSString *s = [[NSString alloc] initWithBytes:seen length:len encoding:NSUTF8StringEncoding];
+    NSString *s = sl_text_of(seen, len);
     if (s) [g_before addObject:s];
 }
 
@@ -313,18 +327,12 @@ uint32_t sl_camera_get(uint32_t ix, sl_camera *out) {
     return 1;
 }
 
-static uint64_t put(NSString *s, uint8_t *out, uint64_t cap) {
-    NSUInteger used = 0;
-    [s getBytes:out maxLength:cap usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, s.length) remainingRange:NULL];
-    return used;
-}
-
 uint64_t sl_camera_text(uint32_t cid, uint32_t which, uint8_t *out, uint64_t cap) {
-    @autoreleasepool { SLCamera *c = camera(cid); return c ? put(which ? c->pid : c->name, out, cap) : 0; }
+    @autoreleasepool { SLCamera *c = camera(cid); return c ? sl_put_text(which ? c->pid : c->name, out, cap) : 0; }
 }
 
 uint64_t sl_shot_text(uint32_t key, uint32_t which, uint8_t *out, uint64_t cap) {
-    @autoreleasepool { SLShot *s = g_shots[@(key)]; return s ? put(which ? s->seen : s->name, out, cap) : 0; }
+    @autoreleasepool { SLShot *s = g_shots[@(key)]; return s ? sl_put_text(which ? s->seen : s->name, out, cap) : 0; }
 }
 
 uint64_t sl_camera_shots(uint32_t cid, sl_shot *out, uint64_t cap) {
@@ -394,7 +402,7 @@ static void copy(ICCameraFile *f, NSURL *dir, void (^then)(NSURL *url, BOOL more
     g_copying = [f requestDownloadWithOptions:@{ICDownloadsDirectoryURL: dir, ICSaveAsFilename: name, ICOverwrite: @YES} completion:^(NSString *got, NSError *e) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (g_take != take) { [NSFileManager.defaultManager removeItemAtURL:dir error:nil]; return; }  // stopped
-            if (e) { printf("camera: copying %s %ld\n", e.domain.UTF8String, (long)e.code); fflush(stdout); }
+            note_error("copying", e);
             NSURL *url = got && !e ? [dir URLByAppendingPathComponent:got.lastPathComponent] : nil;
             NSNumber *size;
             if (![url getResourceValue:&size forKey:NSURLFileSizeKey error:nil] || size.longLongValue < f.fileSize || !size.longLongValue) url = nil;
@@ -460,11 +468,12 @@ void sl_camera_stop(void) {
 void sl_camera_delete(uint32_t cid, const uint32_t *keys, uint64_t n) {
     @autoreleasepool {
         SLCamera *c = camera(cid);
+        NSSet<SLShot *> *here = [NSSet setWithArray:c->shots ?: @[]];
         NSMutableArray<SLShot *> *want = [NSMutableArray new];
         NSMutableArray<NSString *> *lids = [NSMutableArray new];
         for (uint64_t i = 0; i < n; i++) {
             SLShot *s = g_shots[@(keys[i])];
-            if (!s || !s->lid || s->stays || ![c->shots containsObject:s]) continue;
+            if (!s || !s->lid || s->stays || ![here containsObject:s]) continue;
             [want addObject:s];
             [lids addObject:s->lid];
         }
@@ -478,25 +487,23 @@ void sl_camera_delete(uint32_t cid, const uint32_t *keys, uint64_t n) {
                 for (SLShot *s in want) if ([there containsObject:s->lid]) [sure addObject:s];
                 if (c->gone || !sure.count) { over(0); return; }
                 void (^took)(NSSet *) = ^(NSSet *files) {
-                    NSMutableArray<SLShot *> *left = [c->shots mutableCopy];
-                    NSUInteger done = 0;
+                    NSMutableSet<SLShot *> *out = [NSMutableSet new];
                     for (SLShot *s in sure) {
                         if (files && (![files containsObject:s->file] || (s->raw && ![files containsObject:s->raw]))) continue;
-                        done++;
-                        [left removeObject:s];
+                        [out addObject:s];
                         [g_shots removeObjectForKey:@(s->key)];
                     }
-                    c->shots = left;
-                    printf("camera: deleted %lu of %lu\n", done, sure.count);
+                    c->shots = [c->shots filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SLShot *s, id x) { return ![out containsObject:s]; }]];
+                    printf("camera: deleted %lu of %lu\n", out.count, sure.count);
                     fflush(stdout);
                     changed();
-                    over(done);
+                    over(out.count);
                 };
                 if (!c->dev) { took(nil); return; }
                 NSMutableArray<ICCameraItem *> *files = [NSMutableArray new];
                 for (SLShot *s in sure) { [files addObject:s->file]; if (s->raw) [files addObject:s->raw]; }
                 [c->dev requestDeleteFiles:files deleteFailed:^(NSDictionary<ICDeleteError, ICCameraItem *> *x) {} completion:^(NSDictionary<ICDeleteResult, NSArray<ICCameraItem *> *> *r, NSError *e) {
-                    if (e) { printf("camera: deleting %s %ld\n", e.domain.UTF8String, (long)e.code); fflush(stdout); }
+                    note_error("deleting", e);
                     NSSet *gone = [NSSet setWithArray:r[ICDeleteSuccessful] ?: @[]];
                     dispatch_async(dispatch_get_main_queue(), ^{ took(gone); });
                 }];
@@ -508,7 +515,7 @@ void sl_camera_delete(uint32_t cid, const uint32_t *keys, uint64_t n) {
 void sl_camera_eject(uint32_t cid) {
     SLCamera *c = camera(cid);
     [c->dev requestEjectWithCompletion:^(NSError *e) {
-        if (e) { printf("camera: ejecting %s %ld\n", e.domain.UTF8String, (long)e.code); fflush(stdout); }
+        note_error("ejecting", e);
         sl_push_event((sl_event){.kind = SL_EV_EJECTED, .status = e != nil});
     }];
 }

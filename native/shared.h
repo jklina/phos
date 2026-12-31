@@ -22,3 +22,7 @@ void sl_buffer_fill(CVPixelBufferRef to, const float *rgba, int w, int h);
 // Where photos are looked at in the background, as many at once as suits this Mac right now.
 NSOperationQueue *sl_seen_work(void);
 int sl_by_size(const void *a, const void *b);  // for qsort: floats, smallest first
+// Text for Blood: as much of s as fits, in whole characters, and how many bytes that is. 0 for nil.
+uint64_t sl_put_text(NSString *s, uint8_t *out, uint64_t cap);
+// Text from Blood, nil when it isn't UTF-8.
+NSString *sl_text_of(const uint8_t *s, uint64_t len);

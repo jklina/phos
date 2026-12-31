@@ -337,14 +337,6 @@ uint64_t sl_library_copy(sl_asset *out, uint64_t cap) {
     return items.count;
 }
 
-static uint64_t copy_text(NSString *s, uint8_t *out, uint64_t cap) {
-    if (!s) return 0;
-    NSUInteger used = 0;  // stops at a whole character when it does not fit
-    [s getBytes:out maxLength:cap usedLength:&used encoding:NSUTF8StringEncoding options:0
-          range:NSMakeRange(0, s.length) remainingRange:NULL];
-    return used;
-}
-
 uint32_t sl_album_count(void) {
     uint32_t n;
     LOCKED(n = (uint32_t)g_albums.count);
@@ -360,7 +352,7 @@ static SLAlbum *album_at(uint32_t ix) {
 uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap) {
     SLAlbum *a = album_at(ix);
     if (!a) return 0;
-    *out = (sl_album){a->aid, (uint32_t)(a->keys.length / 4), (uint32_t)copy_text(a->title, title, cap), a->shared};
+    *out = (sl_album){a->aid, (uint32_t)(a->keys.length / 4), (uint32_t)sl_put_text(a->title, title, cap), a->shared};
     return 1;
 }
 
@@ -424,16 +416,12 @@ void sl_info_request(uint32_t key) {
 uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap) {
     NSString *s;
     LOCKED(s = which < 2 ? g_info[which] : nil);
-    return copy_text(s, out, cap);
-}
-
-static NSString *string_of(const uint8_t *s, uint64_t len) {
-    return [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
+    return sl_put_text(s, out, cap);
 }
 
 uint32_t sl_key_of(const uint8_t *id, uint64_t len) {
     @autoreleasepool {
-        NSString *s = string_of(id, len);
+        NSString *s = sl_text_of(id, len);
         NSNumber *k;
         LOCKED(k = s ? g_key_of[s] : nil);
         return k.unsignedIntValue;
@@ -442,17 +430,17 @@ uint32_t sl_key_of(const uint8_t *id, uint64_t len) {
 
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap) {
     SLItem *it = sl_item(key);
-    if (it) return copy_text(it->lid, out, cap);
+    if (it) return sl_put_text(it->lid, out, cap);
     // Gone from Photos, or no longer allowed to be seen; what the user did to it is still saved.
     NSString *lid;
     LOCKED(lid = [g_key_of allKeysForObject:@(key)].firstObject);
-    return lid ? copy_text(lid, out, cap) : 0;
+    return lid ? sl_put_text(lid, out, cap) : 0;
 }
 
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         SLItem *it = sl_item(key);
-        return it ? copy_text(sl_item_name(it), out, cap) : 0;
+        return it ? sl_put_text(sl_item_name(it), out, cap) : 0;
     }
 }
 
@@ -488,15 +476,15 @@ int32_t sl_day(uint32_t key) {
 
 uint64_t sl_fold(const uint8_t *text, uint64_t len, uint8_t *out, uint64_t cap) {
     @autoreleasepool {
-        NSString *s = [string_of(text, len) stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
+        NSString *s = [sl_text_of(text, len) stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
                                                                 locale:NSLocale.currentLocale];
-        return copy_text(s, out, cap);
+        return sl_put_text(s, out, cap);
     }
 }
 
 void sl_name_put(uint32_t key, const uint8_t *name, uint64_t len) {
     setup();
-    NSString *s = string_of(name, len);
+    NSString *s = sl_text_of(name, len);
     if (s) LOCKED(g_names[@(key)] = s);
 }
 
@@ -506,7 +494,7 @@ uint32_t sl_name_next(uint32_t *key, uint8_t *out, uint64_t cap, uint64_t *len) 
     LOCKED(k = g_fresh.lastObject; if (k) { [g_fresh removeLastObject]; s = g_names[k]; });
     if (!k) return 0;
     *key = k.unsignedIntValue;
-    *len = copy_text(s, out, cap);
+    *len = sl_put_text(s, out, cap);
     return 1;
 }
 
@@ -674,7 +662,7 @@ static void request(uint32_t key, SLItem *it, uint32_t w, uint32_t h, CGRect cut
 void sl_thumb_request(uint32_t key, uint32_t w, uint32_t h) {
     setup();
     @autoreleasepool {
-        if (key <= SL_SHOT_KEY || key >= 0x40000000u) { request(key, sl_item(key), w, h, CGRectZero, 0); return; }
+        if (key <= SL_SHOT_KEY || key >= SL_SHOT_END) { request(key, sl_item(key), w, h, CGRectZero, 0); return; }
         SLAsk *ask = new_ask(key, CGRectZero, 0);
         uint32_t edge = MAX(w, h);
         sl_shot_picture(key, edge, ^(CGImageRef img) { deliver(ask, img, edge, edge, NO); });
@@ -933,7 +921,7 @@ void sl_delete_photos(const uint32_t *keys, uint64_t n) {
 }
 
 static NSURL *url_of(const uint8_t *path, uint64_t len) {
-    NSString *s = string_of(path, len);
+    NSString *s = sl_text_of(path, len);
     return s.length ? [NSURL fileURLWithPath:s] : nil;
 }
 

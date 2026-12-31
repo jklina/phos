@@ -350,7 +350,7 @@ priv fn heading(mut v: ui.View<Msg>, text: str) {
 priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str, name: str, count: u64) {
     let pace = if at is .Camera { id } { s.haul_pace(id) } else if step_of(at) is .Some(step) { s.pace(step) } else { Pace.Done }
     let off = s.sight.off && !(at is .Camera { .. })
-    let on = s.source == at || (at is .Events && s.source is .Event { .. }) || (at is .People && s.source is .Person { .. }) || (at is .Pets && s.source is .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. })
+    let on = s.source.home() == at
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(if on { RAISE2 } else { RAISE }))
@@ -557,17 +557,15 @@ priv fn cover_row(s: State, mut v: ui.View<Msg>, r: u64) {
 /// An event's cover, and what it is called.
 priv fn event_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
     let .Some(i) = s.event_at(key) else { return }
-    let e = s.events.list[i].clone()
+    let e = s.events.list[i]
     let known = e.title() != e.plain()
     let at = v.id_at("event", key.to_u64())
     v.col_at("event", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, pad: ui.Insets.all(EDGE), style: ring(mut v, at) }) { mut v =>
         v.on_click(.Show { source: .Event { id: e.id } })
         v.row("cover", ui.Box { gap: COVER_SEAM, style: v.style(ui.Style { clip_children: true, radius: 6.0 }), ..fixed(w, h) }) { mut v =>
             let parts = s.cover(i, w, h)
-            for n in 0..parts.len() {
-                if parts.len() == 3 && n > 0 { continue }
-                filled(s, mut v, parts[n])
-            }
+            // Of three, the last two are on top of each other.
+            for n in 0..if parts.len() == 3 { 1u64 } else { parts.len() } { filled(s, mut v, parts[n]) }
             if parts.len() == 3 { v.col("rest", ui.Box { gap: COVER_SEAM, ..fixed(parts[1].1.w, h) }) { mut v =>
                 filled(s, mut v, parts[1])
                 filled(s, mut v, parts[2])
@@ -661,21 +659,24 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     let over = v.hover_within(v.id_at("tile", key.to_u64()))
     v.col_at("tile", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, style: ring(mut v, v.id_at("tile", key.to_u64())) }) { mut v =>
         v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
-            if on { chosen_ring(mut v, !many || key == s.active) }
-            v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
-                let under = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 })
-                let dim = v.style(ui.Style { opacity: if s.mark(key).flag is .Reject { 0.4 } else { 1.0 } })
-                v.col("under", ui.Box { style: under, ..fixed(w, h) }) { mut v =>
-                    v.col("dim", ui.Box { style: dim, ..fixed(w, h) }) { mut v => picture(s, mut v, key, w, h) }
-                }
-            }
-            if (over || many) && (over || on) { check(mut v, on) }
+            framed(s, mut v, key, w, h, on, !many || key == s.active, s.mark(key).flag is .Reject, (over || many) && (over || on))
         }
         under(s, mut v, key, w)
     }
     pick_on_click(mut v, key, h, w > STARS_MIN)
     v.describe_image(spoken(s, key, i))
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// A photo with room for the ring around it when it is chosen, faded or not, and with its tick box or not.
+fn framed(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32, on: bool, active: bool, faded: bool, ticked: bool) {
+    if on { chosen_ring(mut v, active) }
+    v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
+        let under = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 })
+        let dim = v.style(ui.Style { opacity: if faded { 0.4 } else { 1.0 } })
+        v.col("under", ui.Box { style: under, ..fixed(w, h) }) { mut v => v.col("dim", ui.Box { style: dim, ..fixed(w, h) }) { mut v => picture(s, mut v, key, w, h) } }
+    }
+    if ticked { check(mut v, on) }
 }
 
 fn picture(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {

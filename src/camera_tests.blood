@@ -1,10 +1,5 @@
 namespace phos
 
-priv fn tell_camera(mut s: State, move m: Msg) {
-    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
-    on(mut s, move m, mut cmds)
-}
-
 priv fn on_card(n: u32) -> u32 { SHOT_KEY + n }
 
 /// A card with photos 1 to 6, newest first, the first two of 28 December and 6 imported before.
@@ -42,41 +37,41 @@ test "a camera shows what is new, by day, and all of it when asked" {
     assert s.cams.list[0].text() == "5 new photos, 1 imported before"
     // A heading over the first row of each day, and over no other.
     for r in s.grid.rows { assert (r.head > 0.0) == (r.first == 0 || r.first == 2) }
-    tell_camera(mut s, .Camera { do: .All })
+    tell(mut s, .Camera { do: .All })
     assert s.shown.len() == 6
 }
 
 test "photos on a camera can be selected, and no key for the library's photos reaches them" {
     let s = plugged()
-    tell_camera(mut s, .Pick { key: on_card(1), how: .Only })
-    tell_camera(mut s, .Pick { key: on_card(3), how: .Range })
+    tell(mut s, .Pick { key: on_card(1), how: .Only })
+    tell(mut s, .Pick { key: on_card(3), how: .Range })
     assert s.cams.picked.len() == 3 && s.picked.is_empty() && s.active == 0
-    tell_camera(mut s, .Rate { n: 5 })
-    tell_camera(mut s, .Archive)
-    tell_camera(mut s, .OpenIn { key: on_card(1) })
+    tell(mut s, .Rate { n: 5 })
+    tell(mut s, .Archive)
+    tell(mut s, .OpenIn { key: on_card(1) })
     assert s.screen is .Library && s.archive == 0 && s.active == 0
     assert s.to_take() == [on_card(3), on_card(2), on_card(1)]
-    tell_camera(mut s, .Escape)
+    tell(mut s, .Escape)
     assert s.cams.picked.is_empty() && s.to_take().len() == 5
     // Going elsewhere forgets the selection.
-    tell_camera(mut s, .All)
-    tell_camera(mut s, .Show { source: .All })
+    tell(mut s, .All)
+    tell(mut s, .Show { source: .All })
     assert s.cams.picked.is_empty()
 }
 
 test "importing goes one by one, oldest first, and asks nothing when deleting is off" {
     let s = plugged()
-    tell_camera(mut s, .Camera { do: .Import })
+    tell(mut s, .Camera { do: .Import })
     for (n, key) in [(5u32, 11u32), (4, 12), (3, 13), (2, 14), (1, 15)] {
         assert next_take(mut s) == n && s.haul_pace(1) is .Runs { .. }
         s.shot_taken(on_card(n), 0, key, "")
     }
     assert next_take(mut s) == 0 && s.haul_done() && s.cams.list[0].fresh == 0
-    tell_camera(mut s, .Camera { do: .End })
+    tell(mut s, .Camera { do: .End })
     assert s.dialog is .None && s.toast == "Imported 5 photos from EOS R6" && s.toast_show is .Taken && s.shown.is_empty()
     assert asked_to_wipe(mut s).is_empty()
     // Show waits for the library to have them.
-    tell_camera(mut s, .Camera { do: .Show })
+    tell(mut s, .Camera { do: .Show })
     assert s.source is .Camera { .. }
     s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..15], [])
     assert s.source is .All && s.picked.len() == 5
@@ -86,22 +81,22 @@ test "only what was imported just now, and may go, is offered for deleting, and 
     let s = plugged()
     // Photo 2 has a video with it.
     s.cams.list[0].shots[1].stays = 1
-    tell_camera(mut s, .Camera { do: .Wipe })
-    tell_camera(mut s, .Camera { do: .Import })
+    tell(mut s, .Camera { do: .Wipe })
+    tell(mut s, .Camera { do: .Import })
     for n in [5u32, 4, 3, 2, 1] { s.shot_taken(on_card(n), if n == 4 { 5 } else { 0 }, 20 + n, "IMG_$n.CR3") }
     let _ = next_take(mut s)
-    tell_camera(mut s, .Camera { do: .End })
+    tell(mut s, .Camera { do: .End })
     assert s.dialog is .Taken && s.cams.haul.bad.len() == 1 && s.cams.haul.bad[0].name == "IMG_4.CR3" && s.cams.list[0].fresh == 1
     assert asked_to_wipe(mut s).is_empty()
-    tell_camera(mut s, .Camera { do: .Delete })
+    tell(mut s, .Camera { do: .Delete })
     assert asked_to_wipe(mut s) == [1, 3, 5] && s.cams.wiping && s.dialog is .None
     // Twice makes no difference, and no import starts meanwhile.
-    tell_camera(mut s, .Camera { do: .Delete })
-    tell_camera(mut s, .Camera { do: .Import })
+    tell(mut s, .Camera { do: .Delete })
+    tell(mut s, .Camera { do: .Import })
     assert asked_to_wipe(mut s).is_empty() && !s.cams.haul.busy
     s.apply(NativeEvent { kind: EV_WIPED, status: 1, count: 2, total: 3 })
     assert !s.cams.wiping && s.to_say == "Deleted 2 of 3 photos from EOS R6. The others are still on it"
-    tell_camera(mut s, .Camera { do: .Delete })
+    tell(mut s, .Camera { do: .Delete })
     assert asked_to_wipe(mut s).is_empty()
 }
 
@@ -109,9 +104,9 @@ test "a locked card is never asked to delete" {
     let s = plugged()
     s.cams.list[0].locked = true
     s.cams.list[0].wipe = true
-    tell_camera(mut s, .Camera { do: .Import })
+    tell(mut s, .Camera { do: .Import })
     for n in [5u32, 4, 3, 2, 1] { s.shot_taken(on_card(n), 0, 20 + n, "") }
-    tell_camera(mut s, .Camera { do: .End })
+    tell(mut s, .Camera { do: .End })
     assert s.dialog is .None && s.cams.haul.spare.is_empty()
 }
 
@@ -119,13 +114,13 @@ test "stopping, unplugging and a full disk end the import" {
     for (how, said) in [(7u32, "Stopped. 1 photo of 5 imported"), (6, "EOS R6 was disconnected. 1 photo of 5 imported"), (2, "")] {
         let s = plugged()
         s.cams.list[0].wipe = true
-        tell_camera(mut s, .Camera { do: .Import })
+        tell(mut s, .Camera { do: .Import })
         s.shot_taken(on_card(5), 0, 21, "")
-        if how == 7 { tell_camera(mut s, .Camera { do: .Stop }) }
+        if how == 7 { tell(mut s, .Camera { do: .Stop }) }
         s.shot_taken(on_card(4), how, 0, "IMG_4.JPG")
         assert s.haul_done() && s.cams.haul.left.is_empty() && s.cams.haul.got.len() == 1
         if how == 6 { s.set_cameras([]) } else { s.cams.list[0].wipe = false }
-        tell_camera(mut s, .Camera { do: .End })
+        tell(mut s, .Camera { do: .End })
         assert if said.is_empty() { s.dialog is .Taken && s.cams.haul.bad.len() == 1 } else { s.toast == said }
         if how == 6 { assert s.source is .All && s.to_say == "EOS R6 was disconnected" }
     }
@@ -136,7 +131,7 @@ test "a camera imports by itself only when told to, and once each time it is con
     s.auto_haul()
     assert !s.cams.haul.busy
     // Turning it on is for the next time.
-    tell_camera(mut s, .Camera { do: .Auto })
+    tell(mut s, .Camera { do: .Auto })
     s.auto_haul()
     assert !s.cams.haul.busy && (s.todo.any { t => t is .SaveCamera { .. } })
     s.set_cameras([])
@@ -152,7 +147,7 @@ test "a camera imports by itself only when told to, and once each time it is con
     s.auto_haul()
     assert s.cams.haul.all == 6 && next_take(mut s) == 6
     for n in [6u32, 5, 4, 3, 2, 1] { s.shot_taken(on_card(n), 0, 20 + n, "") }
-    tell_camera(mut s, .Camera { do: .End })
+    tell(mut s, .Camera { do: .End })
     s.auto_haul()
     assert !s.cams.haul.busy
 }
@@ -162,9 +157,9 @@ test "imported photos join the chosen album once the library has them" {
     s.create_album("Winter trip", "winter trip")
     s.visit(.Camera { id: 1 })
     s.todo.clear()
-    tell_camera(mut s, .Camera { do: .Into { ix: 1 } })
-    tell_camera(mut s, .Pick { key: on_card(1), how: .Only })
-    tell_camera(mut s, .Camera { do: .Import })
+    tell(mut s, .Camera { do: .Into { ix: 1 } })
+    tell(mut s, .Pick { key: on_card(1), how: .Only })
+    tell(mut s, .Camera { do: .Import })
     s.shot_taken(on_card(1), 0, 6, "")
     assert !s.file_haul() && s.own[0].keys.is_empty() && s.cams.filing.len() == 1
     s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..6], [])
@@ -190,7 +185,7 @@ test "the grid only has the tiles that are shown, also when a phone locks" {
     assert s.shown.is_empty() && s.grid.rows.is_empty()
     s.set_cameras([card(1, [6])])
     // Imported ones stay in view until the import is over.
-    tell_camera(mut s, .Camera { do: .Import })
+    tell(mut s, .Camera { do: .Import })
     s.shot_taken(on_card(5), 0, 21, "")
     s.relayout()
     assert s.shown.len() == 5 && s.grid.ratios.len() == 5
@@ -198,17 +193,17 @@ test "the grid only has the tiles that are shown, also when a phone locks" {
 
 test "a second camera waits until the question about the first is answered" {
     let s = plugged()
-    tell_camera(mut s, .Camera { do: .Wipe })
-    tell_camera(mut s, .Camera { do: .Import })
+    tell(mut s, .Camera { do: .Wipe })
+    tell(mut s, .Camera { do: .Import })
     for n in [5u32, 4, 3, 2, 1] { s.shot_taken(on_card(n), 0, 20 + n, "") }
-    tell_camera(mut s, .Camera { do: .End })
+    tell(mut s, .Camera { do: .End })
     let next = card(2, [])
     next.auto = true
     let first = s.cams.list[0].clone()
     s.set_cameras([first, next])
     s.auto_haul()
     assert s.dialog is .Taken && s.cams.haul.spare.len() == 5 && !s.cams.haul.busy
-    tell_camera(mut s, .Ask { dialog: .None })
+    tell(mut s, .Ask { dialog: .None })
     s.auto_haul()
     assert s.cams.haul.busy && s.cams.haul.camera == 2
 }

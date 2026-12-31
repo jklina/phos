@@ -712,7 +712,10 @@ priv fn meet(mut s: State, mut counted: u64) -> (bool, bool) needs { Native } {
     if s.people.owed.len() >= 1000 || (idle && !(s.people.owed.is_empty() && s.people.owed_people.is_empty())) { s.todo.push(.SavePeople) }
     if !(s.people.old || s.pets.old) || (!idle && now - counted < 1_000_000_000) { return (more, false) }
     counted = now
-    if s.people.old { s.count_people() }
+    if s.people.old {
+        s.count_people()
+        s.tell_who()
+    }
     // New suggestions would move the ones being answered.
     if s.pets.old && !(s.source is .Guesses { .. } | .Added { .. }) { s.count_pets() }
     s.pets.old = false
@@ -800,7 +803,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 s.name_event(name)
             }
             .FoldEvents => {
-                for i in 0..s.events.list.len() { if s.events.list[i].fold.is_empty() { s.events.list[i].fold = fold("${s.events.list[i].words} ${s.events.list[i].who}") } }
+                for i in 0..s.events.list.len() { if s.events.list[i].fold.is_empty() { s.events.list[i].fold = fold(s.events.list[i].findable()) } }
                 if s.source is .Events | .Event { .. } || !s.query_fold.is_empty() { s.refresh() }
             }
             .SavePeople => {
@@ -1458,7 +1461,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         let (more, news) = meet(mut s, mut counted)
         if more { r.wake_now() }
         if news { r.invalidate(ui.app.MAIN) }
-        if s.events.old && s.recalled {
+        // Photos coming from a camera change them every few seconds, so unless they are looked at that waits.
+        if s.events.old && s.recalled && (!s.cams.haul.busy || s.source.home() is .Events) {
             find_events(mut s)
             r.invalidate(ui.app.MAIN)
         }
@@ -1558,7 +1562,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
-            if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("camera") || scene.starts_with("pe") || scene.starts_with("event") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editrays" || scene == "editlamp" { 480 } else { 90 } {
+            if settled == scene_wait(scene) {
                 let done = false
                 // There may be no finished frame to take right now.
                 if if scene == "editrepairstep" { s.desk.steps_done > 0 } else { s.desk.fixing == 0 } { let _ = r.with_window(ui.app.MAIN) { mut w => done = w.screenshot(shot) } }

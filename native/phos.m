@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include "phos.h"
+#import "shared.h"
 
 static int g_pipe[2] = {-1, -1};
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
@@ -170,7 +171,7 @@ uint64_t sl_app_path(uint8_t *out, uint64_t cap) {
 
 void sl_copy_text(const uint8_t *text, uint64_t len) {
     @autoreleasepool {
-        NSString *s = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        NSString *s = sl_text_of(text, len);
         if (!s) return;
         [NSPasteboard.generalPasteboard clearContents];
         [NSPasteboard.generalPasteboard setString:s forType:NSPasteboardTypeString];

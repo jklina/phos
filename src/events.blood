@@ -59,7 +59,8 @@ pub struct Event {
     pub year: i32 = 0
     /// The few photos of a month that are in no event.
     pub daily: bool = false
-    /// What it can be found by, and that without case or accents.
+    /// What else it can be found by: names it had, and where its towns are. `fold` is all of it, without case or
+    /// accents, and empty until that is worked out.
     pub words: str = ""
     pub fold: str = ""
     /// Photos that aren't archived, and up to three to show.
@@ -322,6 +323,9 @@ pub fn Event.plain(e: Event) -> str { if e.place.is_empty() { e.dates.clone() } 
 /// The same with the year.
 pub fn Event.full(e: Event) -> str { if e.place.is_empty() { e.dated.clone() } else { "${e.place}, ${e.dated}" } }
 
+/// All it can be found by.
+pub fn Event.findable(e: Event) -> str { "${e.name} ${e.subject} ${e.place} ${e.dated} ${e.who} ${e.words}" }
+
 /// What it is called.
 pub fn Event.title(e: Event) -> str {
     if !e.name.is_empty() { return e.name.clone() }
@@ -407,14 +411,13 @@ pub fn State.draw_events(mut s: State) {
             ev.words = h.also
             plain = h.plain
         }
-        if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.n <= keys.len() * 2 && keys.len() <= j.n * 2 { ev.subject = j.text.clone() }
+        if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.suits(keys.len()) { ev.subject = j.text.clone() }
         ev.keys = keys
         let towns: Set<u32> = Set.new()
         for i in x.first..x.end { let _ = towns.insert(s.events.taken[i].town) }
         for id in towns.items_view() { if id != 0 { ev.words = "${ev.words} ${s.events.atlas.full(id)}" } }
         list.push(ev)
     }
-    for i in 0..list.len() { list[i].words = "${list[i].name} ${list[i].subject} ${list[i].place} ${list[i].dated} ${list[i].words}" }
     // The sort keeps the order of equals, so those of one day are turned round first.
     list.reverse()
     list.sort_by { (a: Event, b: Event) -> std.Ordering => b.order.cmp(a.order) }
@@ -424,7 +427,12 @@ pub fn State.draw_events(mut s: State) {
     s.tell_who()
     s.todo.push(.FoldEvents)
     s.count_events()
-    if s.source is .Event { id } && s.events.with(id) is .None { s.source = .Events }
+    if s.source is .Event { id } && s.events.with(id) is .None {
+        // As in `visit`: nothing stays selected unseen.
+        s.source = .Events
+        s.picked.clear()
+        if s.screen is .Library { s.active = 0 }
+    }
 }
 
 /// Notes who is in each event: people with a name who are in a third of its photos, and in 3 at least.
@@ -545,7 +553,7 @@ pub fn events_text(n: u64) -> str { if n == 1 { "1 event" } else { "${grouped(n)
 /// The line under the title of an open event.
 fn State.event_text(s: State) -> str {
     let .Some(i) = s.event() else { return "" }
-    let e = s.events.list[i].clone()
+    let e = s.events.list[i]
     if e.daily { return photos_text(s.shown.len()) }
     if e.name.is_empty() { "${e.full()}. ${photos_text(s.shown.len())}" } else { "Originally ${e.full()}. ${photos_text(s.shown.len())}" }
 }
@@ -602,7 +610,7 @@ pub fn State.event_before(s: State) -> Option<u64> {
     let best: Option<u64> = .None
     let end: u64 = 0
     for k in 0..s.events.list.len() {
-        let e = s.events.list[k].clone()
+        let e = s.events.list[k]
         if !e.daily && e.end <= first && e.end > end {
             end = e.end
             best = .Some(k)
@@ -635,7 +643,7 @@ priv fn State.split_at(s: State) -> Option<(u64, u64)> {
     let i = s.event()?
     if s.picked.len() != 1 || s.index(s.active) is .None { return .None }
     let at = s.events.where_is(s.active)?
-    let e = s.events.list[i].clone()
+    let e = s.events.list[i]
     if !e.daily { return if at > e.first && at < e.end { .Some((at, e.end)) } else { .None } }
     // Of the everyday photos only those taken soon after go along.
     let end = at + 1
@@ -718,9 +726,12 @@ priv const SUBJECT_WORDS: u64 = 6
 priv const SUBJECT_PHOTOS: u64 = 3
 priv const SUBJECT_LOOKS: u64 = 4
 
+/// Whether it still goes for the event when that has `n` photos.
+priv fn Subject.suits(j: Subject, n: u64) -> bool { j.n <= n * 2 && n <= j.n * 2 }
+
 /// Whether an event could be named after its photos, and whether that was tried.
 priv fn Events.may_name(e: Events, x: Event) -> bool { !x.daily && x.name.is_empty() && x.n >= SUBJECT_PHOTOS && !(x.hold != 0 && e.ties.holds[x.hold - 1].plain) }
-priv fn Events.looked_at(e: Events, x: Event) -> bool { e.subjects.get_view(x.id) is .Some(j) && j.n <= x.keys.len() * 2 && x.keys.len() <= j.n * 2 }
+priv fn Events.looked_at(e: Events, x: Event) -> bool { e.subjects.get_view(x.id) is .Some(j) && j.suits(x.keys.len()) }
 
 /// How many events still need to be looked at for a name, and how many can have one.
 pub fn Events.to_name(e: Events) -> (u64, u64) {
@@ -787,7 +798,6 @@ priv fn State.settle_subject(mut s: State, move text: str) {
     // It may have been changed while its photos were looked at.
     if s.events.list[i].id != id { return }
     s.events.list[i].subject = text.clone()
-    s.events.list[i].words = "${s.events.list[i].words} $text"
     s.events.list[i].fold = ""
     s.todo.push(.FoldEvents)
 }

@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include "phos.h"
+#import "shared.h"
 #import "library.h"
 #import "render.h"
 
@@ -133,8 +134,8 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
                     uint32_t w, uint32_t h, const uint8_t *dir, uint64_t dir_len, const uint8_t *stem, uint64_t stem_len,
                     uint32_t png, float quality) {
     @autoreleasepool {
-        NSString *folder = [[NSString alloc] initWithBytes:dir length:dir_len encoding:NSUTF8StringEncoding];
-        NSString *name = [[NSString alloc] initWithBytes:stem length:stem_len encoding:NSUTF8StringEncoding];
+        NSString *folder = sl_text_of(dir, dir_len);
+        NSString *name = sl_text_of(stem, stem_len);
         sl_draw_whole(image, r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
             if (!live(run)) return;
             pthread_mutex_lock(&g_writing);
