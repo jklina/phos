@@ -82,7 +82,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, Updates }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -169,6 +169,11 @@ pub enum Todo {
     ExportStop
     /// Shows the last exported file in Finder.
     ShowFile
+    LookForUpdate
+    GetUpdate { version: str, file: str, bytes: u64 }
+    StopUpdate
+    /// Then calls `State.swapped`.
+    SwapUpdate
 }
 
 pub enum Msg {
@@ -252,6 +257,7 @@ pub enum Msg {
     Import
     ImportEnd
     Export { do: ExportMsg }
+    Update { do: UpdateMsg }
     Size { pt: f32 }
     Scroll { dy: f32 }
     ScrollTo { y: f64 }
@@ -377,6 +383,7 @@ pub struct State {
     pub shelf: Shelf = Shelf {}
     pub intake: Intake = Intake {}
     pub out: Outbox = Outbox {}
+    pub update: Update = Update {}
     /// The highest number any look has had.
     pub last_look: u32 = 0
     pub last_patch: u32 = 0
@@ -950,6 +957,8 @@ fn State.open_dialog(mut s: State, dialog: Dialog, mut cmds: ui.Cmds<Msg>) {
     s.album_back = dialog is .NewAlbum && s.dialog is .Albums
     if dialog is .Albums && !(s.dialog is .NewAlbum) { s.checks = Vec.filled<u8>(s.own.len(), 0) }
     s.dialog = dialog
+    // Asking for the dialog asks for an answer; one that is there already stays.
+    if dialog is .Updates && !(s.update.stage is .New) { s.on_update(.Look, mut cmds) }
     if dialog is .NewAlbum | .NewPreset | .RenamePreset { .. } | .Title | .Tags | .NamePerson | .NamePet {
         s.album_name = if dialog is .Title { s.titled(s.active) } else if dialog is .Tags { joined(s.shared_tags(s.chosen())) } else if dialog is .NamePerson && s.people.person(s.who()) is .Some(i) { s.people.list[i].name.clone() } else if dialog is .NamePet && s.pet() != 0 { s.pets.name(s.pet()) } else { "" }
         s.album_error = ""
@@ -1267,6 +1276,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PresetRename { id } => s.todo.push(.NameAgain { id })
         .ImportEnd => s.end_import(mut cmds)
         .Export { do } => s.on_export(do, mut cmds)
+        .Update { do } => s.on_update(do, mut cmds)
         .Import => if s.can_import() && !s.cropping() { s.todo.push(.ChooseFiles) }
         .Size { pt } => {
             s.target = pt

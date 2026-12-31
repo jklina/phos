@@ -32,6 +32,7 @@ pub const EV_REPAIRING: u32 = 23
 pub const EV_PINCH: u32 = 24
 pub const EV_ADDED: u32 = 25
 pub const EV_FACES: u32 = 26
+pub const EV_UPDATE: u32 = 27
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1
@@ -126,6 +127,12 @@ pub extern service Native {
     fn copy_text(text: [u8]) = "sl_copy_text"
     fn reduce_motion() -> u32 = "sl_reduce_motion"
     fn dev_text(which: u32, mut out: [u8]) -> u64 = "sl_dev_text"
+    fn update_can() -> u32 = "sl_update_can"
+    fn update_text(which: u32, mut out: [u8]) -> u64 = "sl_update_text"
+    fn update_look() = "sl_update_look"
+    fn update_get(version: [u8], file: [u8], bytes: u64) = "sl_update_get"
+    fn update_stop() = "sl_update_stop"
+    fn update_swap() -> u32 = "sl_update_swap"
     fn is_stock() -> u32 = "sl_is_stock"
     fn old_open() -> u32 = "sl_old_open"
     fn log(line: [u8]) = "sl_log"

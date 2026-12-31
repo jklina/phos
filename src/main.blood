@@ -224,6 +224,7 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     s.ai = st.pref("ai")? == "on"
     s.sight.off = st.pref("search")? == "paused"
     s.quick = st.pref("repair")? == "quick"
+    s.update.off = st.pref("updates")? == "off"
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
@@ -294,6 +295,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pref("export_dir", s.out.dir)?
             st.set_pref("search", if s.sight.off { "paused" } else { "" })?
             st.set_pref("repair", if s.quick { "quick" } else { "" })?
+            st.set_pref("updates", if s.update.off { "off" } else { "" })?
             st.set_pref("ai", if s.ai { "on" } else { "off" })?
             st.set_pref("window_w", "${s.win.w.to_u32()}")?
             st.set_pref("window_h", "${s.win.h.to_u32()}")?
@@ -552,6 +554,13 @@ priv fn app_path() -> str needs { Native } {
     text_of(buf, n)
 }
 
+/// One of the texts of `sl_update_text`.
+priv fn update_text(which: u32) -> str needs { Native } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = Native.update_text(which, mut buf)
+    text_of(buf, n)
+}
+
 /// The file exported last.
 priv fn export_path() -> str needs { Native } {
     let buf = Vec.filled<u8>(4096, 0)
@@ -753,6 +762,10 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             }
             .ExportSave { image, w, h } => export_save(mut s, mut d, mut l, image, w, h)
             .ExportStop => Native.export_stop(0)
+            .LookForUpdate => Native.update_look()
+            .GetUpdate { version, file, bytes } => Native.update_get(std.bytes.of_str(version).view_of(), std.bytes.of_str(file).view_of(), bytes)
+            .StopUpdate => Native.update_stop()
+            .SwapUpdate => s.swapped(Native.update_swap() == 1)
             .ShowFile => {
                 let path = export_path()
                 try { ui.desktop.reveal_file(path)? } catch { e => log("reveal: $e") }
@@ -1106,6 +1119,7 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
             if ev.count == 0 || Native.repair_take(ev.status, mut at, mut data) == 0 { data.clear() }
             s.repaired(ev.status, at, move data)
         }
+        if ev.kind == EV_UPDATE { s.update_event(ev, if ev.status == UP_INFO { update_text(2) } else { "" }) }
         if ev.kind == EV_REPAIRING { s.repairing(ev.status, ev.count.to_u32(), ev.total.to_u32()) }
         if ev.kind == EV_PEEK { link.peeked(ev) }
         if ev.kind == EV_INFO {
@@ -1230,6 +1244,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let opening = s.win
     let app = app_path()
     if !app.is_empty() { s.ai_prompt = connect_prompt("$app/Contents/MacOS/phos-mcp") }
+    s.update.can = Native.update_can()
+    s.update.version = update_text(0)
+    s.update.models = update_text(1)
+    s.update.macos = update_text(3)
+    let looked = false
     let link = Link { path: socket_path(d.path) }
     defer link.close()
     let told: u32 = 0
@@ -1306,6 +1325,15 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             carry_out(mut s, mut d, mut looks, mut words)
             s.follow()  // the library may have lost the open photo
             r.invalidate(ui.app.MAIN)
+        }
+        if s.update.leaving {
+            s.update.leaving = false
+            let _ = r.send(mut s, ui.app.MAIN, .Quit, on)
+        }
+        if s.recalled && !looked {
+            looked = true
+            let _ = r.send(mut s, ui.app.MAIN, .Update { do: .Due }, on)
+            r.wake_now()
         }
         if s.open && s.recalled { for key in s.sight.more(s.assets) { Native.see(key) } }
         let (more, news) = meet(mut s, mut counted)
@@ -1392,6 +1420,12 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == 5 { stage_later(mut s, scene) }
             if settled == 400 && scene.starts_with("pe") { if scene.starts_with("pet") { stage_pets(mut s, scene) } else { stage_people(mut s, scene) } }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
+            if scene == "updateall" {
+                stage_update(mut s)
+                // Done when there is nothing newer, or something is wrong.
+                if settled > 60 && !(s.update.stage is .Newest | .Failed) { settled = 60 }
+                if settled == 61 { log("update: ${s.update.version} ${s.update.stage} ${s.update.why}") }
+            }
             if settled == 30 { log("scene ready") }
             // These also wait for a model.
             if settled == if scene == "twins" || scene == "similar" || scene == "screenshots" || scene.starts_with("pe") || scene.starts_with("editdepth") || scene.starts_with("editrepair") || scene == "editfog" || scene == "editcloud" || scene == "editrays" || scene == "editlamp" { 480 } else { 90 } {
@@ -1411,6 +1445,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     s.todo.push(.SavePeople)
     carry_out(mut s, mut d, mut looks, mut words)
     if s.open { d.save(mut s, .SavePrefs) }
+    Native.update_stop()
     0
 }
 

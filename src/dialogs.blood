@@ -30,6 +30,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .NamePerson => ask_name(s, mut v, "Name this person", "Name", "Save", .PersonName)
                     .NamePet => ask_name(s, mut v, if s.pet() != 0 { "Rename pet" } else { "Name this pet" }, "Name", "Save", .PetName)
                     .Ai => ai_access(s, mut v)
+                    .Updates => updates(s, mut v)
                     .None => {}
                 }
             }
@@ -275,19 +276,66 @@ priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
     ends(mut v, .None, "Save", .AlbumsSave)
 }
 
+priv fn tick_box(mut v: ui.View<Msg>, on: bool) {
+    let box = v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { BG })), border_w: 1.0, border: .Some(rgb(if on { ACCENT } else { FIELD })), radius: 4.0 })
+    v.col("box", ui.Box { align: .Center, justify: .Center, style: box, ..fixed(16.0, 16.0) }) { mut v => if on { glyph(mut v, "tick", "checkmark", 12.0, 9.5, ON_ACCENT) } }
+}
+
 priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
     let on = s.checked(ix)
     let some = s.already_in(ix)
     let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: v.scope_id().index(ix) })
     v.row_ix(ix, ui.Box { h: pt(32.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
         v.on_click(.Check { ix })
-        let box = v.style(ui.Style { bg: .Some(rgb(if on { ACCENT } else { BG })), border_w: 1.0, border: .Some(rgb(if on { ACCENT } else { FIELD })), radius: 4.0 })
-        v.col("box", ui.Box { align: .Center, justify: .Center, style: box, ..fixed(16.0, 16.0) }) { mut v => if on { glyph(mut v, "tick", "checkmark", 12.0, 9.5, ON_ACCENT) } }
+        tick_box(mut v, on)
         words(mut v, s.own[ix].title, 13.0, ui.FACE_REGULAR, TEXT)
         v.space()
         if s.checks[ix] == 0 && some > 0 && some < s.chosen().len() { words(mut v, "${grouped(some)} already in", 13.0, ui.FACE_REGULAR, MUTED) }
     }
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Which version this is, the newer one if there is one, and whether to look for them.
+priv fn updates(s: State, mut v: ui.View<Msg>) {
+    let u = s.update.stage
+    let offered = u is .New | .Getting | .Checking | .Ready
+    title(mut v, if offered { "Phos ${s.update.new.version} is available" } else { "Updates" })
+    note(mut v, "have", "You have Phos ${s.update.version}.", if offered { MUTED } else { TEXT })
+    if s.update.can == UP_NEVER {
+        note(mut v, "source", "This copy was built from its source code, so it doesn’t update itself. Get the newest code from GitHub and build it again.", MUTED)
+        done(mut v)
+        return
+    }
+    if offered && !s.update.new.notes.is_empty() { note(mut v, "news", s.update.new.notes, TEXT) }
+    if u is .Looking { note(mut v, "state", "Looking for a newer version…", MUTED) }
+    if u is .Newest { note(mut v, "state", "That is the newest version.", MUTED) }
+    if u is .Failed { note(mut v, "state", s.update.why, ERROR) }
+    if u is .New && s.update.can != UP_CAN { note(mut v, "state", "Phos can’t replace itself where it is now. Quit it, move it to your Applications folder in Finder, and open it from there.", ERROR) }
+    if u is .Getting | .Checking {
+        progress(mut v, DIALOG_W, if u is .Checking { 1.0 } else { s.update.percent().to_f32() / 100.0 }, "Downloading the update")
+        note(mut v, "state", if u is .Checking { "Checking the new version…" } else { "${size_text(s.update.done)} of ${size_text(s.update.total)}" }, MUTED)
+    }
+    let on = !s.update.off
+    v.col("auto", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: v.scope_id().child("switch") })
+        v.row("switch", ui.Box { h: pt(32.0), align: .Center, gap: 10.0, style: st }) { mut v =>
+            v.on_click(.Update { do: .Switch })
+            tick_box(mut v, on)
+            words(mut v, "Look for updates automatically", 13.0, ui.FACE_REGULAR, TEXT)
+        }
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        note(mut v, "what", "When it opens, and once a day, Phos asks GitHub which version is the newest. It sends nothing about you or your photos.", MUTED)
+    }
+    v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+        if u is .Getting | .Checking { button(mut v, "cancel", "Cancel", ButtonLook {}, .Update { do: .Stop }) }
+        if u is .Failed { button(mut v, "again", "Try again", ButtonLook {}, .Update { do: .Look }) }
+        let ready = u is .Ready || (u is .New && s.update.can == UP_CAN)
+        button(mut v, "ok", if u is .New | .Ready { "Later" } else if u is .Getting | .Checking { "Hide" } else { "Done" }, ButtonLook { primary: !ready }, .Ask { dialog: .None })
+        if u is .Ready { button(mut v, "go", "Reopen Phos", ButtonLook { primary: true }, .Update { do: .Reopen }) } else if ready {
+            button(mut v, "go", "Update, ${size_text(s.update.parcel().bytes)}", ButtonLook { primary: true }, .Update { do: .Get })
+        }
+    }
+    v.key(.Enter, ui.Mods {}, if u is .Ready { .Update { do: .Reopen } } else if u is .New && s.update.can == UP_CAN { .Update { do: .Get } } else { .Ask { dialog: .None } })
 }
 
 priv fn shortcuts(mut v: ui.View<Msg>) {

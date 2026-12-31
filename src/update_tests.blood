@@ -1,0 +1,116 @@
+namespace phos
+
+priv const NEWS: str = "{\"version\":\"0.3.0\",\"macos\":\"15.0\",\"notes\":\"Faster.\\n\",\"models\":\"aa\",\"small\":{\"file\":\"Phos-update.zip\",\"bytes\":9000000},\"full\":{\"file\":\"Phos.zip\",\"bytes\":540000000}}"
+
+priv fn copy_of(version: str, models: str) -> State {
+    let s = State { access: .Allowed }
+    s.update = Update { can: UP_CAN, version: version.clone(), models: models.clone(), macos: "15.2.0" }
+    s
+}
+
+priv fn does(mut s: State, move m: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    on(mut s, move m, mut cmds)
+}
+
+priv fn told_of(mut s: State, status: u32, text: str) { s.update_event(NativeEvent { kind: EV_UPDATE, status }, text) }
+
+priv fn takes(s: State, name: str) -> bool { s.todo.any { t => t is .GetUpdate { file, .. } && file == name } }
+
+test "versions are compared as numbers" {
+    for (a, b) in [("0.2.0", "0.1.0"), ("0.10.0", "0.9.9"), ("1.0", "0.99.99"), ("0.2.0.1", "0.2.0"), ("16", "15.6.1")] { assert is_newer(a, b) && !is_newer(b, a) }
+    for (a, b) in [("0.2.0", "0.2"), ("0.2.0", "0.2.0"), ("", "0.1"), ("0.3.0-beta", "0.1"), ("0.3/../x", "0.1"), ("0..3", "0.1"), ("99999999999", "0.1")] { assert !is_newer(a, b) }
+}
+
+test "only a release that can be downloaded counts" {
+    assert Release.from_text(NEWS) is .Some(_)
+    for bad in ["", "Not Found", "[]", "{}", "{\"version\":\"0.3.0\"}", "{\"version\":\"0.3.0\",\"full\":{\"file\":\"../x.zip\",\"bytes\":1}}", "{\"version\":\"latest\",\"full\":{\"file\":\"Phos.zip\",\"bytes\":1}}", "{\"version\":3,\"full\":\"x\"}"] {
+        assert Release.from_text(bad) is .None
+    }
+}
+
+test "a newer version is offered, without the models when they are the same" {
+    for (models, file) in [("aa", "Phos-update.zip"), ("bb", "Phos.zip"), ("", "Phos.zip")] {
+        let s = copy_of("0.2.0", models)
+        does(mut s, .Update { do: .Due })
+        assert s.todo.contains(.LookForUpdate) && s.update.label().is_empty()
+        told_of(mut s, UP_INFO, NEWS)
+        assert s.update.stage == .New && s.update.label() == "Update" && s.dialog == .None
+        does(mut s, .Update { do: .Get })
+        assert takes(s, file)
+    }
+}
+
+test "the same or an older version, or one for a later macOS, is not offered" {
+    for v in ["0.3.0", "0.4.0"] {
+        let s = copy_of(v, "aa")
+        does(mut s, .Update { do: .Look })
+        told_of(mut s, UP_INFO, NEWS)
+        assert s.update.stage == .Newest
+    }
+    let s = copy_of("0.2.0", "aa")
+    s.update.macos = "14.9.9"
+    does(mut s, .Ask { dialog: .Updates })
+    told_of(mut s, UP_INFO, NEWS)
+    assert s.update.stage == .Failed && s.update.why.contains("macOS 15.0")
+}
+
+test "turned off, it only looks when asked, and a copy built from source never does" {
+    let s = copy_of("0.2.0", "aa")
+    does(mut s, .Update { do: .Switch })
+    assert s.update.off && s.todo.contains(.SavePrefs)
+    does(mut s, .Update { do: .Due })
+    assert !s.todo.contains(.LookForUpdate)
+    does(mut s, .Ask { dialog: .Updates })
+    assert s.todo.contains(.LookForUpdate)
+    let own = copy_of("0.2.0", "")
+    own.update.can = UP_NEVER
+    does(mut own, .Update { do: .Due })
+    does(mut own, .Ask { dialog: .Updates })
+    assert !own.todo.contains(.LookForUpdate)
+}
+
+test "failing to look only shows when the user asked" {
+    let s = copy_of("0.2.0", "aa")
+    does(mut s, .Update { do: .Due })
+    told_of(mut s, UP_NO_INFO, "")
+    assert s.update.stage == .Quiet
+    does(mut s, .Ask { dialog: .Updates })
+    told_of(mut s, UP_NO_INFO, "")
+    assert s.update.stage == .Failed && !s.update.why.is_empty()
+}
+
+test "phos quits by itself only while the dialog is open" {
+    for open in [true, false] {
+        let s = copy_of("0.2.0", "aa")
+        does(mut s, .Ask { dialog: .Updates })
+        told_of(mut s, UP_INFO, NEWS)
+        does(mut s, .Update { do: .Get })
+        told_of(mut s, UP_CHECKING, "")
+        if !open { does(mut s, .Ask { dialog: .None }) }
+        told_of(mut s, UP_READY, "")
+        assert s.todo.contains(.SwapUpdate) == open && s.update.label() == "Update ready"
+        does(mut s, .Update { do: .Reopen })
+        assert s.todo.contains(.SwapUpdate)
+        s.swapped(true)
+        assert s.update.leaving
+    }
+}
+
+test "a small download that doesn't check out is followed by the full one, then given up" {
+    let s = copy_of("0.2.0", "aa")
+    does(mut s, .Ask { dialog: .Updates })
+    told_of(mut s, UP_INFO, NEWS)
+    does(mut s, .Update { do: .Get })
+    told_of(mut s, UP_BAD, "")
+    assert s.update.stage == .Getting && takes(s, "Phos.zip")
+    told_of(mut s, UP_BAD, "")
+    assert s.update.stage == .Failed && !s.todo.contains(.SwapUpdate)
+    // What a stopped download still says is ignored.
+    does(mut s, .Ask { dialog: .Updates })
+    told_of(mut s, UP_INFO, NEWS)
+    does(mut s, .Update { do: .Get })
+    does(mut s, .Update { do: .Stop })
+    told_of(mut s, UP_READY, "")
+    assert s.update.stage == .New && !s.todo.contains(.SwapUpdate) && s.todo.contains(.StopUpdate)
+}

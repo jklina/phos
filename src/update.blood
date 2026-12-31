@@ -1,0 +1,222 @@
+/// Newer versions of Phos: when to look for one, what is offered, and what the Updates dialog says.
+/// `native/update.m` downloads, checks and swaps.
+namespace phos
+
+/// What `Native.update_can` says, `SL_UP_*` in C.
+pub const UP_NEVER: u32 = 0
+pub const UP_CAN: u32 = 1
+
+/// What `EV_UPDATE` says.
+pub const UP_INFO: u32 = 1
+pub const UP_NO_INFO: u32 = 2
+pub const UP_GETTING: u32 = 3
+pub const UP_CHECKING: u32 = 4
+pub const UP_READY: u32 = 5
+pub const UP_NOT_GOT: u32 = 6
+pub const UP_BAD: u32 = 7
+pub const UP_NO_SPACE: u32 = 8
+
+@derive(Copy, Eq, Show)
+pub enum UpStage {
+    /// Nothing is known yet.
+    Quiet
+    Looking
+    Newest
+    /// There is a newer one.
+    New
+    Getting
+    Checking
+    Ready
+    Failed
+}
+
+@derive(Eq, Show)
+pub struct Parcel { pub file: str = "", pub bytes: u64 = 0 }
+
+/// A release, as its `update.json` describes it. `models` stands for the models in it: with the same ones,
+/// `small` is enough, which comes without them.
+@derive(Eq, Show)
+pub struct Release { pub version: str = "", pub macos: str = "", pub notes: str = "", pub models: str = "", pub small: Parcel = Parcel {}, pub full: Parcel = Parcel {} }
+
+pub struct Update {
+    /// Whether this copy can be replaced: `UP_*`.
+    pub can: u32 = UP_NEVER
+    pub version: str = ""
+    pub models: str = ""
+    pub macos: str = ""
+    /// The user doesn't want Phos to look by itself.
+    pub off: bool = false
+    pub stage: UpStage = .Quiet
+    pub new: Release = Release {}
+    /// The small download is being used.
+    pub small: bool = false
+    pub done: u64 = 0
+    pub total: u64 = 0
+    pub why: str = ""
+    /// The new version is in place: Phos has to quit, and opens again by itself.
+    pub leaving: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpdateMsg {
+    /// Looks when it is time to, and again a day later.
+    Due
+    Look
+    Get
+    Stop
+    /// Puts the new version in place.
+    Reopen
+    Switch
+}
+
+priv fn numbers(version: str) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    for part in std.text.split(version, ".") {
+        // Also so that a version can be part of an address.
+        for b in std.bytes.of_str(part).view_of() { if !std.text.is_ascii_digit(b) { return .None } }
+        out.push(try { std.num.parse_u32(part)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None })
+    }
+    .Some(out)
+}
+
+/// Whether version `a`, such as "0.10.1", comes after `b`. False when either isn't a version.
+pub fn is_newer(a: str, b: str) -> bool {
+    let .Some(x) = numbers(a) else { return false }
+    let .Some(y) = numbers(b) else { return false }
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let p = if i < x.len() { x[i] } else { 0 }
+        let q = if i < y.len() { y[i] } else { 0 }
+        if p != q { return p > q }
+    }
+    false
+}
+
+priv fn word(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+priv fn parcel(v: std.json.Value, name: str) -> Parcel {
+    let .Some(p) = v.get_view(name) else { return Parcel {} }
+    let bytes = if p.get_view("bytes") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+    let file = word(p, "file")
+    for b in std.bytes.of_str(file).view_of() { if !std.text.is_ascii_alnum(b) && b != 45 && b != 46 { return Parcel {} } }
+    Parcel { file, bytes }
+}
+
+/// Nothing when it isn't a release that can be downloaded.
+pub fn Release.from_text(text: str) -> Option<Release> {
+    let v = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => return .None }
+    let r = Release { version: word(v, "version"), macos: word(v, "macos"), notes: std.text.trim(word(v, "notes")), models: word(v, "models"), small: parcel(v, "small"), full: parcel(v, "full") }
+    if numbers(r.version) is .None || r.full.file.is_empty() { return .None }
+    .Some(r)
+}
+
+pub fn Update.busy(u: Update) -> bool { u.stage is .Getting | .Checking | .Ready }
+
+/// What would be downloaded.
+pub fn Update.parcel(u: Update) -> Parcel { if u.small { u.new.small.clone() } else { u.new.full.clone() } }
+
+/// The button in the top bar; empty when there is nothing to say.
+pub fn Update.label(u: Update) -> str {
+    match u.stage {
+        .New => "Update"
+        .Getting => "Updating, ${u.percent()}%"
+        .Checking => "Updating"
+        .Ready => "Update ready"
+        _ => ""
+    }
+}
+
+pub fn Update.percent(u: Update) -> u64 { if u.total == 0 { 0 } else { std.num.min(u.done * 100 / u.total, 100) } }
+
+priv fn Update.fail(mut u: Update, why: str) {
+    u.stage = .Failed
+    u.why = why.clone()
+}
+
+/// `Native.update_look` came back with `text`.
+priv fn Update.learn(mut u: Update, text: str) {
+    let .Some(r) = Release.from_text(text) else {
+        u.fail("Phos couldn’t read what GitHub says about the newest version.")
+        return
+    }
+    if !is_newer(r.version, u.version) {
+        u.stage = .Newest
+        return
+    }
+    if is_newer(r.macos, u.macos) {
+        u.fail("Phos ${r.version} is available, but needs macOS ${r.macos} or later.")
+        return
+    }
+    u.small = !u.models.is_empty() && r.models == u.models && !r.small.file.is_empty()
+    u.new = r
+    u.stage = .New
+}
+
+pub fn State.update_event(mut s: State, ev: NativeEvent, text: str) {
+    if ev.status == UP_INFO || ev.status == UP_NO_INFO {
+        if !(s.update.stage is .Looking) { return }
+        if ev.status == UP_INFO { s.update.learn(text) } else { s.update.fail("Phos couldn’t reach GitHub. Check your internet connection.") }
+        // Nobody asked, so nobody needs to know.
+        if s.update.stage is .Failed && !(s.dialog is .Updates) { s.update.stage = .Quiet }
+        return
+    }
+    if !s.update.busy() { return }
+    if ev.status == UP_GETTING {
+        s.update.done = ev.count
+        s.update.total = std.num.max(ev.total, s.update.parcel().bytes)
+    } else if ev.status == UP_CHECKING { s.update.stage = .Checking } else if ev.status == UP_READY {
+        s.update.stage = .Ready
+        // The user may have gone on working since, so then Phos doesn't quit by itself.
+        if s.dialog is .Updates { s.todo.push(.SwapUpdate) }
+    } else if ev.status == UP_NO_SPACE { s.update.fail("There isn’t enough space on this Mac for the new version.") } else if ev.status == UP_BAD && s.update.small {
+        // The models here may not be the ones they should be.
+        s.update.small = false
+        s.get_update()
+    } else if ev.status == UP_BAD { s.update.fail("What was downloaded isn’t a version of Phos that can be trusted, so it wasn’t used.") } else {
+        s.update.fail("The download didn’t work. Check your internet connection.")
+    }
+}
+
+priv fn State.get_update(mut s: State) {
+    let p = s.update.parcel()
+    s.update.stage = .Getting
+    s.update.done = 0
+    s.update.total = p.bytes
+    s.todo.push(.GetUpdate { version: s.update.new.version.clone(), file: p.file, bytes: p.bytes })
+}
+
+priv fn State.look_for_update(mut s: State) {
+    if s.update.can == UP_NEVER || s.update.busy() || s.update.stage is .Looking { return }
+    s.update.stage = .Looking
+    s.todo.push(.LookForUpdate)
+}
+
+/// `Native.update_swap` has been tried.
+pub fn State.swapped(mut s: State, ok: bool) {
+    if ok { s.update.leaving = true } else { s.update.fail("Phos couldn’t replace itself. Download the new version from the website instead.") }
+}
+
+pub fn State.on_update(mut s: State, msg: UpdateMsg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Due => {
+            if !s.update.off && !(s.update.stage is .New | .Failed) { s.look_for_update() }
+            cmds.after(std.time.seconds(86_400), .Update { do: .Due })
+        }
+        .Look => s.look_for_update()
+        .Get => if s.update.can == UP_CAN && !s.update.new.version.is_empty() && !s.update.busy() { s.get_update() }
+        .Stop => if s.update.busy() {
+            s.update.stage = .New
+            s.todo.push(.StopUpdate)
+        }
+        .Reopen => if s.update.stage is .Ready { s.todo.push(.SwapUpdate) }
+        .Switch => {
+            s.update.off = !s.update.off
+            s.todo.push(.SavePrefs)
+        }
+    }
+}
+
+/// "12 MB", or "1.2 GB".
+pub fn size_text(bytes: u64) -> str {
+    let mb = (bytes + 500_000) / 1_000_000
+    if mb >= 1000 { "${mb / 1000}.${mb % 1000 / 100} GB" } else { "${std.num.max(mb, 1)} MB" }
+}

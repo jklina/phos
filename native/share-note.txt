@@ -25,4 +25,6 @@ Good to know
 - At first it looks through all photos in the background, for search, people and
   pets. With a large library that takes a while. You can pause it in the sidebar.
 - In Repair, Generate isn't part of this copy. Quick repairs work.
-- It's an early version, and it doesn't update itself.
+- It's an early version. It asks GitHub for a newer one when it opens and once a
+  day, and updates when you say so. You can turn that off: Phos menu, Check for
+  Updates.

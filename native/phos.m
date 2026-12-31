@@ -225,7 +225,7 @@ void sl_menu_bar(uint64_t on, uint64_t marks) {
         NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Phos" action:@selector(about:) keyEquivalent:@""];
         about.target = g_menus;
         [app insertItem:about atIndex:0];
-        FILL(app, 1, {0}, {37, @"AI Access…"}, {0});
+        FILL(app, 1, {40, @"Check for Updates…"}, {0}, {37, @"AI Access…"}, {0});
         FILL(edit, edit.numberOfItems, {0}, {26, @"Copy Edits"}, {27, @"Paste Edits"}, {28, @"Reset Edits"}, {0}, {8, @"Find", @"f", CMD});
         FILL(view, 0, {4, @"Library", @"1", CMD}, {5, @"Edit", @"2", CMD}, {6, @"Presets", @"3", CMD}, {0},
              {7, @"Sidebar", @"s", CMD | OPT}, {9, @"Original"}, {10, @"Compare"}, {11, @"Zoom In", @"+", CMD}, {39, @"Zoom Out", @"-", CMD}, {0});

@@ -45,6 +45,7 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 
 ## Decisions
 
+- Only the packaged app updates itself. One built from source has another signature and more in it, such as Generate. A new version has to be signed by the same team; its certificate may be another one. When the models are the same, the download leaves them out and they are copied from the installed app; the signature then shows whether that fits.
 - Pets are named by hand and suggested: telling them apart is much less sure than people. The user can have clear matches added for a pet. Those are marked, aren't saved, and never count as examples, so one mistake doesn't lead to more.
 - Avito's pet model (DINOv2-small, 1.9 million photos) was tried in December 2026. At 99% right it added far fewer photos than ours, 43% against 73% for cats and 4% against 52% for dogs, and part of what it was trained on is for research only.
 - The prompt that connects an AI app names no app or model, as every app adds MCP servers its own way.

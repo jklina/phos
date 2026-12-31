@@ -32,6 +32,7 @@ enum {
     SL_EV_PINCH = 24,    // two fingers on the trackpad. status: how much larger, in millionths; count and total: where, in points from the top left
     SL_EV_ADDED = 25,    // count: the ix given to sl_add_photo; status: one of SL_ADD_*; total: the new photo's key
     SL_EV_FACES = 26,    // sl_faces_next has something
+    SL_EV_UPDATE = 27,   // status: SL_UP_*, from SL_UP_INFO on; count of total bytes with SL_UP_GETTING
 };
 enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4 };
 // Access, in PHAuthorizationStatus order.
@@ -205,6 +206,18 @@ void     sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix);
 uint64_t sl_app_path(uint8_t *out, uint64_t cap);   // where Phos.app is
 void     sl_copy_text(const uint8_t *text, uint64_t len);  // to the clipboard
 uint32_t sl_reduce_motion(void);  // 1 when the user asked macOS for less motion
+
+// ---- newer versions (update.m) ----
+enum { SL_UP_NEVER = 0, SL_UP_CAN = 1, SL_UP_NOT_HERE = 2 };   // NOT_HERE: not from the folder it is in
+enum { SL_UP_INFO = 1, SL_UP_NO_INFO = 2, SL_UP_GETTING = 3, SL_UP_CHECKING = 4, SL_UP_READY = 5, SL_UP_NOT_GOT = 6, SL_UP_BAD = 7, SL_UP_NO_SPACE = 8 };
+uint32_t sl_update_can(void);    // NEVER in a copy that scripts/package.sh didn't make
+uint64_t sl_update_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 this version, 1 its models, 2 the newest release's update.json, 3 the version of macOS
+void     sl_update_look(void);   // ends with SL_UP_INFO or SL_UP_NO_INFO
+// Downloads one file of a release and makes a whole app of it, signed by who signed this one.
+void     sl_update_get(const uint8_t *version, uint64_t version_len, const uint8_t *file, uint64_t file_len, uint64_t bytes);
+void     sl_update_stop(void);   // gives that up, and removes what it left
+// After SL_UP_READY: 1 when the new app is where this one was. It opens once this one has quit.
+uint32_t sl_update_swap(void);
 
 // ---- the menu bar ----
 // Adds Phos's items to Blood's menus on the first call. Items are numbered as in

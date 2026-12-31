@@ -1,6 +1,12 @@
 /// Developer scenes for `-snapshot`: the app put in a certain state, to look at a screen.
 namespace phos
 
+/// "updateall" updates for real, as clicking would: see `scripts/check-update.py`.
+fn stage_update(mut s: State) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    if !(s.dialog is .Updates) { on(mut s, .Ask { dialog: .Updates }, mut cmds) } else if s.update.stage is .New { on(mut s, .Update { do: .Get }, mut cmds) }
+}
+
 /// Scene steps that need the first ones carried out.
 fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
@@ -311,6 +317,16 @@ fn stage_scene(mut s: State, scene: str) {
     } else if scene == "limited" {
         s.access = .Limited
         s.relayout()
+    } else if scene.starts_with("update") && scene != "updateall" {
+        s.dialog = .Updates
+        s.update.version = "0.2.0"
+        s.update.can = if scene == "updatesource" { UP_NEVER } else { UP_CAN }
+        s.update.new = Release { version: "0.3.0", notes: "Photos can be grouped by event.\nExports are faster.", full: Parcel { file: "Phos.zip", bytes: 543_000_000 }, small: Parcel { file: "Phos-update.zip", bytes: 9_400_000 } }
+        s.update.small = true
+        s.update.done = 3_900_000
+        s.update.total = 9_400_000
+        s.update.stage = if scene == "updateget" { .Getting } else if scene == "updatenone" { .Newest } else { .New }
+        if scene == "updatebar" { s.dialog = .None }
     } else if scene == "denied" || scene == "intro" || scene == "reading" {
         s.open = false
         s.access = if scene == "denied" { .Denied } else if scene == "intro" { .NotAsked } else { .Allowed }

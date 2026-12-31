@@ -180,6 +180,8 @@ priv fn top_bar(s: State, mut v: ui.View<Msg>) {
             let browsing = s.screen is .Library
             if browsing { icon_button(mut v, "side", "sidebar.left", "Show or hide the sidebar", false, .Side) }
             words(mut v, "Phos", 15.0, ui.FACE_BOLD, TEXT)
+            let news = s.update.label()
+            if !news.is_empty() { button(mut v, "update", news, ButtonLook { h: 26.0, lit: true }, .Ask { dialog: .Updates }) }
             v.space()
             if browsing { search_box(s, mut v) }
             button(mut v, "ai", "AI access", ButtonLook { symbol: "sparkles", bare: true, plain: !s.ai, side: 8.0, lit: s.ai }, .Ask { dialog: .Ai })

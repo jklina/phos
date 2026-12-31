@@ -1,0 +1,1 @@
+Phos can now update itself. It looks for a new version when it opens and once a day; you can turn that off under Check for Updates in the Phos menu.

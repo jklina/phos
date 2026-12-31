@@ -40,7 +40,7 @@ You need a Mac with Apple silicon and macOS 15 or later. Phos isn't approved by 
 3. Go to System Settings › Privacy & Security, scroll down to the message about Phos, and click **Open Anyway**.
 4. Allow access to your photos when Phos asks.
 
-The download doesn't update itself. It has everything but *Generate* in Repair, which you get by building Phos yourself.
+After that, Phos tells you when there is a new version and updates itself with one click. The download has everything but *Generate* in Repair, which you get by building Phos yourself.
 
 ## Build it
 
@@ -88,12 +88,14 @@ blood test --timeout=150
 blood check
 blood lint
 python3 scripts/check-mcp.py   # AI access, with the built app
+scripts/package.sh && python3 scripts/check-update.py   # updating itself, with the packaged app
 ```
 
 ## Privacy
 
 - Photos, faces and names stay on your Mac. The models run there too.
 - Phos changes your Apple Photos library in two cases only, both started by you: photos you drop on the window are added, and archived photos you delete go to Recently Deleted, with macOS asking first.
+- The downloaded app asks GitHub which version is the newest when it opens and once a day. That sends nothing about you or your photos, and you can turn it off under Phos › Check for Updates. A copy you built yourself never asks.
 - AI access is off by default. If you connect an AI app that runs in the cloud, the photos it looks at are sent to the company behind it. AI apps can't see faces, or the names of people and pets.
 
 ## Finding your way around
