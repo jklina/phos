@@ -998,7 +998,7 @@ priv fn fineness_split(n: u64, mut out: codecs.bits.Bits) {
 priv fn logs_up(n: u64) -> u64 { if n <= 1 { 0 } else { 64 - (n - 1).leading_zeros() } }
 
 /// The size of a section.
-priv fn entry(mut out: codecs.bits.Bits, n: u64) {
+pub fn entry(mut out: codecs.bits.Bits, n: u64) {
     if n < 1024 { out.put(0, 2); out.put(n, 10) }
     else if n < 17_408 { out.put(1, 2); out.put(n - 1024, 14) }
     else if n < 4_211_712 { out.put(2, 2); out.put(n - 17_408, 22) }

@@ -1,11 +1,14 @@
 /// JPEG XL files.
 namespace codecs.jxl
 
+/// The quality that keeps every pixel as it is.
+pub const LOSSLESS: u32 = 101
+
 /// A JPEG XL file of 8-bit sRGB pixels, four bytes each, the fourth ignored. `exif`: a TIFF file with the photo's
 /// data, or empty.
 pub fn encode(px: [u8], w: u32, h: u32, stride: u64, quality: u32, exif: [u8]) -> Vec<u8>
     needs { std.tasks.Tasks }
-    requires w > 0 && h > 0 && quality <= 100
+    requires w > 0 && h > 0 && quality <= LOSSLESS
 {
     let b = codecs.bits.Bits.new(1 << 16)
     b.put(0x0aff, 16)
@@ -13,10 +16,18 @@ pub fn encode(px: [u8], w: u32, h: u32, stride: u64, quality: u32, exif: [u8]) -
     size(mut b, h)
     b.put(0, 3)
     size(mut b, w)
-    b.put(1, 1)   // 8 bits, sRGB, saved in JPEG XL's own colors
+    if quality == LOSSLESS {
+        b.put(0, 5)   // 8 bits
+        b.put(1, 1)   // 16 bits are enough to work with
+        b.put(0, 2)   // no more channels
+        b.put(0, 1)   // saved as they are
+        b.put(1, 1)   // sRGB
+        b.put(0, 2)
+    } else { b.put(1, 1) }   // 8 bits, sRGB, saved in JPEG XL's own colors
     b.put(1, 1)
     b.align()
-    codecs.vardct.frame(px, w.to_u64(), h.to_u64(), stride, quality, mut b)
+    if quality == LOSSLESS { codecs.lossless.frame(px, w.to_u64(), h.to_u64(), stride, mut b) }
+    else { codecs.vardct.frame(px, w.to_u64(), h.to_u64(), stride, quality, mut b) }
     let data = b.done()
     if exif.len() == 0 { data } else { boxed(data, exif) }
 }

@@ -1,0 +1,182 @@
+/// The lossless frame of a JPEG XL file: brightness and two color differences, each pixel guessed from its neighbors
+/// by the weighted predictor, with contexts by how wrong the guesses nearby were, and how wrong the other colors were
+/// at the same place. After libjxl's enc_modular.cc and enc_fast_lossless.cc.
+namespace codecs.lossless
+
+/// Pixels along a group's side.
+priv const SIDE: u64 = 256
+
+/// Where contexts split by the largest error nearby.
+priv const CUTS: [i32; 33] = [0 - 500, 0 - 392, 0 - 255, 0 - 191, 0 - 127, 0 - 95, 0 - 63, 0 - 47, 0 - 31, 0 - 23, 0 - 15, 0 - 11, 0 - 7, 0 - 4, 0 - 3, 0 - 1, 0, 1, 3, 5, 7, 11, 15, 23, 31, 47, 63, 95, 127, 191, 255, 392, 500]
+priv const LADDER: u64 = 34
+
+/// And by the error of the color before.
+priv const OTHER: [i32; 4] = [0, 2, 5, 11]
+priv const OTHERS: u64 = 5
+priv const LEAVES: u64 = 34 * 11
+
+priv struct Group { tokens: Vec<u32>, counts: Vec<u32> }
+
+/// The property's leaves in the tree, for one color after the first.
+priv fn after(mut t: Vec<codecs.modular.Node>, first: u32) -> u32 {
+    let l: [u32; 5] = [0; 5]
+    for i in 0..OTHERS { l[i] = codecs.modular.ladder(mut t, 15, CUTS, first + (i * LADDER).to_u32(), codecs.modular.WEIGHTED) }
+    let a = codecs.modular.split(mut t, 18, OTHER[0], l[1], l[0])
+    let b = codecs.modular.split(mut t, 18, OTHER[3], l[4], l[3])
+    let c = codecs.modular.split(mut t, 18, OTHER[2], b, l[2])
+    codecs.modular.split(mut t, 18, OTHER[1], c, a)
+}
+
+priv fn tree(mut out: codecs.bits.Bits) -> Vec<u32> needs { std.tasks.Tasks } {
+    let t: Vec<codecs.modular.Node> = []
+    let y = codecs.modular.ladder(mut t, 15, CUTS, 0, codecs.modular.WEIGHTED)
+    let o = after(mut t, LADDER.to_u32())
+    let g = after(mut t, (LADDER * (1 + OTHERS)).to_u32())
+    let two = codecs.modular.split(mut t, 0, 1, g, o)
+    let root = codecs.modular.split(mut t, 0, 0, two, y)
+    codecs.modular.save(t, root, LEAVES, mut out)
+}
+
+/// The step for each error from -512 to 512.
+priv fn steps() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(1025, 0u8)
+    let c: u64 = 0
+    for i in 0..1025u64 {
+        while c < 33 && i.to_i32() - 512 > CUTS[c] { c += 1 }
+        out[i] = c.to_u8()
+    }
+    out
+}
+
+@inline(always)
+priv fn step_of(v: i32) -> u64 { if v > OTHER[1] { if v > OTHER[2] { if v > OTHER[3] { 4 } else { 3 } } else { 2 } } else if v > OTHER[0] { 1 } else { 0 } }
+
+@overflow(wrap)
+priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, context: [u32], place: [u8]) -> Group {
+    let n = wide * high
+    let planes: Vec<i32> = Vec.filled(n * 3, 0i32)
+    for y in 0..high {
+        let row: [u8] = px[(y0 + y) * stride + x0 * 4..(y0 + y) * stride + (x0 + wide) * 4]
+        for x in 0..wide {
+            let r = row[x * 4].to_i32(); let g = row[x * 4 + 1].to_i32(); let b = row[x * 4 + 2].to_i32()
+            let o = r - b
+            let m = b + (o >> 1)
+            let c = g - m
+            planes[y * wide + x] = m + (c >> 1)
+            planes[n + y * wide + x] = o
+            planes[2 * n + y * wide + x] = c
+        }
+    }
+    let tokens: Vec<u32> = Vec.with_capacity(n * 3)
+    let counts: Vec<u32> = Vec.filled(LEAVES * codecs.ans.SYMBOLS, 0u32)
+    // How far off the plain gradient was in the color before.
+    let other: Vec<u8> = Vec.filled(n, 0u8)
+    let zeros: Vec<i32> = Vec.filled(wide, 0i32)
+    for c in 0..3u64 {
+        let p = codecs.modular.Weighted.new(wide)
+        let first: u64 = if c == 0 { 0 } else { LADDER * (1 + (c - 1) * OTHERS) }
+        for y in 0..high {
+            if y > 0 { p.row() }
+            let at = c * n + y * wide
+            let now: [i32] = planes[at..at + wide]
+            let up: [i32] = if y > 0 { planes[at - wide..at] } else { zeros[..] }
+            let left: i32 = if y > 0 { up[0] } else { 0 }
+            let corner = left
+            for x in 0..wide {
+                let top = if y > 0 { up[x] } else { left }
+                let next = if y > 0 && x + 1 < wide { up[x + 1] } else { top }
+                let (guess, off) = p.next(x, wide, top, left, next, corner)
+                let v = now[x]
+                p.learn(x, v)
+                let k = first + other[y * wide + x].to_u64() * LADDER + place[(std.num.clamp(off, -512, 512) + 512).to_u64()].to_u64()
+                let e = codecs.modular.signed(v - guess)
+                tokens.push(context[k] << 16 | e)
+                counts[k * codecs.ans.SYMBOLS + codecs.ans.symbol(e).to_u64()] += 1
+                if c < 2 {
+                    let flat = std.num.clamp(top + left - corner, std.num.min(top, left), std.num.max(top, left))
+                    other[y * wide + x] = step_of((v - flat).abs()).to_u8()
+                }
+                corner = top
+                left = v
+            }
+        }
+    }
+    Group { tokens: tokens, counts: counts }
+}
+
+/// The frame, without the file's start.
+pub fn frame(px: [u8], w: u64, h: u64, stride: u64, mut out: codecs.bits.Bits) needs { std.tasks.Tasks } {
+    let cores = std.tasks.Tasks.width()
+    let gw = (w + SIDE - 1) / SIDE; let gh = (h + SIDE - 1) / SIDE
+    let n = gw * gh
+    let far = ((w + 2047) / 2048) * ((h + 2047) / 2048)
+    let start = codecs.bits.Bits.new(1 << 16)
+    start.put(1, 1)
+    start.put(1, 1)
+    let context = tree(mut start)
+    let place = steps()
+    let groups = std.tasks.for_n_bounded(n, cores) { i =>
+        let x = i % gw * SIDE; let y = i / gw * SIDE
+        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), context, place)
+    }
+    let counts: Vec<u32> = Vec.filled(LEAVES * codecs.ans.SYMBOLS, 0u32)
+    let from: [Group] = groups[..]; let to: [u32] = context[..]
+    let sums = std.tasks.for_n_bounded(LEAVES, cores) { k =>
+        let s = [0u32; 64]
+        for g in from { for i in 0..64u64 { s[i] += g.counts[k * 64 + i] } }
+        s
+    }
+    for k in 0..LEAVES { for i in 0..64u64 { counts[to[k].to_u64() * 64 + i] = sums[k][i] } }
+    let code = codecs.ans.code(counts, LEAVES, mut start)
+    // The colors' transform, for all groups.
+    start.put(3, 2)
+    start.put(1, 2); start.put(0, 2); start.put(0, 5); start.put(0, 2)
+    header(mut out)
+    out.put(0, 1)
+    out.align()
+    if n == 1 {
+        code.write(groups[0].tokens, mut start)
+        start.align()
+        codecs.vardct.entry(mut out, start.at)
+        out.align()
+        out.bytes(start.out[0..start.at])
+        return
+    }
+    let parts = std.tasks.for_n_bounded(n, cores) { i =>
+        let b = codecs.bits.Bits.new(1024)
+        b.put(3, 2); b.put(0, 2)
+        code.write(groups[i].tokens, mut b)
+        b.align()
+        b
+    }
+    start.align()
+    out.room((far + n) * 4 + 64)
+    codecs.vardct.entry(mut out, start.at)
+    for _ in 0..far + 1 { codecs.vardct.entry(mut out, 0) }
+    let sum = start.at
+    for b in parts { codecs.vardct.entry(mut out, b.at); sum += b.at }
+    out.align()
+    out.room(sum)
+    out.bytes(start.out[0..start.at])
+    for b in parts { out.bytes(b.out[0..b.at]) }
+}
+
+priv fn header(mut out: codecs.bits.Bits) {
+    out.put(0, 1)   // says everything itself
+    out.put(0, 2)   // a picture of its own
+    out.put(1, 1)   // lossless
+    out.put(0, 2)   // no flags
+    out.put(0, 1)   // no other colors
+    out.put(0, 2)   // full size
+    out.put(1, 2)   // groups of 256
+    out.put(0, 2)   // one pass
+    out.put(0, 1)   // covers the whole picture
+    out.put(0, 2)   // replaces what was there
+    out.put(1, 1)   // the last one
+    out.put(0, 2)   // no name
+    out.put(0, 1)   // no filters
+    out.put(0, 1)
+    out.put(0, 2)
+    out.put(0, 2)
+    out.put(0, 2)   // nothing more
+}
