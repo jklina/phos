@@ -40,6 +40,20 @@ test "PNG and lossless WebP keep every pixel" {
     }
 }
 
+test "lossless WebP keeps pictures of few colors" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h) in SIZES { for colors in [1u32, 2, 3, 5, 16, 17, 200] {
+            let px: Vec<u8> = []
+            for y in 0..h { for x in 0..w {
+                // Blocks of one color, so that it's taken for a drawing.
+                let c = (x / 5 + y / 3 * 7) % colors
+                px.push((c * 37 % 256).to_u8()); px.push((c * 101 % 256).to_u8()); px.push((255 - c).to_u8()); px.push(255)
+            } }
+            assert off(codecs.vp8l.encode(px, w, h, w.to_u64() * 4, []), w, h, px)? == 0.0
+        } }
+    }
+}
+
 test "JPEG and lossy WebP stay close, and closer at a higher quality" {
     provide { std.tasks.PoolTasks } {
         for (w, h) in SIZES { for gray in [false, true] {
