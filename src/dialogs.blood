@@ -11,7 +11,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
     let back = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.55)) })
     v.stack("dialog", ui.Box { style: back, ..ui.Box.fill() }) { mut v =>
         v.col("center", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v =>
-            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x2b2b2b)), border_w: 1.0, border: .Some(rgb(0x4a4a4a)), radius: 12.0 })
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x242424)), border_w: 1.0, border: .Some(rgb(0x444444)), radius: 12.0 })
             v.col("panel", ui.Box { w: pt(400.0), h: .Hug, gap: 16.0, pad: ui.Insets.all(24.0), style: st }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, if s.dialog is .Export { .Export { do: .Stop } } else { .Ask { dialog: .None } })

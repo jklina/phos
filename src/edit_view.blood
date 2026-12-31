@@ -368,7 +368,7 @@ fn degrees(a: f64) -> str {
 // ---- the filmstrip ----
 
 priv fn film(s: State, mut v: ui.View<Msg>) {
-    let back = v.style(ui.Style { bg: .Some(rgb(0x1d1d1d)), clip_children: true, focus_for: v.scope_id().child("film") })
+    let back = v.style(ui.Style { bg: .Some(rgb(0x171717)), clip_children: true, focus_for: v.scope_id().child("film") })
     v.row("film", ui.Box { style: back, align: .Center, ..fixed(s.film_w(), FILM_H) }) { mut v =>
         let (first, end) = s.film_seen(0.0)
         for i in first..end {
@@ -397,7 +397,7 @@ priv fn film_cell(s: State, mut v: ui.View<Msg>, key: u32, i: u64, w: f32) {
     let on = if choosing { s.picked.contains(key) } else { key == s.desk.key }
     v.stack("cell", ui.Box { style: ring(mut v, v.scope_id().child("cell")), ..fixed(w + 2.0 * EDGE, FILM_THUMB + 2.0 * EDGE) }) { mut v =>
         if !choosing { v.on_click(.Pick { key, how: .Only }) }
-        if on { chosen_ring(mut v, choosing && s.picked.len() > 1 && key == s.active) }
+        if on { chosen_ring(mut v, !choosing || s.picked.len() == 1 || key == s.active) }
         v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
             v.col("under", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 }), ..fixed(w, FILM_THUMB) }) { mut v =>
                 let dim = v.style(ui.Style { opacity: if s.mark(key).flag is .Reject { 0.4 } else { 1.0 } })

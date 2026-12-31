@@ -1,26 +1,34 @@
 /// Colors and small controls from `docs/design.md`.
 namespace phos
 
-pub const BG: u32 = 0x1a1a1a
-pub const STAGE: u32 = 0x202020
-pub const PANEL: u32 = 0x262626
-pub const RAISE: u32 = 0x333333
-pub const RAISE2: u32 = 0x3f3f3f
-pub const LINE: u32 = 0x393939
-pub const WELL: u32 = 0x161616
+pub const BG: u32 = 0x141414
+pub const STAGE: u32 = 0x191919
+pub const PANEL: u32 = 0x1f1f1f
+pub const RAISE: u32 = 0x2d2d2d
+pub const RAISE2: u32 = 0x3a3a3a
+pub const LINE: u32 = 0x323232
+pub const WELL: u32 = 0x101010
 pub const FIELD: u32 = 0x5c5c5c
 pub const TEXT: u32 = 0xeeeeee
-pub const MUTED: u32 = 0xb0b0b0
-pub const ACCENT: u32 = 0xff6f4f
-pub const ACCENT_HOVER: u32 = 0xff8569
+pub const MUTED: u32 = 0xadadad
+pub const ACCENT: u32 = 0xf6f3ee
+pub const ACCENT_HOVER: u32 = 0xffffff
 pub const ERROR: u32 = 0xff9c86
-pub const ON_ACCENT: u32 = 0x1c0a05
+pub const ON_ACCENT: u32 = 0x141414
+/// The colors at the left and right edge of what has the accent, as in the icon.
+pub const WARM: u32 = 0xff8a3d
+pub const COOL: u32 = 0x5f8bff
+
+/// The outline of a pressed toggle.
+pub const LIT: u32 = 0xd0d0d0
 
 /// How far controls that aren’t ready yet are dimmed.
 pub const OFF: f32 = 0.45
 
 fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 fn fixed(w: f32, h: f32) -> ui.Box { ui.Box.fixed(w, h) }
+/// What shows at the edges of something in the accent color.
+fn fringe(mut v: ui.View<Msg>, radius: f32) -> ui.StyleId { v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(WARM), to: rgb(COOL) }), radius }) }
 fn pt(x: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: x } }
 
 /// Where Blood draws the ring for the keyboard focus: a control's style names the control itself, by
@@ -43,8 +51,6 @@ pub struct ButtonLook {
     pub symbol: str = ""
     pub fill: bool = false
     pub primary: bool = false
-    /// The main buttons of the first screen, white instead of the accent.
-    pub white: bool = false
     /// Pressed in, as a flag every selected photo has.
     pub lit: bool = false
     pub off: bool = false
@@ -61,15 +67,21 @@ pub struct ButtonLook {
 
 /// A button. With `look.off` it is dimmed and does nothing.
 fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg) {
-    let over = rgb(if look.lit || look.white { 0xffffff } else if look.primary { ACCENT_HOVER } else { RAISE2 })
-    let ink = if look.lit || look.white { BG } else if look.primary { ON_ACCENT } else { TEXT }
-    let face = if look.primary || look.white { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-    let bg = if look.plain { ui.Color.clear() } else { rgb(if look.lit { TEXT } else if look.white { 0xf6f3ee } else if look.primary { ACCENT } else { RAISE }) }
     let id = v.scope_id().child(key)
-    let st = if look.busy { v.style(ui.Style { bg: .Some(bg), radius: 6.0 }) } else if look.off {
-        v.style(ui.Style { bg: .Some(bg), radius: 6.0, opacity: OFF })
+    if look.primary {
+        main_button(mut v, key, id, label, look, msg)
+        return
+    }
+    let over = rgb(RAISE2)
+    let ink = if look.lit { 0xffffff } else { TEXT }
+    let face = if look.lit { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    let bg = if look.plain { ui.Color.clear() } else { rgb(if look.lit { RAISE2 } else { RAISE }) }
+    let border: Option<ui.Color> = if look.lit { .Some(rgb(LIT)) } else { .None }
+    let border_w = if look.lit { 1.5 } else { 0.0 }
+    let st = if look.busy { v.style(ui.Style { bg: .Some(bg), radius: 6.0, border, border_w }) } else if look.off {
+        v.style(ui.Style { bg: .Some(bg), radius: 6.0, border, border_w, opacity: OFF })
     } else {
-        v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 6.0, focus_for: id })
+        v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(over), pressed_bg: .Some(over), radius: 6.0, border, border_w, focus_for: id })
     }
     let w: ui.Sizing = if look.fill { .Fill } else { .Hug }
     v.row(key, ui.Box { w, h: pt(look.h), align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(look.side, 0.0), style: st }) { mut v =>
@@ -79,6 +91,24 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg)
     }
     v.describe_label(label)
     if look.off || look.busy { v.describe(ui.DISABLED, "") } else if look.lit { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+}
+
+/// The accent on the main button, with the colors showing at its left and right.
+priv fn main_button(mut v: ui.View<Msg>, key: str, id: ui.Id, label: str, look: ButtonLook, msg: Msg) {
+    let live = !look.off && !look.busy
+    let edge = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(WARM), to: rgb(COOL) }), radius: 6.0, opacity: if look.off { OFF } else { 1.0 }, focus_for: if live { id } else { ui.NO_KEY } })
+    let over: Option<ui.Color> = if live { .Some(rgb(ACCENT_HOVER)) } else { .None }
+    let face = v.style(ui.Style { bg: .Some(rgb(ACCENT)), hover_bg: over, pressed_bg: over, inherit_hover: true, radius: 5.0 })
+    let w: ui.Sizing = if look.fill { .Fill } else { .Hug }
+    v.row(key, ui.Box { w, h: pt(look.h), pad: ui.Insets.xy(1.5, 0.0), style: edge }) { mut v =>
+        if live { v.on_click(msg.clone()) }
+        v.row("face", ui.Box { w, h: .Fill, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(look.side - 1.5, 0.0), style: face }) { mut v =>
+            if !look.symbol.is_empty() { glyph(mut v, "icon", look.symbol, 16.0, 12.0, ON_ACCENT) }
+            if !look.bare { words(mut v, label, look.size, ui.FACE_SEMIBOLD, ON_ACCENT) }
+        }
+    }
+    v.describe_label(label)
+    if !live { v.describe(ui.DISABLED, "") }
 }
 
 @derive(Copy, Eq)
@@ -119,7 +149,11 @@ fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: 
 fn progress(mut v: ui.View<Msg>, w: f32, part: f32, label: str) {
     v.stack("bar", fixed(w, 6.0)) { mut v =>
         v.rect("track", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(RAISE2)), corners: .Capsule }), ..ui.Box.fill() })
-        v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), corners: .Capsule }), ..fixed(w * ui.clamp01(part), 6.0) })
+        let full = w * ui.clamp01(part)
+        v.rect("edge", ui.Box { style: fringe(mut v, 3.0), ..fixed(full, 6.0) })
+        if full > 6.0 {
+            v.row("in", ui.Box { pad: ui.Insets.xy(1.5, 0.0), ..fixed(full, 6.0) }) { mut v => v.rect("done", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 3.0 }), ..ui.Box.fill() }) }
+        }
     }
     v.describe_label(label)
     v.describe_range(part, 0.0, 1.0)

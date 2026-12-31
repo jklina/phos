@@ -85,14 +85,7 @@ priv fn ask(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn big_button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, msg: Msg) {
-    let look = ButtonLook { h: 44.0, size: 15.0, side: 24.0, white: primary }
-    if !primary {
-        button(mut v, key, label, look, msg)
-        return
-    }
-    // White like the light on the right, with the colors at its edges.
-    let edge = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0xff8a3d), to: rgb(0x5f8bff) }), radius: 7.0 })
-    v.row("edge", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(2.0, 0.0), style: edge }) { mut v => button(mut v, key, label, look, msg) }
+    button(mut v, key, label, ButtonLook { h: 44.0, size: 15.0, side: 24.0, primary }, msg)
 }
 
 priv fn headline(s: State, mut v: ui.View<Msg>, title: str) {
@@ -495,15 +488,11 @@ priv fn person_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
     v.describe_label("$name, ${photos_text(n)}")
 }
 
-/// Accent next to the photo; the active one among several also gets a white ring.
-fn chosen_ring(mut v: ui.View<Msg>, ring: bool) {
-    let out = v.style(ui.Style { bg: .Some(rgb(if ring { 0xffffff } else { ACCENT })), radius: 6.0 })
-    let inset = if ring { 0.0 } else { 1.0 }
-    v.col("ring", ui.Box { pad: ui.Insets.all(inset), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: out, ..ui.Box.fill() }) }
-    if ring {
-        let mid = v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 5.0 })
-        v.col("ring2", ui.Box { pad: ui.Insets.all(1.5), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: mid, ..ui.Box.fill() }) }
-    }
+/// The accent around a selected photo. The `active` one, also when it is the only one, has the colors at its left and right.
+fn chosen_ring(mut v: ui.View<Msg>, active: bool) {
+    if active { v.col("edge", ui.Box { pad: ui.Insets.xy(0.0, 1.0), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: fringe(mut v, 6.0), ..ui.Box.fill() }) } }
+    let st = v.style(ui.Style { bg: .Some(rgb(ACCENT)), radius: 5.0 })
+    v.col("ring", ui.Box { pad: ui.Insets.xy(if active { 2.0 } else { 1.0 }, 1.0), ..ui.Box.fill() }) { mut v => v.rect("ring", ui.Box { style: st, ..ui.Box.fill() }) }
 }
 
 /// The round check button in a photo's corner.
@@ -545,7 +534,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     let over = v.hover_within(v.id_at("tile", key.to_u64()))
     v.col_at("tile", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, style: ring(mut v, v.id_at("tile", key.to_u64())) }) { mut v =>
         v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
-            if on { chosen_ring(mut v, many && key == s.active) }
+            if on { chosen_ring(mut v, !many || key == s.active) }
             v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
                 let under = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 3.0 })
                 let dim = v.style(ui.Style { opacity: if s.mark(key).flag is .Reject { 0.4 } else { 1.0 } })

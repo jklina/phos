@@ -6,24 +6,25 @@ Dark and quiet so the photo is the brightest, most colorful thing on screen. All
 
 | Name | Value | Use |
 |---|---|---|
-| bg | `#1a1a1a` | Window, grid, text fields, curve |
-| stage | `#202020` | Behind the large photo |
-| panel | `#262626` | Bars, sidebar, side panels |
-| raise | `#333333` | Buttons, row hover |
-| raise-2 | `#3f3f3f` | Button hover, selected row, selected segment |
-| line | `#393939` | Dividers between sections |
-| well | `#161616` | Histogram, segmented control background |
-| film | `#1d1d1d` | Filmstrip |
-| dialog | `#2b2b2b`, border `#4a4a4a` | Dialogs |
+| bg | `#141414` | Window, grid, text fields, curve |
+| stage | `#191919` | Behind the large photo |
+| panel | `#1f1f1f` | Bars, sidebar, side panels |
+| raise | `#2d2d2d` | Buttons, row hover |
+| raise-2 | `#3a3a3a` | Button hover, selected row, selected segment |
+| line | `#323232` | Dividers between sections |
+| well | `#101010` | Histogram, segmented control background |
+| film | `#171717` | Filmstrip |
+| dialog | `#242424`, border `#444444` | Dialogs |
 | field border | `#5c5c5c` | Text fields and menus |
 | text | `#eeeeee` | Text |
-| muted | `#b0b0b0` | Secondary text |
+| muted | `#adadad` | Secondary text |
 | disabled | `#858585` on `#2b2b2b` | Disabled buttons |
-| accent | `#ff6f4f`, hover `#ff8569` | Selected photo, the one main button, focus ring, progress |
-| on accent | `#1c0a05` | Text on accent |
+| accent | `#f6f3ee`, hover `#ffffff` | Selected photo, the one main button, focus ring, progress |
+| warm, cool | `#ff8a3d`, `#5f8bff` | The left and the right edge of what has the accent, 1.5 to 2 wide, as in the icon |
+| on accent | `#141414` | Text on accent |
 | error | `#ff9c86` | Error text |
 
-Use the accent for nothing else. Pressed toggles (Pick, Compare) are `#eeeeee` with `#161616` text.
+Use the accent for nothing else. Pressed toggles (Pick, Compare) are `raise-2` with a 1.5-point `#d0d0d0` outline and white semibold text, so that they don’t look like the main button.
 
 - Histogram: `#b23a3a`, `#3a9a3a`, `#3a5cc4`, added together where they overlap.
 - Mixer buttons: `#e25454 #e58a3c #dcc63f #55b95a #45bcc0 #4f7fe6 #8f62dc #d256b8`.
@@ -64,10 +65,10 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 
 ## Parts
 
-- **Button:** 32 high, 12 side padding, `raise`. One accent button per area at most. Large (44 high) on Connect only, where the main one is `#f6f3ee` with `#1a1a1a` text and a 2-point edge, `#ff8a3d` on the left to `#5f8bff` on the right.
+- **Button:** 32 high, 12 side padding, `raise`. One accent button per area at most. Large (44 high) on Connect only.
 - **Eclipse:** on Connect, behind the tiles, which are `#242424` where it is dark. The icon’s ring, 82% of the shorter side across. Its light goes around clockwise in 24 seconds, 30 pictures a second; it stands still with Reduce Motion.
 - **Slider:** label left, value right in a 52-wide field, track below. Track 3 high in `#5e5e5e`, filled `#e4e4e4` from zero to the value. Handle 14 across, `#f2f2f2`.
-- **Selected photo:** 3-point accent outline outside the photo. The active one among several gets another 2-point white ring.
+- **Selected photo:** 3-point accent outline outside the photo. Among several, only the active one has the warm and cool edges.
 - **Check button:** 24 circle, 6 from the top left. Shown on hover, and on every selected photo when several are selected. Always shown in the Presets filmstrip.
 - **Focus:** 2-point accent ring, 2 outside. White on photos.
 - **Crop:** 1.5-point white border, thirds at 40% white, outside dimmed with `#161616` at 72%, corner marks 4 thick with a 28 × 28 grab area.
@@ -76,4 +77,4 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 
 ## Pictures
 
-`00-connect` · `01-permission` (macOS draws this one) · `02-denied` · `03-importing` · `04-library` · `05-library-multi` · `06-library-empty` · `07-edit` · `08-edit-curve-compare` · `09-edit-look-toning` · `10-edit-crop` · `11-presets` · `12-export` · `13-shortcuts`
+`00-connect` · `01-permission` (an old mockup; macOS draws this one) · `02-denied` · `03-importing` · `04-library` · `05-library-multi` · `06-library-empty` · `07-edit` · `08-edit-curve-compare` · `09-edit-look-toning` · `10-edit-crop` · `11-presets` · `12-export` · `13-shortcuts`

@@ -92,12 +92,12 @@ priv fn preset_tile(s: State, mut v: ui.View<Msg>, ix: u64) {
         v.on_click(tell_shelf(.Choose { id }))
         if !s.presets[ix].is_built_in() { v.on_right_click(.Open { menu: .Tile { id } }) }
         v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
-            if on { chosen_ring(mut v, false) }
+            if on { chosen_ring(mut v, true) }
             v.col("in", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
                 if s.shelf.tiles.get_view(id) is .Some(image) {
                     v.image_styled("image", ui.Size { w, h }, image, v.style(ui.Style { radius: 3.0 }))
                 } else {
-                    v.rect("wait", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x2c2c2c)), radius: 3.0 }), ..fixed(w, h) })
+                    v.rect("wait", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x262626)), radius: 3.0 }), ..fixed(w, h) })
                 }
                 v.decorative()
             }
