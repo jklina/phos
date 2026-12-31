@@ -22,7 +22,10 @@ pub struct Reach {
 priv fn panels(s: State) -> Vec<ui.Id> {
     let all = ui.Id.root().child("root").child("all")
     let page = all.child("page")
-    if !(s.dialog is .None) { return [all.child("dialog").child("center").child("panel").child("list")] }
+    if !(s.dialog is .None) {
+        let panel = all.child("dialog").child("center").child("panel")
+        return [if s.dialog is .Export { panel.child("both").child("side").child("choices") } else { panel.child("list") }]
+    }
     match s.screen {
         .Library => [page.child("body").child("panes").child("side"), page.child("body").child("side"), page.child("body").child("panes").child("info")]
         .Edit => {

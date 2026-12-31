@@ -20,5 +20,8 @@ uint32_t sl_patch_hold(const uint8_t *rgba, uint32_t w, uint32_t h, const float 
 
 // Draws a whole w by h picture on another thread, one at a time. The image may be dropped right after. done
 // gets NULL when it failed or stopped() said so, and flat YES when the depth light had to be left out.
-void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
+// sl_hold takes the image and its look, as the window may let go of either before the drawing starts.
+@class SLHeld;
+SLHeld *sl_hold(uint32_t image, const sl_recipe *r);
+void sl_draw_whole(SLHeld *held, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
                    BOOL (^stopped)(void), void (^done)(CGImageRef picture, BOOL flat));

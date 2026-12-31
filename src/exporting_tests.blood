@@ -17,7 +17,7 @@ priv fn export_of(n: u32) -> State {
 priv fn hear(mut s: State, kind: u32, run: u32, count: u64, total: u64) { s.apply(NativeEvent { kind, status: run, count, total }) }
 
 test "a picture ending is dropped from a name, other dots stay" {
-    for (name, stem) in [("IMG_2041.HEIC", "IMG_2041"), ("a.b.jpeg", "a.b"), ("St. Ives view", "St. Ives view"), ("Untitled", "Untitled"), (".jpg", ".jpg"), ("v1.25", "v1.25")] {
+    for (name, stem) in [("IMG_2041.HEIC", "IMG_2041"), ("a.b.jpeg", "a.b"), ("lake.jxl", "lake"), ("St. Ives view", "St. Ives view"), ("Untitled", "Untitled"), (".jpg", ".jpg"), ("v1.25", "v1.25")] {
         assert stem_of(name) == stem
     }
     assert split_path("/Users/x/My pics/lake 2.png") == ("/Users/x/My pics", "lake 2")
@@ -141,9 +141,14 @@ test "typing a size changes the other side at once, and letters are left out" {
     let s = previewed_export(1)
     out(mut s, .Type { wide: true, text: "2,048 px" })
     assert s.new_size() == (2048u32, 1252u32) && s.out.typing == .Some((true, "2048")) && s.out.proof.turn == 2
-    // Nothing typed leaves the size as it was.
+    // An emptied field goes back to the size from before, not to the last digit left.
+    out(mut s, .Typed)
+    for text in ["204", "20", "2", ""] { out(mut s, .Type { wide: true, text: text.clone() }) }
+    assert s.new_size() == (2048u32, 1252u32)
+    out(mut s, .Type { wide: true, text: "7" })
+    assert s.new_size().0 == 7
     out(mut s, .Type { wide: true, text: "" })
-    assert s.new_size() == (2048u32, 1252u32) && s.out.proof.turn == 2
+    assert s.new_size() == (2048u32, 1252u32)
     out(mut s, .Typed)
     out(mut s, .Step { wide: false, by: -2 })
     assert s.out.span == .High { px: 1250 } && s.new_size() == (2044u32, 1250u32)
@@ -168,6 +173,7 @@ test "several photos share a long edge, and their files are estimated from the f
     assert s.weight(JPEG) == .Some((15_300.0 * all / 153_000.0).to_u64()) && s.weight(PNG) is .None
     // A width from before means nothing for several.
     s.out.span = .Wide { px: 300 }
+    assert s.out.proof.all == all
     out(mut s, .Stop)
     out(mut s, .Ask)
     assert s.out.span is .Own
@@ -195,6 +201,10 @@ test "the preview keeps the newest pictures and lets go of the rest" {
     out(mut s, .Format { ix: JXL })
     out(mut s, .Lossless)
     assert s.out.exact() && s.out.file_format().lossless == 1 && s.out.ext() == "jxl"
+    // The others are measured as lossless too while JPEG is chosen.
+    out(mut s, .Format { ix: JPEG })
+    assert !s.out.exact() && s.out.file_format().lossless == 1
+    out(mut s, .Format { ix: JXL })
     s.todo = []
     out(mut s, .Stop)
     for image in [5u32, 8, 10] { assert s.todo.contains(Todo.DropImage { image }) }
@@ -237,6 +247,21 @@ test "at 100% a pixel of the file is one of the screen, and dragging stops at th
     out(mut s, .Fit { on: true })
     let room = s.proof_room()
     assert s.proof_stage() is .Some(all) && all.w <= room.w && all.h <= room.h && all.see.w == all.w
+    // All of it in view, so there is nowhere to go, and 100% is where it was.
+    let was = (s.out.proof.x, s.out.proof.y)
+    out(mut s, .Take { line: false })
+    out(mut s, .Drag { dx: 200.0, dy: 50.0 })
+    out(mut s, .Pan { dx: 90.0, dy: 90.0 })
+    out(mut s, .Fit { on: false })
+    assert (s.out.proof.x, s.out.proof.y) == was
+}
+
+test "an edit made while the export dialog is open is in the preview" {
+    let s = previewed_export(1)
+    let e = s.edit_of(s.out.proof.key)
+    e.set(EXPOSURE, 1.0)
+    let _ = s.record([s.out.proof.key], "AI edit", [e])
+    assert s.todo.contains(Todo.ProofMake) && s.out.proof.turn == 2
 }
 
 // ---- the files ----
@@ -361,6 +386,14 @@ test "the preview shows each file as it opens, and says how large all are" {
             }
             assert wait_proof(run).0 == 5
         }
+        // Another edit is drawn again, the same one isn't.
+        e.set(EXPOSURE, 1.0)
+        Native.export_try(run, turn + 1, image, e.recipe(e.geometry(301, 200, false), 0), table, 301, 200, FileFormat {})
+        let (what, _, drawn) = wait_proof(run)
+        assert what == 4 && drawn != 0
+        Native.image_drop(drawn)
+        let (_, _, shown) = wait_proof(run)
+        Native.image_drop(shown)
         Native.image_drop(image)
         Native.export_stop(0)
     }

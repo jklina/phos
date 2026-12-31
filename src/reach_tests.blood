@@ -160,6 +160,22 @@ test "the export dialog by keyboard" {
     assert k.a.s.dialog is .None && k.said().starts_with("Export, button")
 }
 
+test "in the smallest window the export dialog scrolls to what has the keyboard" {
+    let s = some_photos(30)
+    s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
+    let k = Keys.new(s)
+    assert k.to("Export, button")
+    k.key(.Space, ui.Mods {})
+    assert k.to("WebP")
+    k.key(.Space, ui.Mods {})
+    let choices = ui.Id.root().child("root").child("all").child("dialog").child("center").child("panel").child("both").child("side").child("choices")
+    for name in ["Width", "Height", "Original", "Half"] {
+        assert k.to(name) && k.ringed()
+        assert k.w.rect_of(choices) is .Some(area) && k.w.rect_of(k.w.focused()) is .Some(it) && it.y >= area.y && it.y + it.h <= area.y + area.h
+    }
+    assert k.w.scroll_of(choices) > 0.0
+}
+
 test "the curve and the crop by keyboard" {
     let s = at_screen(.Edit)
     s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]

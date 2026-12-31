@@ -46,7 +46,10 @@ pub struct Proof {
     /// The chosen format's file is as chosen now, all of them are, and what was chosen.
     pub fresh: bool = false
     pub done: bool = false
-    pub asked: Option<(u32, u32, FileFormat)> = .None
+    pub asked: Option<(u32, u32, FileFormat, Edit)> = .None
+    /// Pixels of all files together, and the size and longest edge that is for.
+    pub all: f64 = 0.0
+    pub all_of: Option<(Span, u32)> = .None
 
     /// The middle of the part in view, 0-1 across the picture, and where the line is across the view.
     pub x: f64 = 0.5
@@ -98,6 +101,8 @@ pub struct Outbox {
     pub lossless: bool = false
     /// What is being typed for the size, and whether that is the width.
     pub typing: Option<(bool, str)> = .None
+    /// The size from before that, which an emptied field goes back to.
+    pub untyped: Span = .Own
     pub proof: Proof = Proof {}
 
     pub keys: Vec<u32> = []
@@ -124,7 +129,8 @@ pub fn Outbox.ext(o: Outbox) -> str { ENDINGS[o.format] }
 /// Every pixel stays as it is.
 pub fn Outbox.exact(o: Outbox) -> bool { o.format == PNG || (o.lossless && o.format >= WEBP) }
 pub fn Outbox.file_format(o: Outbox) -> FileFormat {
-    FileFormat { kind: o.format.to_u32(), lossless: if o.lossless && o.format >= WEBP { 1 } else { 0 }, quality: (o.quality / 100.0).to_f32() }
+    // Also for JPEG and PNG, which take no notice: the preview measures the others with it.
+    FileFormat { kind: o.format.to_u32(), lossless: if o.lossless { 1 } else { 0 }, quality: (o.quality / 100.0).to_f32() }
 }
 
 /// A picture's size in pixels as this export makes it.
@@ -187,7 +193,7 @@ pub fn megapixels(w: u32, h: u32) -> str {
     "0.${if hundredths < 10 { "0" } else { "" }}$hundredths MP"
 }
 
-priv const PHOTO_EXTS: [str; 24] = ["jpg", "jpeg", "heic", "heif", "hif", "png", "tif", "tiff", "gif", "webp", "avif", "bmp", "jp2", "psd", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw"]
+priv const PHOTO_EXTS: [str; 25] = ["jxl", "jpg", "jpeg", "heic", "heif", "hif", "png", "tif", "tiff", "gif", "webp", "avif", "bmp", "jp2", "psd", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw"]
 
 /// `name` without the ending of a picture file. Other dots belong to the name.
 pub fn stem_of(name: str) -> str {
@@ -306,8 +312,9 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
             let digits = ""
             for c in std.bytes.of_str(text).view_of() { if std.text.is_ascii_digit(c) && digits.len() < 5 { digits.push("${c - '0'}") } }
             let n = std.num.parse_u32(digits) ?? 0
+            if !(s.out.typing is .Some((was, _)) && was == wide) { s.out.untyped = s.out.span }
             s.out.typing = .Some((wide, digits))
-            if n > 0 { s.out.span = s.side_span(wide, n) }
+            s.out.span = if n > 0 { s.side_span(wide, n) } else { s.out.untyped }
             s.prove()
         }
         .Typed => s.out.typing = .None
@@ -395,11 +402,22 @@ pub fn State.sizes_of(s: State, i: u64) -> ((u32, u32), (u32, u32)) {
 }
 
 /// Has the preview made again when something about the files changed.
-priv fn State.prove(mut s: State) {
+fn State.prove(mut s: State) {
     if s.out.proof.image == 0 { return }
+    let of = (s.out.span, most_pixels(s.out.format))
+    if s.out.keys.len() > 1 && s.out.proof.all_of != .Some(of) {
+        // Kept, as there can be thousands and the window asks with every frame.
+        let all = 0.0f64
+        for i in 0..s.out.keys.len() {
+            let (w, h) = s.sizes_of(i).1
+            all += w.to_f64() * h.to_f64()
+        }
+        s.out.proof.all = all
+        s.out.proof.all_of = .Some(of)
+    }
     let (w, h) = s.new_size()
-    let want = (w, h, s.out.file_format())
-    if s.out.proof.asked == .Some(want) { return }
+    let want = (w, h, s.out.file_format(), s.edit_of(s.out.proof.key))
+    if s.out.proof.asked is .Some(was) && was == want { return }
     s.out.proof.asked = .Some(want)
     s.out.proof.turn += 1
     s.out.proof.fresh = false
@@ -454,12 +472,7 @@ pub fn State.weight(s: State, format: u64) -> Option<u64> {
     let one = s.out.proof.bytes[format]
     if one == 0 { return .None }
     if s.out.keys.len() < 2 { return .Some(one) }
-    let all = 0.0f64
-    for i in 0..s.out.keys.len() {
-        let (w, h) = s.sizes_of(i).1
-        all += w.to_f64() * h.to_f64()
-    }
-    .Some((one.to_f64() * all / (s.out.proof.w.to_f64() * s.out.proof.h.to_f64())).to_u64())
+    .Some((one.to_f64() * s.out.proof.all / (s.out.proof.w.to_f64() * s.out.proof.h.to_f64())).to_u64())
 }
 
 /// The dialog's size, with whole points around it so that the preview's pixels are the screen's.
@@ -494,10 +507,10 @@ pub fn State.proof_stage(s: State) -> Option<Stage> {
 
 /// Brings a place in the picture to the middle, as far as its edges allow.
 priv fn State.look_at(mut s: State, x: f64, y: f64) {
+    if s.out.proof.fit { return }  // 100% comes back to where it was
     s.out.proof.x = std.f64.clamp(x, 0.0, 1.0)
     s.out.proof.y = std.f64.clamp(y, 0.0, 1.0)
     let .Some(st) = s.proof_stage() else { return }
-    if s.out.proof.fit { return }  // 100% comes back to where it was
     s.out.proof.x = ((st.see.x + st.see.w / 2.0) / st.w).to_f64()
     s.out.proof.y = ((st.see.y + st.see.h / 2.0) / st.h).to_f64()
 }
