@@ -224,7 +224,8 @@ test "a name from the photos is only kept when it fits them" {
         folded(mut s)
         assert s.events.list[0].title() == "Fruit market" && s.events.list[0].fits("lisbon fruit") && s.todo.contains(.SaveSubject { key: s.events.list[0].id })
         let _ = s.next_subject()
-        s.subject_found(1, "")
+        // Too short to be checked.
+        s.subject_found(1, "TV")
         assert s.events.list[1].title() == "Lisbon, June 2"
         let _ = s.next_subject()
         s.subject_found(1, "Fruit market")

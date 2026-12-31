@@ -709,7 +709,7 @@ pub fn State.subject_found(mut s: State, how: u32, move text: str) {
     if how == 0 {
         s.events.speechless = true
         s.events.asking = 0
-    } else if text.is_empty() || s.sight.broken { s.settle_subject("") } else {
+    } else if text.len() < DESCRIBED_LEAST || s.sight.broken { s.settle_subject("") } else {
         s.events.checking = text.clone()
         if s.sight.knows(text) { s.check_subject() } else { s.todo.push(.ReadText { text: move text }) }
     }
