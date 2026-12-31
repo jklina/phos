@@ -39,6 +39,10 @@ static NSData *exif_block(NSDictionary *exif) {
 
 static int going_on(int percent, const WebPPicture *p) { return !((__bridge BOOL (^)(void))p->user_data)(); }
 
+static NSData *owned(const void *bytes, size_t n) {
+    return [[NSData alloc] initWithBytesNoCopy:(void *)bytes length:n deallocator:^(void *b, NSUInteger _) { WebPFree(b); }];
+}
+
 NSData *sl_webp_of(CGImageRef picture, NSDictionary *exif, float quality, BOOL lossless, BOOL (^stopped)(void)) {
     int w = (int)CGImageGetWidth(picture), h = (int)CGImageGetHeight(picture);
     WebPConfig how;
@@ -52,11 +56,13 @@ NSData *sl_webp_of(CGImageRef picture, NSDictionary *exif, float quality, BOOL l
     p.width = w; p.height = h; p.use_argb = lossless;
     p.writer = WebPMemoryWrite; p.custom_ptr = &to;
     p.progress_hook = going_on; p.user_data = (__bridge void *)stopped;
-    NSData *px = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(picture)));
-    BOOL ok = px && WebPPictureImportRGBX(&p, px.bytes, (int)CGImageGetBytesPerRow(picture)) && WebPEncode(&how, &p);
-    px = nil;
+    // Freed as soon as libwebp has its own copy: a large photo has hundreds of megabytes.
+    CFDataRef px = CGDataProviderCopyData(CGImageGetDataProvider(picture));
+    BOOL ok = px && WebPPictureImportRGBX(&p, CFDataGetBytePtr(px), (int)CGImageGetBytesPerRow(picture));
+    if (px) CFRelease(px);
+    ok = ok && WebPEncode(&how, &p);
     WebPPictureFree(&p);
-    NSData *file = ok ? [[NSData alloc] initWithBytesNoCopy:to.mem length:to.size deallocator:^(void *b, NSUInteger n) { WebPFree(b); }] : nil;
+    NSData *file = ok ? owned(to.mem, to.size) : nil;
     if (!ok) WebPMemoryWriterClear(&to);
     NSData *date = file ? exif_block(exif) : nil;
     if (!date) return file;
@@ -64,20 +70,19 @@ NSData *sl_webp_of(CGImageRef picture, NSDictionary *exif, float quality, BOOL l
     WebPData all = {0};
     ok = mux && WebPMuxSetChunk(mux, "EXIF", &(WebPData){date.bytes, date.length}, 0) == WEBP_MUX_OK && WebPMuxAssemble(mux, &all) == WEBP_MUX_OK;
     WebPMuxDelete(mux);
-    return ok ? [[NSData alloc] initWithBytesNoCopy:(void *)all.bytes length:all.size deallocator:^(void *b, NSUInteger n) { WebPFree(b); }] : nil;
+    return ok ? owned(all.bytes, all.size) : nil;
 }
 
 NSData *sl_jxl_of(CGImageRef picture, NSDictionary *exif, float quality, BOOL lossless) {
     size_t w = CGImageGetWidth(picture), h = CGImageGetHeight(picture), row = CGImageGetBytesPerRow(picture);
-    NSData *px = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(picture)));
-    if (px.length < row * h) return nil;
-    NSMutableData *rgb = [NSMutableData dataWithLength:w * h * 3];
-    uint8_t *to = rgb.mutableBytes;
+    CFDataRef px = CGDataProviderCopyData(CGImageGetDataProvider(picture));
+    uint8_t *rgb = px && (size_t)CFDataGetLength(px) >= row * h ? malloc(w * h * 3) : NULL, *to = rgb;
+    if (!rgb) { if (px) CFRelease(px); return nil; }
     for (size_t y = 0; y < h; y++) {
-        const uint8_t *from = (const uint8_t *)px.bytes + y * row;
+        const uint8_t *from = CFDataGetBytePtr(px) + y * row;
         for (size_t x = 0; x < w; x++, from += 4, to += 3) { to[0] = from[0]; to[1] = from[1]; to[2] = from[2]; }
     }
-    px = nil;
+    CFRelease(px);
     JxlEncoder *enc = JxlEncoderCreate(NULL);
     void *threads = JxlThreadParallelRunnerCreate(NULL, JxlThreadParallelRunnerDefaultNumWorkerThreads());
     JxlBasicInfo info;
@@ -100,7 +105,8 @@ NSData *sl_jxl_of(CGImageRef picture, NSDictionary *exif, float quality, BOOL lo
     // 100 would ask for something only lossless gives. Lossless with the usual effort takes many times as long.
     ok = how && !(lossless ? JxlEncoderSetFrameLossless(how, JXL_TRUE) : JxlEncoderSetFrameDistance(how, MAX(JxlEncoderDistanceFromQuality(quality * 100), .1f)))
         && !JxlEncoderFrameSettingsSetOption(how, JXL_ENC_FRAME_SETTING_EFFORT, lossless ? 4 : 7)
-        && !JxlEncoderAddImageFrame(how, &(JxlPixelFormat){3, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0}, rgb.bytes, rgb.length);
+        && !JxlEncoderAddImageFrame(how, &(JxlPixelFormat){3, JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0}, rgb, w * h * 3);
+    free(rgb);  // libjxl has its own copy
     NSMutableData *out = [NSMutableData dataWithLength:ok ? MAX(w * h / 4, (size_t)4096) : 0];
     size_t used = 0;
     if (ok) {

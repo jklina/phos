@@ -289,7 +289,7 @@ priv fn waiting(s: State, mut v: ui.View<Msg>, room: ui.Size) {
     let (w, h) = s.own_size()
     let box = fit(w.to_f64(), h.to_f64(), ui.Size { w: room.w, h: room.h })
     v.col("center", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => v.stack("photo", fixed(box.w, box.h)) { mut v => picture(s, mut v, p.key, box.w, box.h) } }
-    let text = if p.failed != 0 { "There’s no preview. ${export_error(p.failed)}" } else if p.percent is .Some(n) { "Getting the original from iCloud, $n%" } else { "Opening the photo…" }
+    let text = if p.failed != 0 { "There’s no preview. ${export_error(p.failed)}" } else if p.percent is .Some(n) { cloud_text(n) } else { "Opening the photo…" }
     v.row("tags", ui.Box { justify: .Center, align: .End, pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v => tag(mut v, "t", text) }
 }
 

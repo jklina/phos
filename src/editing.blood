@@ -242,11 +242,10 @@ fn State.record(mut s: State, keys: [u32], label: str, edits: [Edit]) -> Vec<u32
 
 /// Thumbnails, counts and rows follow a changed edit.
 priv fn State.edits_changed(mut s: State, keys: [u32]) {
-    for k in keys {
-        s.pool.renew(k)
-        // An AI app can edit while the export dialog is open.
-        if k == s.out.proof.key { s.prove() }
-    }
+    for k in keys { s.pool.renew(k) }
+    // An AI app can edit while the export dialog is open.
+    s.out.proof.all_of = .None
+    s.prove()
     s.recount()
     s.refresh()
     for k in keys { if k == s.desk.key { s.film_reveal() } }
@@ -481,11 +480,16 @@ pub fn State.stage(s: State) -> Stage {
     let g = s.desk.edit.geometry(a.w, a.h, s.cropping())
     let w = fit_w(room, g) * if s.zoomed() { s.zoom_now() } else { 1.0 }
     let h = w / g.ratio()
+    stage_at(w, h, room, s.desk.pan_x, s.desk.pan_y)
+}
+
+/// A `w` by `h` picture in `room`, with the place `x`, `y` of it (0-1) in the middle as far as its edges allow.
+fn stage_at(w: f32, h: f32, room: ui.Size, x: f64, y: f64) -> Stage {
     let see_w = std.num.min(w, room.w)
     let see_h = std.num.min(h, room.h)
-    let x = std.num.clamp(s.desk.pan_x.to_f32() * w - see_w / 2.0, 0.0, w - see_w)
-    let y = std.num.clamp(s.desk.pan_y.to_f32() * h - see_h / 2.0, 0.0, h - see_h)
-    Stage { w, h, see: ui.Rect.new(x, y, see_w, see_h) }
+    let left = std.num.clamp(x.to_f32() * w - see_w / 2.0, 0.0, w - see_w)
+    let top = std.num.clamp(y.to_f32() * h - see_h / 2.0, 0.0, h - see_h)
+    Stage { w, h, see: ui.Rect.new(left, top, see_w, see_h) }
 }
 
 /// One picture for the engine to draw: `part` of the edited photo at `w` by `h` pixels.

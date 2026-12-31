@@ -27,10 +27,9 @@ pub struct Proof {
     /// The number `Native.export_open` gave, 0 for none, and which `Native.export_try` was the last.
     pub run: u32 = 0
     pub turn: u32 = 0
-    /// The loaded photo, 0 until it is there, and its size. `mended`: with its repairs laid over it.
+    /// The loaded photo, 0 until it is there, and its size.
     pub image: u32 = 0
     pub own: Option<(u32, u32)> = .None
-    pub mended: bool = false
     /// Percent of the original downloaded from iCloud, and why there is no preview, for `export_error`.
     pub percent: Option<u64> = .None
     pub failed: u64 = 0
@@ -121,10 +120,10 @@ pub struct Outbox {
     pub note: str = ""
     pub done: u64 = 0
     pub snags: Vec<Snag> = []
-    /// Every photo has had its turn; `.End` comes next.
-    pub over: bool = false
 }
 
+/// Every photo has had its turn; `.End` comes next.
+pub fn Outbox.over(o: Outbox) -> bool { o.running && o.at >= o.keys.len() }
 pub fn Outbox.ext(o: Outbox) -> str { ENDINGS[o.format] }
 /// Every pixel stays as it is.
 pub fn Outbox.exact(o: Outbox) -> bool { o.format == PNG || (o.lossless && o.format >= WEBP) }
@@ -146,9 +145,11 @@ pub fn State.exportable(s: State) -> Vec<u32> {
 }
 
 /// The picture's own size in whole pixels, with neither side longer than `most`.
-pub fn Geometry.pixels(g: Geometry, most: u32) -> (u32, u32) {
-    let w = std.num.max(std.f64.round(g.w).to_u32(), 1)
-    let h = std.num.max(std.f64.round(g.h).to_u32(), 1)
+pub fn Geometry.pixels(g: Geometry, most: u32) -> (u32, u32) { whole_pixels((g.w, g.h), most) }
+
+priv fn whole_pixels(size: (f64, f64), most: u32) -> (u32, u32) {
+    let w = std.num.max(std.f64.round(size.0).to_u32(), 1)
+    let h = std.num.max(std.f64.round(size.1).to_u32(), 1)
     if std.num.max(w, h) <= most { (w, h) } else { fitted((w, h), .Long { px: most }) }
 }
 
@@ -178,7 +179,7 @@ pub fn fitted(own: (u32, u32), span: Span) -> (u32, u32) {
 /// A file's size, "870 KB" or "4.4 MB".
 pub fn weight_text(bytes: u64) -> str {
     if bytes < 999_500 { return "${std.num.max((bytes + 500) / 1000, 1)} KB" }
-    if bytes >= 9_950_000 { return "${grouped((bytes + 500_000) / 1_000_000)} MB" }
+    if bytes >= 9_950_000 { return size_text(bytes) }
     let tenths = (bytes + 50_000) / 100_000
     "${tenths / 10}.${tenths % 10} MB"
 }
@@ -246,7 +247,7 @@ fn State.export_event(mut s: State, ev: NativeEvent) {
         return
     }
     if ev.kind == EV_PROOF {
-        if ev.count != 0 { s.todo.push(.DropImage { image: ev.count.to_u32() }) }
+        s.drop_later(ev.count.to_u32())
         return
     }
     if !s.out.running || s.out.run == 0 || ev.status != s.out.run {
@@ -259,7 +260,8 @@ fn State.export_event(mut s: State, ev: NativeEvent) {
     } else if ev.kind == EV_EXPORT_READY {
         s.out.percent = .None
         if ev.total >> 32 != 0 && s.out.span is .Own { s.out.note = "Made smaller: 16,384 pixels is the longest edge Phos can save." }
-        s.todo.push(.ExportSave { image: ev.count.to_u32(), w: (ev.total & 0xffff).to_u32(), h: ((ev.total >> 16) & 0xffff).to_u32() })
+        let (w, h) = size_in(ev.total)
+        s.todo.push(.ExportSave { image: ev.count.to_u32(), w, h })
     } else {
         let name = s.out.name.clone()
         let note = std.mem.take(mut s.out.note)
@@ -274,7 +276,7 @@ fn State.export_event(mut s: State, ev: NativeEvent) {
         s.out.at += 1
         s.out.percent = .None
         s.out.run = 0
-        if s.out.at < s.out.keys.len() { s.todo.push(.ExportOpen { key: s.out.keys[s.out.at] }) } else { s.out.over = true }
+        if s.out.at < s.out.keys.len() { s.todo.push(.ExportOpen { key: s.out.keys[s.out.at] }) }
     }
 }
 
@@ -344,21 +346,16 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Stop => {
             if !(s.dialog is .Export) { return }
+            let was = s.out.running
             s.dialog = .None
-            s.end_proof()
-            s.todo.push(.ExportStop)
-            if !s.out.running { return }
-            s.out.running = false
-            s.out.over = false
-            s.out.run = 0
+            s.stop_export()
+            if !was { return }
             s.say(if s.out.done == 0 { "Export cancelled" } else { "Export cancelled after ${s.out.done} of ${photos_text(s.out.keys.len())}" }, mut cmds)
             if s.out.done > 0 { s.toast_show = .Files }
         }
         .End => {
-            if !s.out.running || !s.out.over { return }
-            s.out.running = false
-            s.out.over = false
-            s.todo.push(.ExportStop)
+            if !s.out.over() { return }
+            s.stop_export()
             if s.out.snags.is_empty() {
                 s.dialog = .None
                 s.say("Exported ${if s.out.keys.len() == 1 { s.out.name } else { photos_text(s.out.done) }}", mut cmds)
@@ -371,9 +368,17 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
 
 // ---- the preview ----
 
+/// Ends the export or its preview, whichever there is. The dialog is up to the caller.
+pub fn State.stop_export(mut s: State) {
+    s.end_proof()
+    s.out.running = false
+    s.out.run = 0
+    s.todo.push(.ExportStop)
+}
+
 /// Lets go of the preview.
 pub fn State.end_proof(mut s: State) {
-    for image in [s.out.proof.image, s.out.proof.before, s.out.proof.after] { if image != 0 { s.todo.push(.DropImage { image }) } }
+    for image in [s.out.proof.image, s.out.proof.before, s.out.proof.after] { s.drop_later(image) }
     s.out.proof = Proof {}
 }
 
@@ -397,7 +402,7 @@ pub fn State.sizes_of(s: State, i: u64) -> ((u32, u32), (u32, u32)) {
     let key = s.out.keys[i]
     if key == s.out.proof.key { return (s.own_size(), s.new_size()) }
     let a = s.asset(key) ?? Asset {}
-    let own = s.edit_of(key).geometry(a.w, a.h, false).pixels(most_pixels(s.out.format))
+    let own = whole_pixels(s.size_of(a), most_pixels(s.out.format))
     (own, fitted(own, s.out.span))
 }
 
@@ -425,6 +430,9 @@ fn State.prove(mut s: State) {
     if !s.todo.contains(.ProofMake) { s.todo.push(.ProofMake) }
 }
 
+/// The width and height in an event's number.
+priv fn size_in(n: u64) -> (u32, u32) { ((n & 0xffff).to_u32(), ((n >> 16) & 0xffff).to_u32()) }
+
 priv fn State.drop_later(mut s: State, image: u32) { if image != 0 { s.todo.push(.DropImage { image }) } }
 
 /// A result from `Native` about the preview.
@@ -435,7 +443,7 @@ priv fn State.proof_event(mut s: State, ev: NativeEvent) {
         s.drop_later(s.out.proof.image)
         s.out.proof.percent = .None
         s.out.proof.image = ev.count.to_u32()
-        s.out.proof.own = .Some(((ev.total & 0xffff).to_u32(), ((ev.total >> 16) & 0xffff).to_u32()))
+        s.out.proof.own = .Some(size_in(ev.total))
         s.prove()
     }
     if ev.kind != EV_PROOF { return }
@@ -457,8 +465,9 @@ priv fn State.proof_event(mut s: State, ev: NativeEvent) {
         s.drop_later(s.out.proof.after)
         s.out.proof.before = image
         s.out.proof.after = 0
-        s.out.proof.w = (n & 0xffff).to_u32()
-        s.out.proof.h = ((n >> 16) & 0xffff).to_u32()
+        let (w, h) = size_in(n)
+        s.out.proof.w = w
+        s.out.proof.h = h
         s.out.proof.bytes = [0; 4]
         s.look_at(s.out.proof.x, s.out.proof.y)
     } else if now {
@@ -498,11 +507,7 @@ pub fn State.proof_stage(s: State) -> Option<Stage> {
     if p.fit { k = std.num.min(k, std.num.min(room.w / p.w.to_f32(), room.h / p.h.to_f32())) }
     let w = p.w.to_f32() * k
     let h = p.h.to_f32() * k
-    let see_w = std.num.min(w, room.w)
-    let see_h = std.num.min(h, room.h)
-    let x = std.num.clamp(p.x.to_f32() * w - see_w / 2.0, 0.0, w - see_w)
-    let y = std.num.clamp(p.y.to_f32() * h - see_h / 2.0, 0.0, h - see_h)
-    .Some(Stage { w, h, see: ui.Rect.new(x, y, see_w, see_h) })
+    .Some(stage_at(w, h, room, p.x, p.y))
 }
 
 /// Brings a place in the picture to the middle, as far as its edges allow.
@@ -523,11 +528,7 @@ pub fn State.proof_shot(s: State, which: u64) -> Option<Shot> {
     let .Some(st) = s.proof_stage() else { return .None }
     let image = if which == 1 { s.out.proof.after } else { s.out.proof.before }
     if image == 0 { return .None }
-    if which == 2 {
-        let map = s.proof_map()
-        let w = px(map.w * s.scale)
-        let h = px(map.h * s.scale)
-        return .Some(Shot { image, edit: Edit.new(), whole: false, w, h, part: Tile { w, h } })
-    }
-    .Some(st.shot(image, s.scale))
+    let map = s.proof_map()
+    let shown = if which == 2 { stage_at(map.w, map.h, map, 0.5, 0.5) } else { st }
+    .Some(shown.shot(image, s.scale))
 }
