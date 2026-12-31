@@ -28,38 +28,54 @@ priv fn paeth(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16>
     std.simd.u8x16.select(std.simd.u8x16.min(std.simd.u8x16.min(pa, pb), pc) == std.simd.u8x16.min(pa, pb), ab, c)
 }
 
-/// The five filters of a row, into `out`, and which of them leaves the smallest numbers.
-/// Rows have `lead` bytes in front, all 0 for the pixel left of the first, and 16 to spare.
-@overflow(wrap)
-priv fn filter(now: [u8], up: [u8], n: u64, bpp: u64, mut out: Vec<u8>, room: u64) -> u64 {
-    let sum = [std.simd.u32x4.splat(0); 5]
-    let one = std.simd.u8x16.splat(1)
+/// Filter `f` for 16 bytes, from those left of them, above, and left of the ones above.
+@inline(always) @overflow(wrap)
+priv fn less(f: u64, x: simd<u8, 16>, a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> {
+    if f == 0 { x } else if f == 1 { x - a } else if f == 2 { x - b } else if f == 3 { x - halved(a, b) } else { x - paeth(a, b, c) }
+}
+
+/// Filter `f` of a row into `out`. Rows have `LEAD` bytes in front, all 0 for the pixel left of the first, and
+/// 16 to spare, as `out` has.
+@inline(always) @overflow(wrap)
+priv fn filter(now: [u8], up: [u8], n: u64, bpp: u64, f: u64, mut out: [u8]) {
     let i: u64 = 0
     while i < n {
         let x = std.simd.u8x16.load(now, i + LEAD)
         let a = std.simd.u8x16.load(now, i + LEAD - bpp)
         let b = std.simd.u8x16.load(up, i + LEAD)
         let c = std.simd.u8x16.load(up, i + LEAD - bpp)
-        let r = [x, x - a, x - b, x - halved(a, b), x - paeth(a, b, c)]
-        // Past the end of the row nothing counts.
-        let keep = if i + 16 <= n { one } else {
-            let m = [0u8; 16]
-            for k in 0..n - i { m[k] = 1 }
-            std.simd.u8x16.from_array(m)
-        }
-        for f in 0..5u64 {
-            std.simd.u8x16.store(r[f], mut out[..], f * room + i)
-            sum[f] = std.simd.u8x16.udot(sum[f], size_of(r[f]), keep)
-        }
+        std.simd.u8x16.store(less(f, x, a, b, c), mut out, i)
         i += 16
     }
-    let best: u64 = 0
+}
+
+/// Which filter leaves the smallest numbers.
+@overflow(wrap)
+priv fn best(now: [u8], up: [u8], n: u64, bpp: u64) -> u64 {
+    let sum = [std.simd.u32x4.splat(0); 5]
+    let i: u64 = 0
+    while i < n {
+        let x = std.simd.u8x16.load(now, i + LEAD)
+        let a = std.simd.u8x16.load(now, i + LEAD - bpp)
+        let b = std.simd.u8x16.load(up, i + LEAD)
+        let c = std.simd.u8x16.load(up, i + LEAD - bpp)
+        // Past the end of the row nothing counts.
+        let keep = std.simd.u8x16.splat(1)
+        if i + 16 > n {
+            let m = [0u8; 16]
+            for k in 0..n - i { m[k] = 1 }
+            keep = std.simd.u8x16.from_array(m)
+        }
+        for f in 0..5u64 { sum[f] = std.simd.u8x16.udot(sum[f], size_of(less(f, x, a, b, c)), keep) }
+        i += 16
+    }
+    let found: u64 = 0
     let least = std.u32.MAX
     for f in 0..5u64 {
         let s = std.simd.u32x4.reduce_add(sum[f])
-        if s < least { least = s; best = f }
+        if s < least { least = s; found = f }
     }
-    best
+    found
 }
 
 priv const LEAD: u64 = 16
@@ -104,11 +120,14 @@ priv fn gray(px: [u8], w: u64, y0: u64, y1: u64, stride: u64) -> bool {
     true
 }
 
-priv fn log2_times_16(x: u32) -> u32 {
+/// 64 times the logarithm of `x`, off by less than 2; 0 for 0.
+@inline @overflow(wrap)
+priv fn log2(x: u32) -> u32 {
     if x == 0 { return 0 }
     let n = 31 - x.leading_zeros()
-    // The four bits after the first, nearly straight in between.
-    n * 16 + (((x.to_u64() << 4) >> n) & 15).to_u32()
+    // The part after the point is nearly a parabola.
+    let f = (((x.to_u64() << 12) >> n) & 4095).to_u32()
+    n * 64 + (((f << 6) + 32 + ((f * (4096 - f)) >> 8) * 22 / 16) >> 12)
 }
 
 @inline @overflow(wrap)
@@ -140,70 +159,242 @@ priv fn same(d: [u8], a: u64, b: u64, most: u64) -> u64 {
     n
 }
 
-/// Symbols of one block at most.
-priv const BLOCK: u64 = 32768
+/// A symbol to write is a byte, or a repeat: this bit, the length less 3 in 8 bits, and the distance less 1 in 15.
+priv const MATCH: u32 = 0x8000_0000
 
-/// Packs `d` with Deflate into `b`, without marking the end.
+@inline(always) @overflow(wrap)
+priv fn token(len: u64, far: u64) -> u32 { MATCH | ((len - 3) << 15).to_u32() | (far - 1).to_u32() }
+
+/// Symbols of one block at most.
+priv const BLOCK: u64 = 65536
+/// Repeats further back than this don't exist in Deflate.
+priv const FAR: u64 = 32768
+/// How many earlier places with the same five bytes are tried: with 1 it takes a fifth less time and files are
+/// about 1% larger, with 3 it takes a seventh longer and they are 0.3% smaller.
+priv const TRIES: u64 = 2
+/// A repeat this long is taken without looking for more inside it.
+priv const LONG: u64 = 48
+
+/// Costs in 1/64 bit; `len` is for lengths from 1, which are too short: the first two are too high to be used.
+priv struct Costs { lit: [u32; 256], len: [u32; 258], dist: [u32; 32] }
+
+/// Costs from how often each symbol was used.
+@overflow(wrap)
+priv fn costs(lits: [u32; 286], dists: [u32; 30], mut c: Costs) {
+    let all: u32 = 0
+    for x in lits { all += x }
+    let whole = log2(all)
+    for i in 0..256u64 { c.lit[i] = std.num.max(whole - log2(std.num.max(lits[i], 1)), 64) }
+    c.len[0] = TOO_HIGH; c.len[1] = TOO_HIGH
+    for i in 0..256u64 {
+        let k = len_code(i)
+        c.len[i + 2] = whole - log2(std.num.max(lits[257 + k], 1)) + LEN_MORE[k].to_u32() * 64
+    }
+    all = 0
+    for x in dists { all += x }
+    whole = log2(all)
+    for i in 0..30u64 {
+        c.dist[i] = whole - log2(std.num.max(dists[i], 1)) + if i > 3 { (i.to_u32() / 2 - 1) * 64 } else { 0u32 }
+    }
+}
+
+/// What is needed to find repeats, all as the last 16 bits of a place: the last one with each hash of three and of five
+/// bytes, and for each place the one before with the same hash of five.
+priv struct Seen { three: [u16; 32768], five: [u16; 32768], before: [u16; 32768] }
+
+/// How many of the eight bytes at two places are the same, from the first on.
+@inline(always) @overflow(wrap)
+priv fn alike(a: u64, b: u64) -> u64 { (a ^ b).trailing_zeros() >> 3 }
+
+/// `len` if there is a repeat that far back in Deflate, else 0; `far` is at most 65535.
+@inline(always) @overflow(wrap)
+priv fn if_near(len: u64, far: u64) -> u64 { len & ((((far - 1) & 65535) >> 15) - 1) }
+
+@inline(always) @overflow(wrap)
+priv fn hash3(word: u64) -> u64 { (((word.to_u32() << 8) * 0x9e37_79b1u32) >> 17).to_u64() }
+
+@inline(always) @overflow(wrap)
+priv fn hash5(word: u64) -> u64 { ((word << 24) * 0x9e37_79b1_85eb_ca87u64) >> 49 }
+
+/// Two repeats for each place in `from..to`, 0 where there is none: the nearest, and the longest of the last few.
+/// Mostly without branches, as nobody can foretell them in a photo.
+@overflow(wrap)
+priv fn find(d: [u8], from: u64, to: u64, mut s: Seen, mut near: [u32], mut long: [u32]) {
+    let i = from
+    if i == 0 { near[0] = 0; long[0] = 0; i = 1 }
+    while i < to {
+        let word = std.bytes.load_u64_le(d, i)
+        let h3 = hash3(word)
+        let h5 = hash5(word)
+        // The places are at most 65535 back, so what is there can always be compared.
+        let far = (i - s.three[h3].to_u64()) & 65535
+        let l = std.num.min(if_near(alike(word, std.bytes.load_u64_le(d, i - far)), far), to - i)
+        near[i - from] = token(l, far) & (0 - ((2 - l) >> 63).to_u32())
+        let p = s.five[h5]
+        s.three[h3] = i.to_u16()
+        s.five[h5] = i.to_u16()
+        s.before[i & 32767] = p
+        // The length above the distance, turned around, so that the largest number is the best one.
+        let best: u64 = 0
+        let next = std.bytes.load_u64_le(d, i + 8)
+        for _ in 0..TRIES {
+            far = (i - p.to_u64()) & 65535
+            l = alike(word, std.bytes.load_u64_le(d, i - far))
+            // The next eight count if all of these are the same.
+            l = if_near(l + (alike(next, std.bytes.load_u64_le(d, i - far + 8)) & (0 - (l >> 3))), far)
+            best = std.num.max(best, (l << 16) | (far ^ 65535))
+            p = s.before[p.to_u64() & 32767]
+        }
+        let at = (best & 65535) ^ 65535
+        best = std.num.min(best >> 16, to - i)
+        long[i - from] = token(best, at) & (0 - ((3 - best) >> 63).to_u32())
+        if best < 16 { i += 1; continue }
+        // A long one: see how long each really is.
+        let most = std.num.min(to - i, 258)
+        if most > 16 {
+            p = s.before[i & 32767]
+            for _ in 0..TRIES {
+                far = (i - p.to_u64()) & 65535
+                if far - 1 < FAR && best < most && d[i - far + best] == d[i + best] {
+                    l = same(d, i, i - far, most)
+                    if l > best { best = l; at = far }
+                }
+                p = s.before[p.to_u64() & 32767]
+            }
+        }
+        long[i - from] = token(best, at)
+        i += 1
+        if best >= LONG {
+            // The rest of it is used for the places inside.
+            while best > 3 {
+                best -= 1
+                word = std.bytes.load_u64_le(d, i)
+                h5 = hash5(word)
+                s.three[hash3(word)] = i.to_u16()
+                s.before[i & 32767] = s.five[h5]
+                s.five[h5] = i.to_u16()
+                near[i - from] = 0
+                long[i - from] = token(best, at)
+                i += 1
+            }
+        }
+    }
+}
+
+priv const TOO_HIGH: u32 = 0x4000_0000
+
+/// The cheapest way to write `d`: for each place the symbol to use there. `total` has room for 3 more.
+/// No branches here either.
+@overflow(wrap)
+priv fn choose(d: [u8], c: view Costs, near: [u32], long: [u32], mut total: [u32], mut pick: [u32]) {
+    let i = d.len()
+    total[i] = 0
+    let least: u32 = 0
+    while i > 0 {
+        i -= 1
+        let what = d[i].to_u32()
+        least += c.lit[d[i]]
+        for k in 0..2u64 {
+            let x = if k == 0 { near[i] } else { long[i] }
+            let len = ((x >> 15) & 255).to_u64()
+            let far = c.dist[dist_code((x & 32767).to_u64()) & 31] + (((x >> 31) - 1) & TOO_HIGH)
+            // One and two bytes less, too: what comes next may be better then.
+            for l in 0..if k == 0 { 2u64 } else { 3 } {
+                let t = far + c.len[len + 2 - l] + total[i + len + 3 - l]
+                what = if t < least { x - (l << 15).to_u32() } else { what }
+                least = if t < least { t } else { least }
+            }
+        }
+        total[i] = least
+        pick[i] = what
+    }
+}
+
+/// About how many bits the codes of these symbols take, in 1/64 bit, without the bits that follow some.
+@overflow(wrap)
+priv fn weight(lits: [u32; 286], dists: [u32; 30]) -> u64 {
+    let sum: u64 = 0
+    let all: u32 = 0
+    for x in lits { all += x; sum += x.to_u64() * log2(x).to_u64() }
+    let most = all.to_u64() * log2(all).to_u64()
+    all = 0
+    for x in dists { all += x; sum += x.to_u64() * log2(x).to_u64() }
+    most + all.to_u64() * log2(all).to_u64() - sum
+}
+
+/// Packs `d` without its last 16 bytes with Deflate into `b`, without marking the end.
 @overflow(wrap)
 priv fn squeeze(d: [u8], mut b: codecs.bits.Bits) {
-    let n = d.len()
-    // What a byte costs without a repeat, roughly, in 1/16 bit.
-    let count = [0u32; 256]
-    for x in d { count[x] += 1 }
-    let price = [0u32; 256]
-    let whole = log2_times_16(n.to_u32())
-    for i in 0..256u64 { price[i] = whole - log2_times_16(std.num.max(count[i], 1)) }
-    let last: Vec<u32> = Vec.filled(1u64 << 15, 0u32)
-    let tokens: Vec<u32> = Vec.filled(BLOCK, 0u32)
+    let n = d.len() - 16
+    let s = Seen { three: [0; 32768], five: [0; 32768], before: [0; 32768] }
+    let near: Vec<u32> = Vec.filled(PIECE, 0u32)
+    let long: Vec<u32> = Vec.filled(PIECE, 0u32)
+    let total: Vec<u32> = Vec.filled(PIECE + 4, 0u32)
+    let tokens: Vec<u32> = Vec.filled(BLOCK + PIECE, 0u32)
+    let c = Costs { lit: [0; 256], len: [0; 258], dist: [0; 32] }
+    // The block so far: its symbols, how often each occurs, and what they take.
+    let k: u64 = 0
     let lits = [0u32; 286]
     let dists = [0u32; 30]
-    let k: u64 = 0
-    let i: u64 = 0
-    let missed: u64 = 0
-    while i < n {
-        let take: u64 = 0
-        let from: u64 = 0
-        if i + 8 <= n {
-            let word = std.bytes.load_u32_le(d, i)
-            let slot = ((word * 0x9e37_79b1u32) >> 17).to_u64() & 32767
-            let old = last[slot].to_u64()   // 1 more than the place
-            last[slot] = (i + 1).to_u32()
-            if old != 0 && i + 1 - old <= 32768 && std.bytes.load_u32_le(d, old - 1) == word {
-                take = same(d, i, old - 1, std.num.min(n - i, 258))
-                from = i + 1 - old
-                if take < 24 {
-                    let plain: u32 = 0
-                    for x in d[i..i + take] { plain += price[x] }
-                    // About 11 bits for the two codes, and the distance's own bits.
-                    let bits = 11 + (63 - (from | 3).leading_zeros()) - 1
-                    if plain <= bits.to_u32() * 16 { take = 0 }
+    let size: u64 = 0
+    let from: u64 = 0
+    while from < n {
+        let to = std.num.min(from + PIECE, n)
+        let part: [u8] = d[from..to]
+        find(d, from, to, mut s, mut near[..], mut long[..])
+        let l = [0u32; 286]
+        let f = [0u32; 30]
+        if from == 0 {
+            // A first guess: all bytes by how often they occur, and repeats at about 11 bits and those of the distance.
+            for x in part { l[x] += 1 }
+            let few = std.num.max((part.len() / 64).to_u32(), 1)
+            for i in 257..286u64 { l[i] = few }
+            f = [1; 30]
+            costs(l, f, mut c)
+        }
+        let more = k
+        for again in 0..if from == 0 { 2u64 } else { 1 } {
+            if again != 0 { costs(l, f, mut c) }
+            choose(part, c, near, long, mut total[..], mut tokens[k..])
+            l = [0; 286]
+            f = [0; 30]
+            more = k
+            let i: u64 = 0
+            while i < part.len() {
+                let x = tokens[k + i]
+                tokens[more] = x
+                more += 1
+                if x < 256 { l[x & 255] += 1; i += 1 } else {
+                    let len = ((x >> 15) & 255).to_u64()
+                    l[257 + len_code(len)] += 1
+                    f[dist_code((x & 32767).to_u64())] += 1
+                    i += len + 3
                 }
             }
         }
-        if take != 0 {
-            tokens[k] = 0x8000_0000u32 | ((take - 3) << 15).to_u32() | (from - 1).to_u32()
-            lits[257 + len_code(take - 3)] += 1
-            dists[dist_code(from - 1)] += 1
-            k += 1
-            let end = i + take
-            i += 1
-            while i < end && i + 4 <= n {
-                last[((std.bytes.load_u32_le(d, i) * 0x9e37_79b1u32) >> 17).to_u64() & 32767] = (i + 1).to_u32()
-                i += 2
-            }
-            i = end
-            missed = 0
-        } else {
-            // Where nothing repeats, look less often.
-            missed += 1
-            let step = std.num.min(std.num.min(1 + (missed >> 5), 16), std.num.min(n - i, BLOCK - k))
-            for x in d[i..i + step] { tokens[k] = x.to_u32(); lits[x] += 1; k += 1 }
-            i += step
-        }
-        if k == BLOCK { block(tokens[0..k], mut lits, mut dists, mut b); k = 0 }
+        // Go on with the block, or start a new one if codes of its own save more than they take.
+        let own = weight(l, f)
+        let both = l
+        for i in 0..286u64 { both[i] += lits[i] }
+        let both_far = f
+        for i in 0..30u64 { both_far[i] += dists[i] }
+        let joint = weight(both, both_far)
+        if k != 0 && (more > BLOCK || joint > size + own + CODES) {
+            block(tokens[0..k], mut lits, mut dists, mut b)
+            for i in k..more { tokens[i - k] = tokens[i] }
+            k = more - k
+            lits = l; dists = f; size = own
+        } else { k = more; lits = both; dists = both_far; size = joint }
+        costs(lits, dists, mut c)
+        from = to
     }
     if k != 0 { block(tokens[0..k], mut lits, mut dists, mut b) }
 }
+
+/// Bytes looked at together. The next ones get their costs from what these turned out to be.
+priv const PIECE: u64 = 8192
+/// About what a block's codes take, in 1/64 bit.
+priv const CODES: u64 = 64 * 600
 
 /// One block with codes made for it.
 @overflow(wrap)
@@ -313,27 +504,56 @@ priv fn block(tokens: [u32], mut lits: [u32; 286], mut dists: [u32; 30], mut b: 
 /// A finished chunk, and the check number and size of what is packed in it.
 priv struct Part { chunk: Vec<u8>, adler: u32, size: u64 }
 
-priv fn part(px: [u8], w: u64, y0: u64, y1: u64, stride: u64, bpp: u64, first: bool, last: bool) -> Part {
+/// The bytes to pack for rows `y0` to `y1`, each after the number of its filter: `way`, or for 5 the one that leaves the
+/// smallest numbers in each row. Sixteen more bytes follow.
+@overflow(wrap)
+priv fn filtered(px: [u8], w: u64, y0: u64, y1: u64, stride: u64, bpp: u64, way: u64) -> Vec<u8> {
     let n = w * bpp
-    let raw: Vec<u8> = Vec.filled((n + 1) * (y1 - y0), 0u8)
+    let raw: Vec<u8> = Vec.filled((n + 1) * (y1 - y0) + 32, 0u8)
     let now: Vec<u8> = Vec.filled(LEAD + n + 32, 0u8)
     let up: Vec<u8> = Vec.filled(LEAD + n + 32, 0u8)
-    let room = n + 32
-    let tries: Vec<u8> = Vec.filled(room * 5, 0u8)
     if y0 > 0 { pack(px[(y0 - 1) * stride..(y0 - 1) * stride + w * 4], w, bpp, mut up[LEAD..]) }
     for y in y0..y1 {
         pack(px[y * stride..y * stride + w * 4], w, bpp, mut now[LEAD..])
-        let f = filter(now, up, n, bpp, mut tries, room)
+        let f = if way < 5 { way } else { best(now, up, n, bpp) }
         let at = (y - y0) * (n + 1)
         raw[at] = f.to_u8()
-        let _ = std.slice.copy_from(mut raw[at + 1..at + 1 + n], tries[f * room..f * room + n])
+        // A loop of its own for each.
+        if f == 0 { filter(now, up, n, bpp, 0, mut raw[at + 1..]) }
+        else if f == 1 { filter(now, up, n, bpp, 1, mut raw[at + 1..]) }
+        else if f == 2 { filter(now, up, n, bpp, 2, mut raw[at + 1..]) }
+        else if f == 3 { filter(now, up, n, bpp, 3, mut raw[at + 1..]) }
+        else { filter(now, up, n, bpp, 4, mut raw[at + 1..]) }
         std.mem.swap(mut now, mut up)
     }
+    raw.truncate((n + 1) * (y1 - y0))
+    raw.push_bytes([0; 16])
+    raw
+}
+
+/// The filters tried for each part: the smallest numbers, or one for all rows. The same one everywhere keeps repeats
+/// alive, above all in photos that were JPEGs.
+priv const WAYS: [u64; 3] = [5, 2, 3]
+/// Bytes that are packed to see which way is best.
+priv const SAMPLE: u64 = 16384
+
+priv fn part(px: [u8], w: u64, y0: u64, y1: u64, stride: u64, bpp: u64, first: bool, last: bool) -> Part {
+    let way: u64 = 5
+    let least = std.u64.MAX
+    let some = std.num.min(SAMPLE / (w * bpp + 1) + 1, y1 - y0)
+    let y = (y0 + y1 - some) / 2
+    for f in WAYS {
+        let b = codecs.bits.Bits.new(SAMPLE)
+        squeeze(filtered(px, w, y, y + some, stride, bpp, f), mut b)
+        if b.len() < least { least = b.len(); way = f }
+    }
+    let raw = filtered(px, w, y0, y1, stride, bpp, way)
     let b = codecs.bits.Bits.new(raw.len() * 5 / 8 + 1024)
     b.bytes([0, 0, 0, 0, 'I', 'D', 'A', 'T'])
     if first { b.bytes([0x78, 0x5e]) }
     let head = b.at
     squeeze(raw, mut b)
+    raw.truncate(raw.len() - 16)
     // An empty stored block, so that the next part starts at a whole byte.
     b.room(64)
     b.put(if last { 1u64 } else { 0 }, 3)
@@ -389,10 +609,17 @@ pub fn encode(px: [u8], w: u32, h: u32, stride: u64, exif: [u8]) -> Vec<u8>
         for ok in oks { is_gray = is_gray && ok }
     } else { is_gray = false }
     let bpp: u64 = if is_gray { 1 } else { 3 }
-    let rows = std.num.max(SIZE / (width * bpp + 1), 1)
-    let n = (high + rows - 1) / rows
+    // Large parts pack better; the last ones are smaller, so that all cores are done at about the same time.
+    let cuts: Vec<u64> = [0]
+    let y: u64 = 0
+    while y < high {
+        let size = std.num.clamp((high - y) * (width * bpp + 1) / 24, SIZE / 3, SIZE)
+        y = std.num.min(y + size / (width * bpp + 1) + 1, high)
+        cuts.push(y)
+    }
+    let n = cuts.len() - 1
     let parts = std.tasks.for_n_bounded(n, cores) { i =>
-        let p = part(px, width, i * rows, std.num.min((i + 1) * rows, high), stride, bpp, i == 0, i + 1 == n)
+        let p = part(px, width, cuts[i], cuts[i + 1], stride, bpp, i == 0, i + 1 == n)
         if i + 1 < n { close(mut p.chunk) }
         p
     }
@@ -429,5 +656,6 @@ pub fn encode(px: [u8], w: u32, h: u32, stride: u64, exif: [u8]) -> Vec<u8>
     out
 }
 
-/// About how many bytes one part packs.
-priv const SIZE: u64 = 400_000
+/// About how many bytes a large part packs.
+priv const SIZE: u64 = 800_000
+

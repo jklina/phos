@@ -59,6 +59,23 @@ test "JPEG and lossy WebP stay close, and closer at a higher quality" {
     }
 }
 
+test "PNG keeps every pixel where a lot repeats, in many parts" {
+    provide { std.tasks.PoolTasks } {
+        // Long runs, repeats of all lengths and distances, and noise, in bands and in columns.
+        let px: Vec<u8> = []
+        let seed: u32 = 7
+        for y in 0..1100u64 { for x in 0..800u64 {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345)
+            let kind = (y / 90 + x / 270) % 4
+            let v = if kind == 0 { 200u64 } else if kind == 1 { (x % (y / 7 + 1)) * 5 } else if kind == 2 { (seed >> 16).to_u64() } else { x * x / 99 + (seed >> 30).to_u64() }
+            px.push(v.to_u8()); px.push((v / 2).to_u8()); px.push((v + y / 50).to_u8()); px.push(255)
+        } }
+        let file = codecs.png.encode(px, 800, 1100, 3200, [])
+        assert off(file, 800, 1100, px)? == 0.0
+        assert file.len() < px.len() / 2
+    }
+}
+
 test "rows can have more bytes than pixels" {
     provide { std.tasks.PoolTasks } {
         let px = picture(40, 30, false)
