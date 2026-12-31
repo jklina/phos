@@ -1,6 +1,6 @@
-/// What AI apps can ask Safelight for. Each request names a tool from `src/helper.blood` and becomes an
+/// What AI apps can ask Phos for. Each request names a tool from `src/helper.blood` and becomes an
 /// `Answer`; everything is checked before anything is changed.
-namespace safelight
+namespace phos
 
 pub enum Answer {
     Say { text: str }
@@ -179,7 +179,7 @@ pub fn State.answer(mut s: State, app: str, tool: str, args: std.json.Value, at:
                 .Say { text: s.edits_json(k) }
             }
             "edit_photos" => .Say { text: s.edit_photos(app, args, at)? }
-            _ => .Bad { why: "Safelight has no tool called \"$tool\"." }
+            _ => .Bad { why: "Phos has no tool called \"$tool\"." }
         }
     } catch { Bad.Because { why } => .Bad { why } }
 }
@@ -191,7 +191,7 @@ priv fn State.overview(s: State) -> str needs { Native } {
     let to = if n == 0 { "" } else { taken(mine[mine.len() - 1]) }
     let tags: Vec<Album> = []
     for t in s.tags { if !t.keys.is_empty() { tags.push(Album { id: t.id, title: t.title.clone(), keys: t.keys.clone(), hidden: t.hidden }) } }
-    "{\"photos\":${n - std.num.min(s.archive, n)},\"archived\":${s.archive},\"oldest\":${quoted(from)},\"newest\":${quoted(to)},\"favorites\":${s.favorites},\"edited\":${s.edited},\"picks\":${s.picks},\"rejected\":${s.rejected},\"tags\":${albums_json(tags)},\"safelight_albums\":${albums_json(s.own)},\"apple_photos_albums_read_only\":${albums_json(s.albums)}}"
+    "{\"photos\":${n - std.num.min(s.archive, n)},\"archived\":${s.archive},\"oldest\":${quoted(from)},\"newest\":${quoted(to)},\"favorites\":${s.favorites},\"edited\":${s.edited},\"picks\":${s.picks},\"rejected\":${s.rejected},\"tags\":${albums_json(tags)},\"phos_albums\":${albums_json(s.own)},\"apple_photos_albums_read_only\":${albums_json(s.albums)}}"
 }
 
 /// The photos in the album called `name`, wherever it is.
@@ -283,7 +283,7 @@ priv fn State.find_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         photos.push(s.photo_json(hits[i]))
     }
     if end > offset { s.list_act(at, app) }
-    let note = if s.names_busy && !query.is_empty() { "\"note\":\"Safelight is still reading filenames, so some matches may be missing.\"," } else if !alike.is_empty() && s.sight.left > 0 { "\"note\":\"Safelight hasn't looked at ${s.sight.left} of the photos yet, so some matches may be missing.\"," } else { "" }
+    let note = if s.names_busy && !query.is_empty() { "\"note\":\"Phos is still reading filenames, so some matches may be missing.\"," } else if !alike.is_empty() && s.sight.left > 0 { "\"note\":\"Phos hasn't looked at ${s.sight.left} of the photos yet, so some matches may be missing.\"," } else { "" }
     "{\"total\":${hits.len()},\"offset\":$offset,$note\"photos\":[\n$photos]}"
 }
 
@@ -389,8 +389,8 @@ priv fn State.organize_album(mut s: State, app: str, v: std.json.Value, at: i64)
     let changes: Vec<Change> = []
     let made = id == 0
     if made {
-        for a in s.albums { if a.fold == folded { fail Bad.Because { why: "\"$title\" is an album in Apple Photos, which Safelight can’t change. Use another name to make a Safelight album." } } }
-        if !remove.is_empty() { fail Bad.Because { why: "There is no Safelight album called \"$title\"." } }
+        for a in s.albums { if a.fold == folded { fail Bad.Because { why: "\"$title\" is an album in Apple Photos, which Phos can’t change. Use another name to make a Phos album." } } }
+        if !remove.is_empty() { fail Bad.Because { why: "There is no Phos album called \"$title\"." } }
         id = s.next_album()
         s.todo.push(.SaveAlbum { id, title: title.clone(), kind: 0 })
         s.own.push(Album { id, title: title.clone(), keys: [], fold: folded })
@@ -559,13 +559,13 @@ priv fn crop_in(v: std.json.Value) -> Option<Crop> fails { Bad } {
 }
 
 /// What the user gives an AI app to connect it. It names no app, as each has its own way to add an MCP server.
-/// `program` is the full path of `safelight-mcp`.
+/// `program` is the full path of `phos-mcp`.
 pub fn connect_prompt(program: str) -> str {
     let path = std.json.encode(program)
-    "Please connect yourself to Safelight, the photo editor on this Mac, so you can help me with my photos.
+    "Please connect yourself to Phos, the photo editor on this Mac, so you can help me with my photos.
 
-Safelight has a local MCP server that runs over stdio:
-- Name: safelight
+Phos has a local MCP server that runs over stdio:
+- Name: phos
 - Command: $program
 - Arguments: none
 - Environment variables: none
@@ -574,17 +574,17 @@ In many apps the entry in the MCP settings looks like this:
 
 {
   \"mcpServers\": {
-    \"safelight\": {
+    \"phos\": {
       \"command\": $path,
       \"args\": []
     }
   }
 }
 
-1. Add it the way the app you run in does it, with its own command or settings file if that is different. Make it available everywhere, not only in this project, and keep the servers that are already there. If a server called safelight is there already, update its path.
+1. Add it the way the app you run in does it, with its own command or settings file if that is different. Make it available everywhere, not only in this project, and keep the servers that are already there. If a server called phos is there already, update its path.
 2. If you can’t change the settings yourself, tell me step by step where to add it. If this app can’t use local MCP servers, say so.
 3. Tell me if I have to restart the app or start a new chat before it works.
 
-Once you are connected, call library_overview and tell me in a few lines what is in my library and what you can do with it. Don’t change any photos until I ask you to. If Safelight says AI access is off, tell me: I turn it on in Safelight, under AI access.
+Once you are connected, call library_overview and tell me in a few lines what is in my library and what you can do with it. Don’t change any photos until I ask you to. If Phos says AI access is off, tell me: I turn it on in Phos, under AI access.
 "
 }

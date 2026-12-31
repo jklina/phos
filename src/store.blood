@@ -1,6 +1,6 @@
-/// What Safelight remembers, in its own SQLite file. Photos are known here by their Photos
+/// What Phos remembers, in its own SQLite file. Photos are known here by their Photos
 /// `localIdentifier`. Every change is one transaction, on disk before the call returns.
-namespace safelight
+namespace phos
 
 /// What the user said about one photo. `favorite` is 0 to follow Photos, 1 for yes, 2 for no.
 /// Archived photos only show in the archive; in Photos nothing changes.
@@ -138,7 +138,7 @@ pub fn Store.drop_album(mut s: Store, id: u32) needs { std.sys.Fs } fails { bsql
     })?
 }
 
-/// Titles given in Safelight.
+/// Titles given in Phos.
 pub fn Store.titles(mut s: Store) -> Vec<SavedName> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = s.db.query("SELECT photo, title FROM title")?
     [SavedName { photo: text_at(r, 0), name: text_at(r, 1) } for r in rows.rows]

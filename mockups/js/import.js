@@ -69,8 +69,8 @@
     skip(['ColorGradeShadowLum', 'ColorGradeMidtoneLum', 'ColorGradeHighlightLum', 'ColorGradeGlobalLum'].some(on), 'color grading brightness');
     skip(Object.keys(nodes).some((k) => /Corrections$/.test(k) && li(k).length + nodes[k].children.length), 'masks');
     skip(nodes.Look || s.RGBTable, 'the Adobe profile'); skip(s.LensProfileEnable === '1', 'lens correction');
-    if (!used) throw Error(s.PresetType === 'Look' || s.RGBTable ? 'It is an Adobe profile, not a preset. Only presets can be imported.' : 'It has no settings Safelight can use. It may be from an older Lightroom version.');
-    if (!Object.keys(p).length && !curve) throw Error(skipped.length ? `It only changes things Safelight doesn’t support yet: ${skipped.join(', ')}.` : 'It doesn’t change anything.');
+    if (!used) throw Error(s.PresetType === 'Look' || s.RGBTable ? 'It is an Adobe profile, not a preset. Only presets can be imported.' : 'It has no settings Phos can use. It may be from an older Lightroom version.');
+    if (!Object.keys(p).length && !curve) throw Error(skipped.length ? `It only changes things Phos doesn’t support yet: ${skipped.join(', ')}.` : 'It doesn’t change anything.');
     return { name: li('Name')[0] || (typeof s.Name === 'string' ? s.Name : ''), p, curve, skipped };
   }
   window.Importer = { parseCube, parseXmp };

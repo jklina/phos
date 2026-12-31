@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn word_list() -> Words needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { Words.new(std.sys.Fs.read_text("native/search-model/Search-merges.txt")?) }
 

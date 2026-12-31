@@ -1,6 +1,6 @@
 #!/bin/sh
 # Downloads the large model for the Repair tool, FLUX.2 klein 4B (Apache 2.0), about 7.9 GB, checks it and
-# puts it where Safelight looks: ~/Library/Application Support/Safelight/fill-model/.
+# puts it where Phos looks: ~/Library/Application Support/Safelight/fill-model/.
 #   scripts/get-fill-model.sh [FOLDER]   take the files from FOLDER, laid out as they come, when they are there
 set -eu
 cd "$(dirname "$0")/.."

@@ -1,6 +1,6 @@
 /// For the keyboard, VoiceOver and the menu bar: keeping the focused control in view, what is said
 /// aloud, and what each menu item does.
-namespace safelight
+namespace phos
 
 // ---- focus ----
 
@@ -101,7 +101,7 @@ pub fn State.news(s: State, mut was: Said) -> str {
 
 // ---- the menu bar ----
 
-/// Items are numbered from 1, the same as in `sl_menu_bar` in `native/safelight.m`.
+/// Items are numbered from 1, the same as in `sl_menu_bar` in `native/phos.m`.
 pub const MENU_ITEMS: u32 = 39
 
 /// What a menu item does right now, or none when it's grayed out.

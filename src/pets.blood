@@ -4,7 +4,7 @@
 ///
 /// An animal the user confirmed has `Face.sure`. One that was added has not, isn't saved, and is found again at
 /// each launch; it never counts as an example.
-namespace safelight
+namespace phos
 
 pub const PET_MODEL: str = "pets-1"
 /// What `Face.good` is for a dog; a cat is 0.
@@ -433,7 +433,7 @@ fn State.pet_note(s: State, id: u32) -> str {
     let x = s.pets.list[i]
     if x.like != 0 && x.told >= ENOUGH { "Looks much like ${s.pets.name(x.like)}, so none are added for you." }
         else if x.adds() { if x.added == 0 { "No clear matches yet. New ones are added for you." } else { "Clear matches are added for you." } }
-        else if x.told >= ENOUGH { "Safelight can add clear matches now." }
+        else if x.told >= ENOUGH { "Phos can add clear matches now." }
         else if s.pets.guesses.is_empty() { "No other photos look like this pet." }
         else { "Confirm ${ENOUGH - x.told} more to have clear matches added." }
 }

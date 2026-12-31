@@ -1,5 +1,5 @@
 Pet.mlmodelc is DINOv2 (small) by Meta, https://huggingface.co/facebook/dinov2-small, trained further for
-Safelight to tell cats and dogs apart (changed: the last five layers, a new last step, 8-bit numbers). DINOv2 is
+Phos to tell cats and dogs apart (changed: the last five layers, a new last step, 8-bit numbers). DINOv2 is
 under this license. The photos it was trained on:
 - Cat Individual Images by Tzu-Yuan Lin, https://www.kaggle.com/datasets/timost1234/cat-individuals, CC BY 4.0
 - DogFaceNet by Guillaume Mougeot, Dewei Li and Shuai Jia, https://github.com/GuillaumeMougeot/DogFaceNet,

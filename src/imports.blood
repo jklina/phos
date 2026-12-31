@@ -1,6 +1,6 @@
 /// Reads `.cube` LUTs and Lightroom `.xmp` presets. The rules and messages are in `docs/import.md`.
 /// Files come from anywhere, so nothing in them is trusted: sizes are checked against what is there.
-namespace safelight
+namespace phos
 
 /// Why a file can't be used, in words for the user.
 pub enum Refused { Because { why: str } }
@@ -10,7 +10,7 @@ pub enum Refused { Because { why: str } }
 @derive(Eq, Show)
 pub struct Table { pub dims: u32, pub n: u32, pub range: Vec<f32>, pub rgb: Vec<f32> }
 
-/// A Lightroom preset. `name` may be empty; `left_out` names what Safelight can't do.
+/// A Lightroom preset. `name` may be empty; `left_out` names what Phos can't do.
 pub struct Found { pub name: str, pub edit: Edit, pub left_out: Vec<str> }
 
 pub const FILE_MAX: u64 = 80_000_000
@@ -294,11 +294,11 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
 
     if !used {
         if profile || s.text("PresetType") == "Look" { fail .Because { why: "It is an Adobe profile, not a preset. Only presets can be imported." } }
-        fail .Because { why: "It has no settings Safelight can use. It may be from an older Lightroom version." }
+        fail .Because { why: "It has no settings Phos can use. It may be from an older Lightroom version." }
     }
     if e.is_plain() {
         if out.is_empty() { fail .Because { why: "It doesn’t change anything." } }
-        fail .Because { why: "It only changes things Safelight doesn’t support yet: ${joined(out)}." }
+        fail .Because { why: "It only changes things Phos doesn’t support yet: ${joined(out)}." }
     }
     let name = s.text("Name")
     if s.lists.get_view("Name") is .Some(l) && !l.is_empty() && !l[0].is_empty() { name = l[0].clone() }

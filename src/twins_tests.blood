@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 /// A picture of its own for each `seed`, `more` lighter in one place.
 priv fn shades(seed: u64, more: u8) -> Vec<u8> {

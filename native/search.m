@@ -7,7 +7,7 @@
 #include <math.h>
 #include <os/lock.h>
 #include <stdatomic.h>
-#include "safelight.h"
+#include "phos.h"
 #import "library.h"
 #import "shared.h"
 
@@ -66,7 +66,7 @@ static void setup(void) {
         g_text = [NSMutableArray new];
         g_work = [NSOperationQueue new];
         g_work.qualityOfService = NSQualityOfServiceUtility;
-        g_text_q = sl_queue("safelight.text", QOS_CLASS_USER_INITIATED);
+        g_text_q = sl_queue("phos.text", QOS_CLASS_USER_INITIATED);
         for (NSString *name in @[NSProcessInfoThermalStateDidChangeNotification, NSProcessInfoPowerStateDidChangeNotification])
             [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) { adjust(); }];
         adjust();

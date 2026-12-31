@@ -3,7 +3,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
-#include "safelight.h"
+#include "phos.h"
 
 #define MAX_SIDE 16384  // the largest picture the graphics chip takes
 

@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn desk_of(n: u32) -> State {
     let s = photos_for_edit(n)

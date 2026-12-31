@@ -6,7 +6,7 @@
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #include <os/lock.h>
-#include "safelight.h"
+#include "phos.h"
 #import "render.h"
 #import "depth.h"
 #import "shared.h"
@@ -816,8 +816,8 @@ uint32_t sl_depth_want(uint32_t image, uint32_t soon) {
     static dispatch_once_t once;
     static dispatch_queue_t first, later;
     dispatch_once(&once, ^{
-        first = sl_queue("safelight.depth", QOS_CLASS_USER_INITIATED);
-        later = sl_queue("safelight.depth.thumbs", QOS_CLASS_UTILITY);
+        first = sl_queue("phos.depth", QOS_CLASS_USER_INITIATED);
+        later = sl_queue("phos.depth.thumbs", QOS_CLASS_UTILITY);
     });
     SLPhoto *p = ready() ? held(image, SLPhoto.class) : nil;
     if (!p) return SL_DEPTH_NONE;
@@ -973,7 +973,7 @@ void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint6
                    BOOL (^stopped)(void), void (^done)(CGImageRef, BOOL)) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
-    dispatch_once(&once, ^{ q = sl_queue("safelight.export", QOS_CLASS_USER_INITIATED); });
+    dispatch_once(&once, ^{ q = sl_queue("phos.export", QOS_CLASS_USER_INITIATED); });
     // Taken now, as the window may let go of either while this one waits.
     __block SLPhoto *img = ready() ? held(image, SLPhoto.class) : nil;
     SLLook *l = img ? look_of(r) : nil;

@@ -1,9 +1,9 @@
 // swift-tools-version: 6.0
-// safelight-fill: runs FLUX.2 klein 4B for the Repair tool. See docs/image-pipeline.md, "Repairs".
+// phos-fill: runs FLUX.2 klein 4B for the Repair tool. See docs/image-pipeline.md, "Repairs".
 import PackageDescription
 
 let package = Package(
-    name: "safelight-fill",
+    name: "phos-fill",
     platforms: [.macOS(.v15)],
     dependencies: [
         // Pinned: the model's code (MIT) and Apple's MLX under it (MIT).
@@ -12,7 +12,7 @@ let package = Package(
     ],
     targets: [
         .executableTarget(
-            name: "safelight-fill",
+            name: "phos-fill",
             dependencies: [
                 .product(name: "Flux2Core", package: "flux-2-swift-mlx"),
                 .product(name: "MLX", package: "mlx-swift"),

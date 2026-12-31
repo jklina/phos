@@ -1,5 +1,5 @@
 /// The Presets screen: the list of tiles, the large preview, and applying to the chosen photos.
-namespace safelight
+namespace phos
 
 fn presets_screen(s: State, mut v: ui.View<Msg>) {
     v.row("presets", ui.Box.fill()) { mut v =>

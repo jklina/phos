@@ -1,6 +1,6 @@
 /// Who is in the photos. Faces are found and turned into numbers in native/faces.m; here the ones that point
 /// the same way are put together as one person, whom the user can name. AI apps have no way here.
-namespace safelight
+namespace phos
 
 pub const FACE_MODEL: str = "auraface-1"
 

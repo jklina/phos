@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 /// The Repair tool open on a photo of 1200 by 800 whose picture is there.
 priv fn mender() -> State {
@@ -189,7 +189,7 @@ test "a real repair takes the thing away, only there, and at any size" {
         assert px[mid].to_i64() - px[mid + 1].to_i64() < 40
         assert std.f64.abs(px[mid].to_f64() - whole[middle].to_f64()) < 12.0
         // And in a saved file.
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let run = Native.export_open(998)

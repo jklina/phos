@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn roll(n: u32) -> State {
     let s = State { access: .Allowed }
@@ -177,7 +177,7 @@ test "every setting has its own name for AI apps" {
 
 test "titles, the archive and what AI apps did are kept, and older databases gain the columns" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = "${std.r#test.TempDir.path(tmp)}/old.sqlite"
         {

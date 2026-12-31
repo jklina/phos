@@ -7,7 +7,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <ImageIO/ImageIO.h>
 #include <pthread.h>
-#include "safelight.h"
+#include "phos.h"
 #import "render.h"
 #import "repair.h"
 #import "shared.h"
@@ -24,7 +24,7 @@ static BOOL g_no_gpu;    // it failed there
 static dispatch_queue_t queue(void) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
-    dispatch_once(&once, ^{ q = sl_queue("safelight.repair", QOS_CLASS_USER_INITIATED); });
+    dispatch_once(&once, ^{ q = sl_queue("phos.repair", QOS_CLASS_USER_INITIATED); });
     return q;
 }
 

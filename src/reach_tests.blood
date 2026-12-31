@@ -1,5 +1,5 @@
 /// Everything by keyboard, and what VoiceOver is told.
-namespace safelight
+namespace phos
 
 /// The app, and a message to handle in place of the next one.
 priv struct Held { s: State, next: Option<Msg> = .None }

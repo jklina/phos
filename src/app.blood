@@ -1,6 +1,6 @@
-/// Safelight's state and what each message does to it. Pure: anything that needs macOS is left as
+/// Phos's state and what each message does to it. Pure: anything that needs macOS is left as
 /// a `Todo` for `main.blood`.
-namespace safelight
+namespace phos
 
 /// Opening and smallest window sizes, from `docs/design.md`.
 pub const WINDOW_W: f32 = 1360.0
@@ -41,9 +41,9 @@ pub enum Source {
     Similar
     /// What Photos says is a screenshot, those that look accidental first.
     Screenshots
-    /// An album in Photos, which Safelight can only show.
+    /// An album in Photos, which Phos can only show.
     Album { id: u32 }
-    /// An album made in Safelight.
+    /// An album made in Phos.
     Own { id: u32 }
     Tag { id: u32 }
     /// Everyone in the photos, and the photos of one of them.
@@ -318,7 +318,7 @@ pub struct State {
     pub marks: Vec<Mark> = []
     /// Folded filenames by key; empty until read.
     pub names: Vec<str> = []
-    /// Safelight's own albums, in the order they were made.
+    /// Phos's own albums, in the order they were made.
     pub own: Vec<Album> = []
     pub tags: Vec<Album> = []
     pub people: People = People {}
@@ -334,7 +334,7 @@ pub struct State {
     /// A message from outside `on`, until `Msg.Say` shows it.
     pub to_say: str = ""
 
-    /// AI apps may use Safelight, and what they did, oldest first.
+    /// AI apps may use Phos, and what they did, oldest first.
     pub ai: bool = false
     pub ai_trouble: str = ""
     /// What to type to connect one.
@@ -421,7 +421,7 @@ pub fn State.grid_h(s: State) -> f32 {
 
 /// The quiet line above the grid.
 pub fn State.note(s: State) -> str {
-    if s.source is .Archived { "Hidden everywhere else in Safelight, still in Apple Photos. Deleted ones stay in Recently Deleted there for about 30 days." }
+    if s.source is .Archived { "Hidden everywhere else in Phos, still in Apple Photos. Deleted ones stay in Recently Deleted there for about 30 days." }
         else if s.source is .Duplicates { if s.shown.is_empty() { "" } else { "The same picture more than once. The one to keep comes first." } }
         else if s.source is .Similar { if s.shown.is_empty() { "" } else { "Taken close together. Select the ones to keep in a row." } }
         else if s.source is .Screenshots { s.stray_note() }
@@ -429,7 +429,7 @@ pub fn State.note(s: State) -> str {
         else if s.source is .Pets { "To add a pet, select a few photos of it and give it a name." }
         else if s.source is .Animals { "Select a few photos of one pet, the more different the better." }
         else if s.source is .Pet { .. } { s.pet_note(s.pet()) }
-        else if s.source is .Added { .. } { "Safelight added these. Select right or wrong ones, and say so." }
+        else if s.source is .Added { .. } { "Phos added these. Select right or wrong ones, and say so." }
         else if s.source is .Guesses { .. } { "Best guesses first. Select the right ones, or the wrong ones, and say so." }
         else if s.source is .People && s.people.hidden > 0 { if s.people.hiding { "These are hidden." } else if s.people.hidden == 1 { "1 person is hidden." } else { "${grouped(s.people.hidden)} people are hidden." } }
         else if s.access is .Limited { "Showing only the photos you allowed" } else { "" }
@@ -438,7 +438,7 @@ pub fn State.note(s: State) -> str {
 priv fn State.stray_note(s: State) -> str {
     if s.shown.is_empty() || s.sight.broken { return "" }
     if !s.sight.knows_signs() { return "Checking which ones look accidental…" }
-    let more = if s.sight.left > 0 { " Safelight hasn’t looked at all photos yet." } else { "" }
+    let more = if s.sight.left > 0 { " Phos hasn’t looked at all photos yet." } else { "" }
     if s.strays == 0 { return "None of these look accidental.$more" }
     let look = if s.strays == 1 { "looks accidental and comes" } else { "look accidental and come" }
     "${grouped(s.strays)} $look first: lock screens, home screens and blank ones.$more"
@@ -922,7 +922,7 @@ priv fn State.change(mut s: State, keys: [u32], to: Mark, part: Part) {
     if s.filtered() || sorted_by_it || s.source is .Favorites | .Picks | .Rejected { s.refresh() }
 }
 
-// ---- Safelight albums ----
+// ---- Phos albums ----
 
 pub fn State.say(mut s: State, move text: str, mut cmds: ui.Cmds<Msg>) { s.say_for(4, move text, mut cmds) }
 

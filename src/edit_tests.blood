@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn busy_edit() -> Edit {
     let e = Edit.new()

@@ -9,16 +9,16 @@ From Blood 0.0.26:
 - The focus ring is white and 1.5 points thick, not the design's 2-point accent ring.
 - Reduce Motion is read when the app starts, not while it runs.
 
-In Safelight:
+In Phos:
 - The lamp guesses shapes from a rough map. Shadows can fall in the wrong place, and thumbnails of Portrait photos can differ slightly from Edit.
 - Depth is an estimate. Glass, mirrors, and thin branches or hair against a bright sky can be lit wrongly at strong settings.
 - Changing every photo of a large library at once freezes the window for 0.75 to 1.3 seconds.
 - A JPEG that is cut off partway is exported with the missing part gray, without a message.
 - Search by content guesses. It can miss things or show wrong matches, and reads text in photos poorly. A photo changed in Apple Photos isn't looked at again.
-- People: about 1 face in 170 went to the wrong person in a test with public pictures, mostly of adults facing the camera. Expect more mistakes with children, relatives, and faces turned away. One person can also show up as two; giving both the same name joins them. Safelight can't read the names given in Apple Photos.
+- People: about 1 face in 170 went to the wrong person in a test with public pictures, mostly of adults facing the camera. Expect more mistakes with children, relatives, and faces turned away. One person can also show up as two; giving both the same name joins them. Phos can't read the names given in Apple Photos.
 - Pets: in a test with public pictures, naming 3 photos of a cat brought up 92% of its others, and 1 in 4 suggestions was wrong; for dogs 69% and 1 in 30. The photos of one animal were often taken on the same day, so expect less. Only cats and dogs are found. Animals found while suggestions are open are suggested after the next answer. Clear matches can be added without asking, once 5 are confirmed. Tried on animals the model was not trained on, with 40 strangers and a second pet, also the most alike one: 99% or more of what was added was right, and it added 60 to 80% of a cat's other photos and 20 to 50% of a dog's. A pet that shares the house with one that looks like it, not named yet, gets few or none: naming the other helps. For two pets that look too much alike it adds none. The animals trained on came from the same two collections, so other photos may do worse.
 - Place names aren't shown. Looking them up would send locations off the Mac.
-- Safelight albums can't be renamed or deleted. Undo removes an album an AI app made.
+- Phos albums can't be renamed or deleted. Undo removes an album an AI app made.
 - Edits can't be moved to another Mac, and there is no backup besides that of the Mac itself.
 - Similar shots and accidental screenshots were set on made-up pictures, not real bursts or screenshots, and may need tuning. The numbers are in `src/twins.blood` and `src/sight.blood`.
 - Two screenshots that differ in a few small letters, such as two receipts of the same layout, can count as copies under Duplicates.
@@ -29,7 +29,7 @@ In Safelight:
 - Generate's program was only run on macOS 27. On macOS 15 it would need `libswiftCompatibilitySpan.dylib` from Xcode next to it.
 - Quick was tried on 11 full-size stock photos, at the 4,096 pixels Edit works with. The first one after opening the tool takes about a second longer.
 - Other models were tried on the same photos in December 2026. MI-GAN (small) was worse than LaMa. Stable Diffusion XL took about 15 seconds and now and then put the thing back; RORem smeared. FLUX.2 klein at 1,536 pixels, or with a second pass at full size, drifted out of line with the photo.
-- Changing a photo in Apple Photos after repairing it in Safelight leaves the patches where they were.
+- Changing a photo in Apple Photos after repairing it in Phos leaves the patches where they were.
 - Dropping a photo that is already in the library adds it again; Duplicates finds it. A Live Photo's video isn't added with it. Photos dragged straight out of an app that has no file for them yet, such as some browsers, can't be dropped.
 - Photos of shared albums show in their album only, and wherever the user puts them. They aren't archived, deleted, compared, looked at for search, or given to AI apps. Videos in them don't show, and a thumbnail that isn't on this Mac stays empty, as browsing never downloads.
 - Apps can't add to iCloud shared albums. Asked on macOS 27 on 30 December 2026 (`canPerformEditOperation`), Photos said no for shared albums and yes for normal ones.
@@ -37,7 +37,7 @@ In Safelight:
 
 The model that removes things, LaMa, is under the Apache License 2.0 (`native/Repair-LICENSE.txt`), which allows any use.
 
-The large one, FLUX.2 klein 4B by Black Forest Labs, is also under the Apache License 2.0; the license lies next to the model. `safelight-fill` is built from flux-2-swift-mlx (MIT), Apple's MLX (MIT) and what they need; `scripts/build-fill.sh` collects all their licenses into the app (`Fill-LICENSES.txt`).
+The large one, FLUX.2 klein 4B by Black Forest Labs, is also under the Apache License 2.0; the license lies next to the model. `phos-fill` is built from flux-2-swift-mlx (MIT), Apple's MLX (MIT) and what they need; `scripts/build-fill.sh` collects all their licenses into the app (`Fill-LICENSES.txt`).
 
 The search model's license (`native/Search-LICENSE.txt`) allows using and passing on this version. Apple's newer ones are for research only.
 
@@ -48,7 +48,7 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - Pets are named by hand and suggested: telling them apart is much less sure than people. The user can have clear matches added for a pet. Those are marked, aren't saved, and never count as examples, so one mistake doesn't lead to more.
 - Avito's pet model (DINOv2-small, 1.9 million photos) was tried in December 2026. At 99% right it added far fewer photos than ours, 43% against 73% for cats and 4% against 52% for dogs, and part of what it was trained on is for research only.
 - The prompt that connects an AI app names no app or model, as every app adds MCP servers its own way.
-- Faces and the names of people and pets stay in Safelight's own data. AI apps get neither, and can't search by them.
+- Faces and the names of people and pets stay in Phos's own data. AI apps get neither, and can't search by them.
 - Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
 - For the user's own Mac. No App Store, accounts, sync or cloud.
 - Originals and Photos data are never modified, except that the user can move archived photos to Recently Deleted, and add photos by dropping them on the window.
@@ -61,7 +61,7 @@ Go ahead with the default if there's no answer, and mention it when it becomes v
 | Question | Default |
 |---|---|
 | Start from the photo as edited in Photos, or the untouched original? | As edited in Photos |
-| Can Photos albums be changed inside Safelight? | No. They are shown as they are; Safelight albums are separate and editable |
+| Can Photos albums be changed inside Phos? | No. They are shown as they are; Phos albums are separate and editable |
 | Are favorites taken from Photos? | Yes, the first time a photo is seen. Later changes in either app stay separate |
 | Where do exports go? | Ask with a save panel; remember the last folder |
 | What happens to edits when a photo is deleted from Photos? | Kept, but hidden, in case it comes back |

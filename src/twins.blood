@@ -1,6 +1,6 @@
 /// Finding the same picture saved more than once. Each photo has a tiny gray version, made while it is
 /// looked at for search; copies, also smaller or re-saved ones, have nearly the same.
-namespace safelight
+namespace phos
 
 /// Shades in a tiny version, 24 by 24.
 pub const PRINT_N: u64 = 576

@@ -4,7 +4,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
-#include "safelight.h"
+#include "phos.h"
 #import "library.h"
 #import "render.h"
 

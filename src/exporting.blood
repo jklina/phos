@@ -1,6 +1,6 @@
 /// Exporting: what the dialog holds, and going through the photos one by one. Pure, like
 /// `app.blood`; `native/export.m` loads the originals and writes the files.
-namespace safelight
+namespace phos
 
 pub const FORMATS: [str; 2] = ["JPEG", "PNG"]
 /// Long edges to choose from; 0 keeps the photo's own size.
@@ -94,7 +94,7 @@ pub fn export_error(why: u64) -> str {
         2 => "Photos couldn’t get the original. If it’s in iCloud, check your internet connection."
         3 => "The photo couldn’t be read."
         4 => "There isn’t enough space on the disk."
-        5 => "Safelight isn’t allowed to save in that folder."
+        5 => "Phos isn’t allowed to save in that folder."
         6 => "The folder isn’t there any more."
         _ => "The file couldn’t be saved."
     }
@@ -121,7 +121,7 @@ fn State.export_event(mut s: State, ev: NativeEvent) {
         s.out.percent = .Some(std.num.min(ev.count, 100))
     } else if ev.kind == EV_EXPORT_READY {
         s.out.percent = .None
-        if ev.total >> 32 != 0 && EDGES[s.out.edge] == 0 { s.out.note = "Made smaller: 16,384 pixels is the longest edge Safelight can save." }
+        if ev.total >> 32 != 0 && EDGES[s.out.edge] == 0 { s.out.note = "Made smaller: 16,384 pixels is the longest edge Phos can save." }
         s.todo.push(.ExportSave { image: ev.count.to_u32(), w: (ev.total & 0xffff).to_u32(), h: ((ev.total >> 16) & 0xffff).to_u32() })
     } else {
         let name = s.out.name.clone()

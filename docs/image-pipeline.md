@@ -82,7 +82,7 @@ The model is in `native/repair-model/`, not in git. Its source and license are i
 3. The model shifts all colors a little. The difference to the photo in a ring of 10 pixels around the hole, leaving out differences of 0.2 and more, is spread over the inside by averaging down to 2 pixels and back up, smoothed, and added.
 4. Grain and patch as in Quick, steps 4 and 5. No detail is copied.
 
-`safelight-fill` (`native/fill/`) runs the model with MLX in 8 bits, in a program of its own: ending it is how Cancel works and how the memory comes back. It talks to Safelight through its input and output only; the format is at the top of its `main.swift`. The Swift package computes positions and step numbers in 32 bits, which made everything after them 32 bits too; `Narrow` in there undoes that. On two photos its results differ from the authors' Python by 0.4 to 0.5 of 255 on average.
+`phos-fill` (`native/fill/`) runs the model with MLX in 8 bits, in a program of its own: ending it is how Cancel works and how the memory comes back. It talks to Phos through its input and output only; the format is at the top of its `main.swift`. The Swift package computes positions and step numbers in 32 bits, which made everything after them 32 bits too; `Narrow` in there undoes that. On two photos its results differ from the authors' Python by 0.4 to 0.5 of 255 on average.
 
 ## Depth: light, fog, lamp and rays
 

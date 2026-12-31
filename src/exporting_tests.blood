@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn out(mut s: State, move m: ExportMsg) { tell(mut s, .Export { do: move m }) }
 
@@ -122,7 +122,7 @@ priv fn save_flat(run: u32, dir: str, stem: str, png: bool) -> NativeEvent needs
 test "a file that exists is never replaced, and a folder that's gone is an error" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
         let _ = Native.init()
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         std.sys.Fs.write("$dir/lake.jpg", std.bytes.of_str("mine"))?

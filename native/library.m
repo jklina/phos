@@ -7,7 +7,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <os/lock.h>
 #include <stdatomic.h>
-#include "safelight.h"
+#include "phos.h"
 #import "library.h"
 #import "shared.h"
 #import "render.h"
@@ -61,8 +61,8 @@ static void setup(void) {
         g_fresh = [NSMutableArray new];
         g_requests = [NSMutableDictionary new];
         g_thumbs = [NSMutableArray new];
-        g_lib_q = sl_queue("safelight.library", QOS_CLASS_USER_INITIATED);
-        g_pix_q = dispatch_queue_create("safelight.pixels", dispatch_queue_attr_make_with_qos_class(
+        g_lib_q = sl_queue("phos.library", QOS_CLASS_USER_INITIATED);
+        g_pix_q = dispatch_queue_create("phos.pixels", dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INITIATED, 0));
     });
 }
@@ -389,7 +389,7 @@ void sl_info_request(uint32_t key) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
     static _Atomic uint32_t newest;
-    dispatch_once(&once, ^{ q = dispatch_queue_create("safelight.info", DISPATCH_QUEUE_SERIAL); });
+    dispatch_once(&once, ^{ q = dispatch_queue_create("phos.info", DISPATCH_QUEUE_SERIAL); });
     atomic_store(&newest, key);
     dispatch_async(q, ^{
         SLItem *it = atomic_load(&newest) == key ? sl_item(key) : nil;
@@ -911,7 +911,7 @@ static uint32_t add_photo(NSURL *url, uint32_t *why) {
 void sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ q = sl_queue("safelight.add", QOS_CLASS_USER_INITIATED); });
+    dispatch_once(&once, ^{ q = sl_queue("phos.add", QOS_CLASS_USER_INITIATED); });
     setup();
     NSURL *url = url_of(path, len);
     dispatch_async(q, ^{

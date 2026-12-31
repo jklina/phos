@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn hue() -> u64 { setting_named("hiHue") ?? 0 }
 

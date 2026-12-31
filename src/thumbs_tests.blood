@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn wants(from: u32, to: u32, size: u32) -> Vec<Want> { [Want { key: k, w: size, h: size } for k in from..to] }
 

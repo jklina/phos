@@ -1,12 +1,12 @@
 // Removing things from photos, the thorough way: FLUX.2 klein 4B makes up what could be behind them. It runs
-// in a program of its own, safelight-fill (native/fill), which gives its many gigabytes back when it ends.
+// in a program of its own, phos-fill (native/fill), which gives its many gigabytes back when it ends.
 // See docs/image-pipeline.md, "Repairs".
 #import <Foundation/Foundation.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/sysctl.h>
-#include "safelight.h"
+#include "phos.h"
 #import "render.h"
 #import "repair.h"
 #import "shared.h"
@@ -20,11 +20,11 @@ static NSURL *models(void) {
 }
 
 static NSURL *part(NSString *name, NSString *otherwise) {
-    NSURL *at = [name isEqual:@"safelight-fill"] ? [NSBundle.mainBundle.executableURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:name]
+    NSURL *at = [name isEqual:@"phos-fill"] ? [NSBundle.mainBundle.executableURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:name]
                                                  : [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:name];
     return [at checkResourceIsReachableAndReturnError:nil] ? at : [NSURL fileURLWithPath:otherwise];  // tests run outside the app
 }
-static NSURL *program(void) { return part(@"safelight-fill", @"build/fill/MacOS/safelight-fill"); }
+static NSURL *program(void) { return part(@"phos-fill", @"build/fill/MacOS/phos-fill"); }
 static NSURL *asking(void) { return part(@"Fill-words.bin", @"native/fill/Fill-words.bin"); }
 
 static uint64_t memory(void) {
@@ -52,7 +52,7 @@ static uint32_t g_turn;
 static dispatch_queue_t queue(void) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
-    dispatch_once(&once, ^{ q = sl_queue("safelight.fill", QOS_CLASS_USER_INITIATED); });
+    dispatch_once(&once, ^{ q = sl_queue("phos.fill", QOS_CLASS_USER_INITIATED); });
     return q;
 }
 
@@ -106,7 +106,7 @@ static BOOL begin(uint32_t stops) {
     int in[2], out[2];
     if (pipe(in)) return NO;
     if (pipe(out)) { close(in[0]); close(in[1]); return NO; }
-    fcntl(in[1], F_SETFD, FD_CLOEXEC);  // it has to see when Safelight is gone
+    fcntl(in[1], F_SETFD, FD_CLOEXEC);  // it has to see when Phos is gone
     fcntl(out[0], F_SETFD, FD_CLOEXEC);
     fcntl(in[1], F_SETNOSIGPIPE, 1);
     NSTask *task = [NSTask new];

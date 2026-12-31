@@ -1,6 +1,6 @@
 /// The faces, or the cats and dogs, that native/faces.m finds in photos, each with numbers that point the same
 /// way for the same one.
-namespace safelight
+namespace phos
 
 pub const FACE_N: u64 = 512
 pub const FACE_SIZE: u64 = 522

@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Safelight</string>
-    <key>CFBundleDisplayName</key><string>Safelight</string>
+    <key>CFBundleName</key><string>Phos</string>
+    <key>CFBundleDisplayName</key><string>Phos</string>
     <key>CFBundleIdentifier</key><string>local.safelight.app</string>
-    <key>CFBundleExecutable</key><string>Safelight</string>
-    <key>CFBundleIconFile</key><string>Safelight</string>
+    <key>CFBundleExecutable</key><string>Phos</string>
+    <key>CFBundleIconFile</key><string>Phos</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -14,6 +14,6 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>Safelight needs access to show and edit your photos.</string>
+    <string>Phos needs access to show and edit your photos.</string>
 </dict>
 </plist>

@@ -1,4 +1,4 @@
-// The C interface between Safelight's Blood code and macOS.
+// The C interface between Phos's Blood code and macOS.
 // Plain C types only. Work finished on other threads is queued as sl_event; a byte on the wake
 // pipe tells the Blood side to drain the queue with sl_next_event.
 #pragma once
@@ -199,12 +199,12 @@ uint32_t sl_file_kind(const uint8_t *path, uint64_t len);  // 1 a photo by its n
 // joins that.
 void     sl_add_photo(const uint8_t *path, uint64_t len, uint64_t ix);
 
-uint64_t sl_app_path(uint8_t *out, uint64_t cap);   // where Safelight.app is
+uint64_t sl_app_path(uint8_t *out, uint64_t cap);   // where Phos.app is
 void     sl_copy_text(const uint8_t *text, uint64_t len);  // to the clipboard
 uint32_t sl_reduce_motion(void);  // 1 when the user asked macOS for less motion
 
 // ---- the menu bar ----
-// Adds Safelight's items to Blood's menus on the first call. Items are numbered as in
+// Adds Phos's items to Blood's menus on the first call. Items are numbered as in
 // State.menu_msg; bit n of on enables item n, and of marks gives it a check mark.
 void     sl_menu_bar(uint64_t on, uint64_t marks);
 

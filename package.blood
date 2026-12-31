@@ -1,8 +1,8 @@
 Package {
-    name: "safelight"
+    name: "phos"
     version: "0.1.0"
     toolchain: "0.0.26"
-    entry: "safelight.main"
+    entry: "phos.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -16,7 +16,7 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["sl_*"]
         macos: Link {
-            c_sources: ["native/safelight.m", "native/shared.m", "native/library.m", "native/render.m", "native/depth.m", "native/search.m", "native/faces.m", "native/repair.m", "native/fill.m", "native/export.m"]
+            c_sources: ["native/phos.m", "native/shared.m", "native/library.m", "native/render.m", "native/depth.m", "native/search.m", "native/faces.m", "native/repair.m", "native/fill.m", "native/export.m"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "AVFoundation", "CoreGraphics", "CoreML", "CoreVideo", "Foundation", "ImageIO", "IOSurface", "Metal", "Photos", "QuartzCore", "UniformTypeIdentifiers", "Vision"]

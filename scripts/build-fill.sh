@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds safelight-fill, the program that runs the large model for the Repair tool, into build/fill/, laid
+# Builds phos-fill, the program that runs the large model for the Repair tool, into build/fill/, laid
 # out as it is in the app. run.sh calls this; it does nothing when nothing changed.
 set -eu
 cd "$(dirname "$0")/.."
@@ -20,7 +20,7 @@ fi
 echo "$sum  $wheel" | shasum -a 256 -c - || { rm -f "$wheel"; echo "build-fill.sh: a damaged download, removed; run this again" >&2; exit 1; }
 
 # The older build system: the newer one insists on compiling that code.
-swift build --package-path native/fill --scratch-path "$cache" -c release --build-system native --product safelight-fill --only-use-versions-from-resolved-file
+swift build --package-path native/fill --scratch-path "$cache" -c release --build-system native --product phos-fill --only-use-versions-from-resolved-file
 bin=$(swift build --package-path native/fill --scratch-path "$cache" -c release --build-system native --show-bin-path)
 version=$cache/checkouts/mlx-swift/Source/Cmlx/mlx/mlx/version.h
 [ "$(awk '/_(MAJOR|MINOR|PATCH) [0-9]/ {printf "%s%s", s, $3; s="."}' "$version")" = 0.32.4 ] || { echo "build-fill.sh: MLX's version changed; get the metallib for it" >&2; exit 1; }
@@ -28,11 +28,11 @@ version=$cache/checkouts/mlx-swift/Source/Cmlx/mlx/mlx/version.h
 rm -rf "$to"
 lib=$to/Resources/mlx-swift_Cmlx.bundle/Contents/Resources
 mkdir -p "$to/MacOS" "$lib"
-cp "$bin/safelight-fill" "$to/MacOS/"
+cp "$bin/phos-fill" "$to/MacOS/"
 unzip -p "$wheel" mlx/lib/mlx.metallib > "$lib/default.metallib"
 cp native/fill/Fill-words.bin "$to/Resources/"
 {
-    echo "safelight-fill contains these, each under its own license."
+    echo "phos-fill contains these, each under its own license."
     for d in "$cache"/checkouts/*; do
         for f in "$d"/LICENSE* "$d"/NOTICE*; do
             [ -f "$f" ] || continue

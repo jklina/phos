@@ -1,7 +1,7 @@
 // Fills the gray hole in a picture with what could be behind it: FLUX.2 klein 4B, run by MLX on this Mac.
 // A program of its own, so that stopping it frees all its memory at once. It opens no network connection.
 //
-//   safelight-fill MODELS WORDS
+//   phos-fill MODELS WORDS
 //
 // MODELS: folder with transformer.safetensors and vae.safetensors. WORDS: what the model is asked, already
 // put through its text model (512 by 7680 half floats; words.py makes them).
@@ -51,7 +51,7 @@ func fail(_ why: String) -> Never {
 }
 
 let args = CommandLine.arguments
-guard args.count >= 3 else { fail("usage: safelight-fill MODELS WORDS") }
+guard args.count >= 3 else { fail("usage: phos-fill MODELS WORDS") }
 let models = URL(fileURLWithPath: args[1])
 let kind = DType.bfloat16
 

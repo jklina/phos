@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 /// Numbers of a face of person `who`, a little different for each `i`. Different people's are at right angles.
 priv fn looks(who: u64, i: u64) -> Vec<u8> {

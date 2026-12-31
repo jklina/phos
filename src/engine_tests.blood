@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn read_settings(c: std.json.Cursor, mut e: Edit) fails { std.json.Bad } {
     let at = c

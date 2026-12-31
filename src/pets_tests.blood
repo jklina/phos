@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 /// What native/faces.m would say about a photo of these animals; those from 5 on are dogs.
 priv fn animals_found(who: [u64], i: u64) -> Vec<u8> {
@@ -214,11 +214,11 @@ test "nothing is added to two pets that look alike" {
 }
 
 test "the prompt that connects an AI app has settings that can be read, whatever the path" {
-    let text = connect_prompt("/My \"Apps\"/Safelight.app/Contents/MacOS/safelight-mcp")
+    let text = connect_prompt("/My \"Apps\"/Phos.app/Contents/MacOS/phos-mcp")
     let from = std.text.find(text, "\n{\n") ?? 0
     let to = std.text.find(text, "\n}\n") ?? 0
     let v = std.json.decode<std.json.Value>(text[from + 1..to + 2])?
-    assert std.json.encode(v) == "{\"mcpServers\":{\"safelight\":{\"command\":\"/My \\\"Apps\\\"/Safelight.app/Contents/MacOS/safelight-mcp\",\"args\":[]}}}"
+    assert std.json.encode(v) == "{\"mcpServers\":{\"phos\":{\"command\":\"/My \\\"Apps\\\"/Phos.app/Contents/MacOS/phos-mcp\",\"args\":[]}}}"
     assert !std.text.contains(text, "Claude")
 }
 

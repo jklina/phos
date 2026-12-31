@@ -13,7 +13,7 @@ Reference code: `mockups/js/import.js`. Sample files and expected results: `fixt
 
 ## `.cube`
 
-Becomes a **look**, in the group "Looks", named after the file. Save the table in Safelight's own storage.
+Becomes a **look**, in the group "Looks", named after the file. Save the table in Phos's own storage.
 
 - Ignore blank lines, lines starting with `#`, `TITLE`, and unknown keywords. Accept any line ending.
 - `LUT_3D_SIZE` 2–129. Rows are red, green, blue, with red changing fastest.
@@ -30,7 +30,7 @@ Becomes a **look**, in the group "Looks", named after the file. Save the table i
 | Wrong number of rows | "It is incomplete: some color rows are missing." |
 | A minimum not below its maximum | "Its color range isn't valid." |
 
-A `.cube` file doesn't say which color space it expects. Safelight assumes ordinary sRGB pictures. LUTs made for video log footage will look wrong, and that's expected.
+A `.cube` file doesn't say which color space it expects. Phos assumes ordinary sRGB pictures. LUTs made for video log footage will look wrong, and that's expected.
 
 ## Lightroom `.xmp`
 
@@ -38,7 +38,7 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 
 **Where to look.** Settings are in the namespace `http://ns.adobe.com/camera-raw-settings/1.0/`, as attributes or child elements of `rdf:Description`. Match the namespace, not the `crs` prefix. **Use only descriptions directly inside `rdf:RDF`.** Nested ones belong to embedded profiles and masks, and reading them gives wrong results.
 
-| Lightroom | Safelight | Change |
+| Lightroom | Phos | Change |
 |---|---|---|
 | `Exposure2012` | `exposure` | limited to ±4 |
 | `Contrast2012` `Highlights2012` `Shadows2012` `Whites2012` `Blacks2012` | same names, lowercase | |
@@ -78,8 +78,8 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 | Not valid XML | "The file is damaged or isn't a Lightroom preset." |
 | No Lightroom settings | "It has no Lightroom settings in it." |
 | A profile (`PresetType` "Look", or `RGBTable`) with nothing usable | "It is an Adobe profile, not a preset. Only presets can be imported." |
-| No setting we know | "It has no settings Safelight can use. It may be from an older Lightroom version." |
-| Everything is at its default, something was left out | "It only changes things Safelight doesn't support yet: texture." |
+| No setting we know | "It has no settings Phos can use. It may be from an older Lightroom version." |
+| Everything is at its default, something was left out | "It only changes things Phos doesn't support yet: texture." |
 | Everything is at its default | "It doesn't change anything." |
 
 Imported presets give a similar mood, not an exact match: Lightroom's own formulas are private. Don't promise more in the interface.

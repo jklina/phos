@@ -1,5 +1,5 @@
 /// The window: connecting, the top bar, and Library.
-namespace safelight
+namespace phos
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let _ = v.width()  // rebuild when the window changes size
@@ -30,7 +30,7 @@ priv fn connect(s: State, mut v: ui.View<Msg>) {
     let left = std.f32.round(s.win.w * 0.4167)
     v.row("connect", ui.Box.fill()) { mut v =>
         v.col("words", ui.Box { w: pt(left), h: .Fill, justify: .Center, pad: ui.Insets.xy(s.win.w * 0.05, 0.0) }) { mut v =>
-            words(mut v, "Safelight", 15.0, ui.FACE_BOLD, TEXT)
+            words(mut v, "Phos", 15.0, ui.FACE_BOLD, TEXT)
             v.spacer("g0", .Fill, pt(28.0))
             if s.reading > 0 { reading(s, mut v) } else { ask(s, mut v) }
         }
@@ -55,22 +55,22 @@ priv fn ask(s: State, mut v: ui.View<Msg>) {
     if s.access is .NotAsked || s.cancelled {
         headline(s, mut v, "Edit the photos you already have.")
         v.spacer("g1", .Fill, pt(24.0))
-        body(mut v, "body", "Safelight opens your Apple Photos library. Your originals are never changed.")
+        body(mut v, "body", "Phos opens your Apple Photos library. Your originals are never changed.")
         v.spacer("g2", .Fill, pt(24.0))
         big_button(mut v, "go", "Connect Apple Photos", true, .Connect)
     } else if s.access is .Restricted {
-        headline(s, mut v, "Safelight can’t see your photos.")
+        headline(s, mut v, "Phos can’t see your photos.")
         v.spacer("g1", .Fill, pt(24.0))
         body(mut v, "body", "This Mac doesn’t let apps use Photos. Whoever manages it can change that.")
     } else if s.access is .Denied {
-        headline(s, mut v, "Safelight can’t see your photos yet.")
+        headline(s, mut v, "Phos can’t see your photos yet.")
         v.spacer("g1", .Fill, pt(24.0))
         body(mut v, "body", "Photos access is turned off for this app. To turn it on:")
         v.spacer("g2", .Fill, pt(24.0))
         v.col("steps", ui.Box { h: .Hug, gap: 9.0 }) { mut v =>
             body(mut v, "1", "1. Open System Settings.")
             body(mut v, "2", "2. Go to Privacy & Security, then Photos.")
-            body(mut v, "3", "3. Allow full access for Safelight.")
+            body(mut v, "3", "3. Allow full access for Phos.")
         }
         v.spacer("g3", .Fill, pt(24.0))
         v.row("do", ui.Box { gap: 8.0, h: .Hug }) { mut v =>
@@ -165,7 +165,7 @@ priv fn top_bar(s: State, mut v: ui.View<Msg>) {
         v.row("ends", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 78.0, right: 12.0, specified: true }, ..ui.Box.fill() }) { mut v =>
             let browsing = s.screen is .Library
             if browsing { icon_button(mut v, "side", "sidebar.left", "Show or hide the sidebar", false, .Side) }
-            words(mut v, "Safelight", 15.0, ui.FACE_BOLD, TEXT)
+            words(mut v, "Phos", 15.0, ui.FACE_BOLD, TEXT)
             v.space()
             if browsing { search_box(s, mut v) }
             button(mut v, "ai", "AI access", ButtonLook { symbol: "sparkles", bare: true, plain: !s.ai, side: 8.0, lit: s.ai }, .Ask { dialog: .Ai })
@@ -394,7 +394,7 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
         if s.filtered() {
             words(mut v, "No photos match", 15.0, ui.FACE_SEMIBOLD, TEXT)
             let busy = s.names_busy && !s.query.is_empty()
-            let why = if busy { "Still reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}." } else if s.sight.left > 0 && !s.sight.broken && !s.query.is_empty() { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "Try a lower rating, a different flag or another search." }
+            let why = if busy { "Still reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}." } else if s.sight.left > 0 && !s.sight.broken && !s.query.is_empty() { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "Try a lower rating, a different flag or another search." }
             words(mut v, why, 13.0, ui.FACE_REGULAR, MUTED)
             button(mut v, "clear", "Clear filters", ButtonLook {}, .ClearFilters)
         } else {
@@ -403,13 +403,13 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
                 .All => "Photos you add to Apple Photos show up here."
                 .Own { .. } => "Select photos in your library, then choose Add to album."
                 .Album { .. } => "This album has no photos in it."
-                .Duplicates => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No picture is in your library more than once." }
-                .Similar => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No shots of the same scene were taken within a minute of each other." }
+                .Duplicates => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No picture is in your library more than once." }
+                .Similar => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No shots of the same scene were taken within a minute of each other." }
                 .Screenshots => "Screenshots in Apple Photos show up here."
-                .People => if s.people.finds.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.people.finds.left)} to go." } else { "Someone shows up here once they are in 3 photos." }
+                .People => if s.people.finds.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.people.finds.left)} to go." } else { "Someone shows up here once they are in 3 photos." }
                 .Person { .. } => "No photo shows this person now."
                 .Pets => "Your pets show up here once you name them."
-                .Animals => if s.pets.finds.left > 0 { "Safelight hasn’t looked at all photos yet, ${grouped(s.pets.finds.left)} to go." } else { "No other photo shows a cat or a dog." }
+                .Animals => if s.pets.finds.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.pets.finds.left)} to go." } else { "No other photo shows a cat or a dog." }
                 .Pet { .. } => "No photo shows this pet now."
                 .Guesses { .. } => "No other photos look like this pet."
                 .Added { .. } => "No photos are waiting for you to check them."
@@ -564,7 +564,7 @@ fn spoken(s: State, key: u32, i: u64) -> str {
     if s.favorite(key) { out.push(", favorite") }
     if s.is_edited(key) { out.push(", edited") }
     if s.archived(key) { out.push(", archived") }
-    if s.source is .Pet { id } && s.pets.was_added(id, key) { out.push(", added by Safelight") }
+    if s.source is .Pet { id } && s.pets.was_added(id, key) { out.push(", added by Phos") }
     out
 }
 

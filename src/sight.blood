@@ -2,7 +2,7 @@
 /// typed into `SIGHT_N` numbers; the more they point the same way, the better they fit together.
 /// The photos' numbers are kept in the database under the model's name, so other models can keep theirs
 /// next to them.
-namespace safelight
+namespace phos
 
 pub const SIGHT_N: u64 = 512
 pub const SIGHT_MODEL: str = "mobileclip-s2"

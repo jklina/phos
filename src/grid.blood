@@ -1,5 +1,5 @@
 /// Justified rows of photos: every row but the last fills the width, and nothing is cropped.
-namespace safelight
+namespace phos
 
 pub const PHOTO_GAP: f32 = 8.0
 pub const ROW_GAP: f32 = 12.0

@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 

@@ -1,4 +1,4 @@
-// Draws native/Safelight.icns, a darkroom safelight: swift scripts/icon.swift
+// Draws native/Phos.icns, a darkroom safelight: swift scripts/icon.swift
 import AppKit
 
 func color(_ hex: Int, _ a: CGFloat = 1) -> CGColor {
@@ -47,7 +47,7 @@ func draw(_ c: CGContext) {
     c.restoreGState()
 }
 
-let set = FileManager.default.temporaryDirectory.appendingPathComponent("Safelight-\(getpid()).iconset")
+let set = FileManager.default.temporaryDirectory.appendingPathComponent("Phos-\(getpid()).iconset")
 try FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: set) }
 for pt in [16, 32, 128, 256, 512] {
@@ -63,7 +63,7 @@ for pt in [16, 32, 128, 256, 512] {
 }
 let out = Process()
 out.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-out.arguments = ["-c", "icns", set.path, "-o", "native/Safelight.icns"]
+out.arguments = ["-c", "icns", set.path, "-o", "native/Phos.icns"]
 try out.run()
 out.waitUntilExit()
 if out.terminationStatus != 0 { fatalError("iconutil failed") }

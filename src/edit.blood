@@ -1,6 +1,6 @@
 /// An edit: a small record of settings. The photo itself is never changed.
 /// Formulas and ranges: `docs/image-pipeline.md`.
-namespace safelight
+namespace phos
 
 // Settings by number, in the order the shader reads them (native/render.m).
 pub const EXPOSURE: u64 = 0

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drives safelight-mcp the way an AI app does, against a copy of Safelight that shows stock photos.
+"""Drives phos-mcp the way an AI app does, against a copy of Phos that shows stock photos.
 
     python3 scripts/check-mcp.py [FOLDER FOR THE PICTURES]
 
@@ -9,7 +9,7 @@ user's is read or written: the copy has its own database and socket in a tempora
 import base64, json, os, select, socket, sqlite3, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = ROOT + "/build/Safelight.app/Contents/MacOS/"
+BIN = ROOT + "/build/Phos.app/Contents/MacOS/"
 stock = ROOT + "/mockups/assets/stock.tsv"
 tmp = tempfile.mkdtemp(prefix="sl", dir="/tmp")
 data, sock = tmp + "/t.sqlite", tmp + "/t.sqlite.sock"
@@ -26,8 +26,8 @@ def ok(what, cond, extra=""):
 
 class Mcp:
     def __init__(self, path):
-        self.p = subprocess.Popen([BIN + "safelight-mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  bufsize=0, env={**os.environ, "SAFELIGHT_SOCKET": path})
+        self.p = subprocess.Popen([BIN + "phos-mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  bufsize=0, env={**os.environ, "PHOS_SOCKET": path})
         self.n = 0
         self.got = b""
         self.hello = self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -44,7 +44,7 @@ class Mcp:
                 raise SystemExit("FAILED: no answer in time")
             more = os.read(self.p.stdout.fileno(), 1 << 20)
             if not more:
-                raise SystemExit("FAILED: safelight-mcp ended")
+                raise SystemExit("FAILED: phos-mcp ended")
             self.got += more
         line, self.got = self.got.split(b"\n", 1)
         return line
@@ -94,7 +94,7 @@ def db(sql):
 
 
 def start():
-    app = subprocess.Popen([BIN + "Safelight", "-stock", stock, "-data", data], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    app = subprocess.Popen([BIN + "Phos", "-stock", stock, "-data", data], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return app
 
 
@@ -110,7 +110,7 @@ def wait(cond, seconds=15):
 app = None
 m = Mcp(sock)
 try:
-    ok("introduces itself", m.hello["result"]["serverInfo"]["name"] == "safelight" and "never change" in m.hello["result"]["instructions"], m.hello)
+    ok("introduces itself", m.hello["result"]["serverInfo"]["name"] == "phos" and "never change" in m.hello["result"]["instructions"], m.hello)
     ok("lists 8 tools", len(m.ask("tools/list", {})["result"]["tools"]) == 8)
     m.bad("library_overview", "AI access is off")
 
@@ -176,7 +176,7 @@ try:
 
     m.good("organize_album", album="Best of", add=ids[:2])
     ok("the album has two", json.loads(m.good("find_photos", album="best of"))["total"] == 2)
-    m.bad("organize_album", "no Safelight album", album="Nothing", remove=ids[:1])
+    m.bad("organize_album", "no Phos album", album="Nothing", remove=ids[:1])
 
     opts = json.loads(m.good("editing_options"))
     ok("66 settings and presets", len(opts["settings_as_min_max_default"]) == 66 and opts["presets"], list(opts["presets"]))

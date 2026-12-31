@@ -1,7 +1,7 @@
 Depth Anything V2 Small, by Lihe Yang et al. (https://github.com/DepthAnything/Depth-Anything-V2),
 converted to Core ML by Apple (https://huggingface.co/apple/coreml-depth-anything-v2-small, revision
 cfef6f6f2a70783dedc0bfae40cecbc2052285d3, DepthAnythingV2SmallF16P6). Compiled with coremlcompiler for
-Safelight, otherwise unchanged. Used under the Apache License, Version 2.0:
+Phos, otherwise unchanged. Used under the Apache License, Version 2.0:
 
 
                                  Apache License

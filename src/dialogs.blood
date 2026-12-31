@@ -1,5 +1,5 @@
 /// Dialogs and the message at the bottom of the window.
-namespace safelight
+namespace phos
 
 /// The name field of a new album or preset, so that it can have the keyboard as soon as it shows.
 pub fn name_field() -> ui.Id {
@@ -206,7 +206,7 @@ priv fn name_box(s: State, mut v: ui.View<Msg>, label: str) {
 priv fn rename_photo(s: State, mut v: ui.View<Msg>) {
     title(mut v, "Rename photo")
     name_box(s, mut v, "Title")
-    note(mut v, "why", "The title is only in Safelight. The file and Apple Photos keep the name they have. Leave it empty to show the filename.", MUTED)
+    note(mut v, "why", "The title is only in Phos. The file and Apple Photos keep the name they have. Leave it empty to show the filename.", MUTED)
     ends(mut v, .None, "Save", .TitleSave)
 }
 
@@ -224,7 +224,7 @@ priv const ACTS_SHOWN: u64 = 100
 /// Letting AI apps in, connecting one, and what they did.
 priv fn ai_access(s: State, mut v: ui.View<Msg>) {
     title(mut v, "AI access")
-    note(mut v, "what", "AI apps you connect can look at your photos, titles, dates, ratings, tags and album names, and change them in Safelight, edits included. They can’t delete or export, and Apple Photos never changes.", TEXT)
+    note(mut v, "what", "AI apps you connect can look at your photos, titles, dates, ratings, tags and album names, and change them in Phos, edits included. They can’t delete or export, and Apple Photos never changes.", TEXT)
     note(mut v, "where", "A cloud AI such as Claude sends what it looks at to the company that runs it.", MUTED)
     button(mut v, "switch", if s.ai { "Turn off" } else { "Turn on" }, ButtonLook { primary: !s.ai, fill: true }, .AiSwitch)
     if !s.ai_trouble.is_empty() { note(mut v, "bad", s.ai_trouble, ERROR) }
@@ -264,7 +264,7 @@ priv fn act_row(s: State, mut v: ui.View<Msg>, ix: u64) {
 
 priv fn add_to_album(s: State, mut v: ui.View<Msg>) {
     title(mut v, "Albums for ${photos_text(s.chosen().len())}")
-    if s.own.is_empty() { words(mut v, "You haven’t made any albums in Safelight yet.", 13.0, ui.FACE_REGULAR, MUTED) }
+    if s.own.is_empty() { words(mut v, "You haven’t made any albums in Phos yet.", 13.0, ui.FACE_REGULAR, MUTED) }
     let tall = std.num.min(s.own.len().to_f32() * 32.0, 320.0)
     if tall > 0.0 {
         v.scroll("list", ui.Box { w: .Fill, h: pt(tall) }) { mut v =>

@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn fill(mut s: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
     s.set_marks([
@@ -37,7 +37,7 @@ priv fn with_file(path: str, first: bool) needs { std.sys.Fs } fails { bsqlite.E
 
 test "a closed file opens again with everything in it" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = "${std.r#test.TempDir.path(tmp)}/store.sqlite"
         with_file(path, true)?
@@ -85,7 +85,7 @@ test "looks are kept with their numbers exact, for as long as something uses the
 
 test "a database from before imports keeps its presets" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = "${std.r#test.TempDir.path(tmp)}/old.sqlite"
         {
@@ -105,7 +105,7 @@ test "a database from before imports keeps its presets" {
 test "a change that couldn't be saved is saved with the next one" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
         let _ = Native.init()
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = "${std.r#test.TempDir.path(tmp)}/later"
         let s = State {}
@@ -131,7 +131,7 @@ test "a change that couldn't be saved is saved with the next one" {
 test "nothing is written over what couldn't be read" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
         let _ = Native.init()
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         {

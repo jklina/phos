@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 /// A window with `n` photos in it, driven the way the mouse and keyboard would.
 priv struct Rig { w: ui.Scene<Msg>, sh: ui.FakeShell, s: State }
@@ -192,7 +192,7 @@ test "every dialog, message and empty state draws" {
         s.album_error = "Enter a name to save it."
         s.toast = "Albums updated"
         s.ai = true
-        s.ai_prompt = connect_prompt("/Applications/Safelight.app/Contents/MacOS/safelight-mcp")
+        s.ai_prompt = connect_prompt("/Applications/Phos.app/Contents/MacOS/phos-mcp")
         s.acts = [Act { n: 1, app: "Claude Code", text: "Looked at coast.jpg" }, Act { n: 2, app: "Claude Code", text: "Changed tags of 2 photos", changes: [Change { what: .Title, key: 1, was: "", now: "x" }] }]
         assert draws(s)
     }

@@ -1,5 +1,5 @@
-/// Safelight's entry point: the window, and the macOS work each message asks for.
-namespace safelight
+/// Phos's entry point: the window, and the macOS work each message asks for.
+namespace phos
 
 /// Time spent uploading thumbnails between two frames.
 const UPLOAD_NS: u64 = 3_000_000
@@ -105,7 +105,7 @@ priv fn recall_edits(mut s: State, mut st: Store) needs { Native, std.sys.Fs } f
     }
     if bad > 0 {
         log("unreadable edits: $bad")
-        s.trouble = "Safelight couldn’t read the edits of ${photos_text(bad)}."
+        s.trouble = "Phos couldn’t read the edits of ${photos_text(bad)}."
     }
 }
 
@@ -302,7 +302,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
     }
 }
 
-/// Safelight's database. `store` is empty when it can't be used.
+/// Phos's database. `store` is empty when it can't be used.
 struct Disk {
     path: str
     store: Option<Store> = .None
@@ -313,8 +313,8 @@ struct Disk {
     prefs: bool = false
 }
 
-priv const CANT_SAVE: str = "Safelight can’t save right now. Changes you make will be lost when you quit."
-priv const CANT_READ: str = "Safelight couldn’t read your saved ratings, albums and edits. Quit and open it again. Changes you make now won’t be saved."
+priv const CANT_SAVE: str = "Phos can’t save right now. Changes you make will be lost when you quit."
+priv const CANT_READ: str = "Phos couldn’t read your saved ratings, albums and edits. Quit and open it again. Changes you make now won’t be saved."
 
 fn Disk.open(mut d: Disk) -> bool needs { Native, std.sys.Fs } {
     d.keep(.None)
@@ -463,7 +463,7 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
     if ext != "cube" && ext != "xmp" {
         match Native.file_kind(std.bytes.of_str(path).view_of()) {
             1 => Native.add_photo(std.bytes.of_str(path).view_of(), s.photo_dropped(path))
-            2 => s.refuse_file(shown, "Safelight doesn’t show videos, so it doesn’t add them either.")
+            2 => s.refuse_file(shown, "Phos doesn’t show videos, so it doesn’t add them either.")
             3 => s.refuse_file(shown, "Folders can’t be added. Open it and drag the photos in it.")
             _ => s.refuse_file(shown, "Only photos, and .cube and .xmp files, can be imported.")
         }
@@ -1187,7 +1187,7 @@ priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
     "$dir/Safelight.sqlite"
 }
 
-/// Where AI apps reach Safelight. A developer run with a database gets its own.
+/// Where AI apps reach Phos. A developer run with a database gets its own.
 priv fn socket_path(data: str) -> str needs { Native } {
     if data.is_empty() { return "" }
     if Native.is_stock() == 1 { return "$data.sock" }
@@ -1204,7 +1204,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     if d.open() { d.load_prefs(mut s) }
     let opening = s.win
     let app = app_path()
-    if !app.is_empty() { s.ai_prompt = connect_prompt("$app/Contents/MacOS/safelight-mcp") }
+    if !app.is_empty() { s.ai_prompt = connect_prompt("$app/Contents/MacOS/phos-mcp") }
     let link = Link { path: socket_path(d.path) }
     defer link.close()
     let told: u32 = 0
@@ -1245,7 +1245,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         if !r.next(
         mut s,
         |_s, mut sh| {
-            sh.window_with(ui.app.MAIN, "Safelight", ui.app.WindowSpec { kind: .Standard {
+            sh.window_with(ui.app.MAIN, "Phos", ui.app.WindowSpec { kind: .Standard {
                 initial_size: opening
                 min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
             }, motion: if calm { .Reduced } else { .Full } })

@@ -1,5 +1,5 @@
 /// Colors and small controls from `docs/design.md`.
-namespace safelight
+namespace phos
 
 pub const BG: u32 = 0x1a1a1a
 pub const STAGE: u32 = 0x202020

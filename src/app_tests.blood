@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 priv fn some_assets(n: u32) -> Vec<Asset> {
     [Asset { key: i + 1, w: 1000 + (i * 37 % 7) * 100, h: 1000, favorite: if i % 5 == 0 { 1 } else { 0 } } for i in 0u32..n]

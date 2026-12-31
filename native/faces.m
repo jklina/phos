@@ -6,7 +6,7 @@
 #include <math.h>
 #include <os/lock.h>
 #include <stdatomic.h>
-#include "safelight.h"
+#include "phos.h"
 #import "library.h"
 #import "shared.h"
 

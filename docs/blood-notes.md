@@ -20,13 +20,13 @@ export PATH="$HOME/.blood/bin:$PATH"
 - `upload_image` has 256 slots for the whole window. Thumbnails share them, see `src/thumbs.blood`; the Edit screen and preset tiles use external slots instead.
 - A closure that captures something can't be stored, and a callback's own failures can't be caught by the function it is passed to: handle them inside the callback.
 - Function names are shared by all files, tests included. `priv` only hides them.
-- A package can't contain symbolic links, so Swift's build cache for `safelight-fill` is outside the project.
+- A package can't contain symbolic links, so Swift's build cache for `phos-fill` is outside the project.
 - Native files have to be listed under `c_sources` in `package.blood`, and native functions start with `sl_`.
 - Foreign keys are off in `bsqlite`.
 
 ## Mac code
 
-Objective-C files with C functions, `native/safelight.h`: plain C types and numbers, no objects crossing over. Results from other threads go into a queue that Blood empties (`sl_next_event`).
+Objective-C files with C functions, `native/phos.h`: plain C types and numbers, no objects crossing over. Results from other threads go into a queue that Blood empties (`sl_next_event`).
 
 - Photos has no read-only access level, so "never write" is our rule to keep. The one `performChanges` is in `sl_delete_photos`; see rule 1 in `AGENTS.md`.
 - Photos has no public photo title, only the filename, which takes about 1.2 ms each to read.

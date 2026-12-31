@@ -1,6 +1,6 @@
 /// Which thumbnails are loaded. Blood's window holds 256 images, so photos that scroll away give
 /// theirs up, oldest first. Pure bookkeeping: `main.blood` does the requesting and uploading.
-namespace safelight
+namespace phos
 
 /// Images kept at once, below the window's 256 to leave room for swaps and other pictures.
 pub const THUMB_MAX: u64 = 236

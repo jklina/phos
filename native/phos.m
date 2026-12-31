@@ -1,4 +1,4 @@
-// Events and Photos access for Safelight. READ ONLY towards Photos: nothing here may change the
+// Events and Photos access for Phos. READ ONLY towards Photos: nothing here may change the
 // library or open files inside its package.
 #import <AppKit/AppKit.h>
 #import <Photos/Photos.h>
@@ -6,7 +6,7 @@
 #include <os/lock.h>
 #include <signal.h>
 #include <unistd.h>
-#include "safelight.h"
+#include "phos.h"
 
 static int g_pipe[2] = {-1, -1};
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
@@ -21,7 +21,7 @@ void sl_push_event(sl_event ev) {
 }
 
 int32_t sl_init(void) {
-    signal(SIGPIPE, SIG_IGN);  // an AI app that hangs up early must not end Safelight
+    signal(SIGPIPE, SIG_IGN);  // an AI app that hangs up early must not end Phos
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         g_events = [NSMutableArray new];
@@ -170,7 +170,7 @@ enum { CMD = NSEventModifierFlagCommand, SHIFT = NSEventModifierFlagShift, OPT =
 - (void)about:(id)sender {
     NSDictionary *font = @{NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize], NSForegroundColorAttributeName: NSColor.labelColor};
     [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits:
-        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Safelight. Your Photos library only changes when you drop photos on the window or delete archived ones.\n\nDepth light uses Depth Anything V2 Small by Lihe Yang et al., in Apple’s Core ML version, under the Apache License 2.0. Search uses MobileCLIP by Apple. Repair uses LaMa by Roman Suvorov et al. and FLUX.2 klein by Black Forest Labs. People uses AuraFace by fal, Pets uses DINOv2 by Meta. Their licenses are inside the app." attributes:font]}];
+        [[NSAttributedString alloc] initWithString:@"Edits, ratings and albums stay in Phos. Your Photos library only changes when you drop photos on the window or delete archived ones.\n\nDepth light uses Depth Anything V2 Small by Lihe Yang et al., in Apple’s Core ML version, under the Apache License 2.0. Search uses MobileCLIP by Apple. Repair uses LaMa by Roman Suvorov et al. and FLUX.2 klein by Black Forest Labs. People uses AuraFace by fal, Pets uses DINOv2 by Meta. Their licenses are inside the app." attributes:font]}];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
     if (!i.tag) return YES;
@@ -222,7 +222,7 @@ void sl_menu_bar(uint64_t on, uint64_t marks) {
                                      .count = (uint64_t)MAX(p.x, 0), .total = (uint64_t)MAX(y, 0)});
             return e;
         }];
-        NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Safelight" action:@selector(about:) keyEquivalent:@""];
+        NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Phos" action:@selector(about:) keyEquivalent:@""];
         about.target = g_menus;
         [app insertItem:about atIndex:0];
         FILL(app, 1, {0}, {37, @"AI Access…"}, {0});
@@ -231,7 +231,7 @@ void sl_menu_bar(uint64_t on, uint64_t marks) {
              {7, @"Sidebar", @"s", CMD | OPT}, {9, @"Original"}, {10, @"Compare"}, {11, @"Zoom In", @"+", CMD}, {39, @"Zoom Out", @"-", CMD}, {0});
         FILL(add_menu(bar, 1, @"File"), 0, {1, @"Import Presets and Looks…", @"i", CMD}, {2, @"New Album…", @"n", CMD | SHIFT}, {0}, {3, @"Export…", @"e", CMD});
         FILL(add_menu(bar, 4, @"Photo"), 0, {12, @"No Stars"}, {13, @"1 Star"}, {14, @"2 Stars"}, {15, @"3 Stars"}, {16, @"4 Stars"}, {17, @"5 Stars"}, {0},
-             {18, @"Pick"}, {19, @"Reject"}, {20, @"Remove Flag"}, {21, @"Favorite in Safelight"}, {22, @"Add to Album…"}, {35, @"Rename…"}, {36, @"Tags…"}, {34, @"Archive"}, {0},
+             {18, @"Pick"}, {19, @"Reject"}, {20, @"Remove Flag"}, {21, @"Favorite in Phos"}, {22, @"Add to Album…"}, {35, @"Rename…"}, {36, @"Tags…"}, {34, @"Archive"}, {0},
              {38, @"Repair"}, {23, @"Crop"}, {24, @"Rotate"}, {25, @"Flip"});
         FILL(add_menu(bar, 5, @"Presets"), 0, {29, @"Save as Preset…"}, {30, @"Apply to Selected Photos"}, {0}, {31, @"Rename Preset…"}, {32, @"Delete Preset…"});
         NSMenu *help = add_menu(bar, bar.numberOfItems, @"Help");

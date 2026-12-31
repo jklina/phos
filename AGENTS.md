@@ -1,6 +1,6 @@
-# Safelight: start here
+# Phos: start here
 
-Safelight is a Mac desktop app that opens the user's Apple Photos library and works like a small Lightroom: browse, rate and organize photos, adjust them, apply presets, export copies. It is written in **Blood**, Anomaly's pre-alpha systems language. "Safelight" is a working name.
+Phos is a Mac desktop app that opens the user's Apple Photos library and works like a small Lightroom: browse, rate and organize photos, adjust them, apply presets, export copies. It is written in **Blood**, Anomaly's pre-alpha systems language. It was called Safelight until 31 December 2026. Two things keep that name on purpose: the bundle id `local.safelight.app`, as macOS ties Photos access to it, and the data folder `~/Library/Application Support/Safelight` with `Safelight.sqlite`, which holds the user's edits. Don't rename them without moving both safely.
 
 The app is built and in use. What it does is in the code and its tests; progress is in the git history. There is no plan or product spec to keep up to date.
 
@@ -19,9 +19,9 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `native/repair-model/` | The small model of the Repair tool (Quick), not in git; `scripts/get-repair-model.sh` gets it | When building on another Mac |
 | `native/face-model/` | The model that tells people apart, not in git; `scripts/get-face-model.sh` gets it | When building on another Mac |
 | `native/pet-model/`, `scripts/pet-model/` | The model that tells pets apart, in git, and how it was made: `get_cats.py`, `get_dogs.py`, `crop.m`, `train.py`, `convert.py`; `Pet-LICENSE.txt` has the sources | When changing how pets work |
-| `native/fill/`, `scripts/build-fill.sh`, `scripts/get-fill-model.sh` | `safelight-fill`, a Swift program that runs the Repair tool's large model (Generate) with MLX. `run.sh` builds it; its 7.9 GB model goes to Safelight's folder in Application Support with the last script, run once | When changing how Generate works, or building on another Mac |
+| `native/fill/`, `scripts/build-fill.sh`, `scripts/get-fill-model.sh` | `phos-fill`, a Swift program that runs the Repair tool's large model (Generate) with MLX. `run.sh` builds it; its 7.9 GB model goes to Phos's folder in Application Support with the last script, run once | When changing how Generate works, or building on another Mac |
 | `native/depth-model/` | The model behind depth light, fog, lamp and light rays, in git | When changing how depth works |
-| `scripts/package.sh`, `native/share-note.txt` | Makes `build/share/Safelight.zip` to give to someone, without Generate and not notarized, and the note in it | When sharing the app |
+| `scripts/package.sh`, `native/share-note.txt` | Makes `build/share/Phos.zip` to give to someone, without Generate and not notarized, and the note in it | When sharing the app |
 | `scripts/check-mcp.py` | Checks AI access with the built app and stock photos; its first lines say how | After changing `src/ai.blood`, `src/link.blood` or `src/helper.blood` |
 | `mockups/js/` | What is left of the clickable mockup the app was made from: its image math and its file import. The page itself is in the git history before 30 December 2026 | With `image-pipeline.md` or `import.md` |
 | `mockups/assets/` | Stock photos, for trying things without the user's own, and `stock.tsv`, which lists them | When running with `-stock` |
@@ -30,7 +30,7 @@ If two sources disagree: the app and `docs/` win, except for image math, where `
 
 ## Rules
 
-1. **Never change the Apple Photos library.** No edits, albums, favorites, deletions or metadata writes. Two exceptions, which the user asked for. On 29 December 2026: the user can move archived photos to Recently Deleted, through PhotoKit, with macOS asking each time. On 30 December 2026: photos the user drops on the window are added, through PhotoKit, as copies. Nothing else may use either, AI access included. Never run them on the user's library to test them; with `-stock`, dropped photos only join the stock ones. Never open files inside the `.photoslibrary` package; go through PhotoKit. Safelight's data lives in its own folder.
+1. **Never change the Apple Photos library.** No edits, albums, favorites, deletions or metadata writes. Two exceptions, which the user asked for. On 29 December 2026: the user can move archived photos to Recently Deleted, through PhotoKit, with macOS asking each time. On 30 December 2026: photos the user drops on the window are added, through PhotoKit, as copies. Nothing else may use either, AI access included. Never run them on the user's library to test them; with `-stock`, dropped photos only join the stock ones. Never open files inside the `.photoslibrary` package; go through PhotoKit. Phos's data lives in its own folder.
 2. **Ask the user before** installing Blood or anything else, changing language or UI approach, sending any photo data or location off the Mac, or adding a dependency that isn't part of Blood or macOS.
 3. **Don't guess Blood syntax or APIs.** It changes almost daily and won't match your training. Use `blood guide`, `blood show`, and the source at the pinned version. If something isn't there, say so.
 4. **Pin the Blood version** (0.0.26 was the version researched). Upgrade only as its own step, never mixed with feature work.

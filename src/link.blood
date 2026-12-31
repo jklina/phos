@@ -1,9 +1,9 @@
-/// Safelight's end of the line to AI apps: a socket in its own folder that only this Mac user can
-/// open. The file is there while AI access is on, also when Safelight isn't running.
+/// Phos's end of the line to AI apps: a socket in its own folder that only this Mac user can
+/// open. The file is there while AI access is on, also when Phos isn't running.
 ///
-/// `safelight-mcp` sends one line of JSON, {"app", "tool", "args"}, per connection. The answer is lines
+/// `phos-mcp` sends one line of JSON, {"app", "tool", "args"}, per connection. The answer is lines
 /// starting with T for a JSON text, E for one that says why not, or I for a JPEG in base64, then a dot.
-namespace safelight
+namespace phos
 
 pub struct Link {
     /// Empty when there is no place for a socket.
@@ -77,7 +77,7 @@ pub fn Link.follow(mut l: Link, mut s: State) needs { std.sys.Net, std.sys.Unix,
     } catch { std.sys.IoError { .. } => false }
     if taken {
         l.failed = true
-        s.ai_trouble = "Another copy of Safelight is open and has AI access. Quit that one, then turn this off and on."
+        s.ai_trouble = "Another copy of Phos is open and has AI access. Quit that one, then turn this off and on."
         return
     }
     std.sys.Fs.remove(l.path) ?? ()
@@ -102,7 +102,7 @@ pub fn Link.follow(mut l: Link, mut s: State) needs { std.sys.Net, std.sys.Unix,
     } }
 }
 
-/// Closes everything when Safelight quits. The file stays, so that the next request opens Safelight.
+/// Closes everything when Phos quits. The file stays, so that the next request opens Phos.
 pub fn Link.close(move l: Link) needs { std.sys.Net, Native } {
     l.stop_job()
     for c in l.calls { shut(c.fd) }
@@ -217,9 +217,9 @@ priv fn Link.start(mut l: Link, mut s: State) needs { Native, std.sys.Net, std.s
         return
     }
     if !s.open {
-        // Safelight may have been opened just for this.
+        // Phos may have been opened just for this.
         if (s.access.can_read() || s.access is .NotAsked) && !s.cancelled && std.perf.now_ns() - l.calls[0].since < WAIT_NS { return }
-        l.calls[0].line("E", std.json.encode("Safelight isn’t showing the photo library. Ask the user to open Safelight and connect Apple Photos."))
+        l.calls[0].line("E", std.json.encode("Phos isn’t showing the photo library. Ask the user to open Phos and connect Apple Photos."))
         l.calls[0].finish()
         return
     }
@@ -239,8 +239,8 @@ priv fn Link.start(mut l: Link, mut s: State) needs { Native, std.sys.Net, std.s
         if got is .View { keys, edited, edge } { l.job = .Some(Job { app, keys: keys.clone(), edited, edge }) }
         got
     } catch {
-        std.json.Bad { .. } => Answer.Bad { why: "Safelight couldn’t read the request." }
-        NotFound { .. } => Answer.Bad { why: "Safelight couldn’t read the request." }
+        std.json.Bad { .. } => Answer.Bad { why: "Phos couldn’t read the request." }
+        NotFound { .. } => Answer.Bad { why: "Phos couldn’t read the request." }
     }
     match answer {
         .Say { text } => l.calls[0].line("T", std.json.encode(text))
@@ -294,7 +294,7 @@ priv fn Link.draw(mut l: Link, mut s: State, mut looks: Looks, mut d: Disk) need
         let px = develop(j.image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), w, h, Tile { w, h })
         Native.image_drop(j.image)
         let jpeg: Vec<u8> = if px.is_empty() { [] } else { image.jpeg_encode_420(image.Image { w, h, pixels: move px }, 82) ?? [] }
-        if jpeg.is_empty() { l.calls[0].line("T", std.json.encode("$name: Safelight couldn’t draw it.")) } else {
+        if jpeg.is_empty() { l.calls[0].line("T", std.json.encode("$name: Phos couldn’t draw it.")) } else {
             let size = if j.small { " Only a small version is on this Mac; the original is in iCloud." } else { "" }
             l.calls[0].line("T", std.json.encode("$name (${id_of(key)}).$size"))
             l.calls[0].line("I", std.enc.base64_str(jpeg, .Standard))

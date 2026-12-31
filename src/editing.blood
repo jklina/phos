@@ -1,6 +1,6 @@
 /// The Edit screen's state: the open photo, its history, and what each control does. Pure, like
 /// `app.blood`; loading, drawing and saving are left as `Todo`s and `Shot`s for `main.blood`.
-namespace safelight
+namespace phos
 
 pub const PANEL_W: f32 = 312.0
 pub const TOOLS_H: f32 = 48.0

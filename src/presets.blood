@@ -1,6 +1,6 @@
 /// Presets: the built-in ones, how one is applied, and the state of the Presets screen. Pure, like
 /// `app.blood`.
-namespace safelight
+namespace phos
 
 @derive(Copy, Eq, Show)
 pub enum Folder { Mine, Imported, Looks, Color, Film, Mono, Mood }
@@ -402,7 +402,7 @@ pub fn State.photo_added(mut s: State, ix: u64, how: u32, key: u32) {
     s.refuse_file(path_name(s.intake.photos[ix]), match how {
         1 => "macOS can’t read this file as a photo."
         2 => "There isn’t enough space for it on this Mac."
-        3 => "Safelight isn’t allowed to add photos to Apple Photos."
+        3 => "Phos isn’t allowed to add photos to Apple Photos."
         _ => "Apple Photos couldn’t add it. Try again."
     })
 }

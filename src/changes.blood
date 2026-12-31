@@ -1,6 +1,6 @@
 /// Titles, tags and the archive, and changes that can be taken back one by one: those an AI app made,
 /// and archiving. Pure, like `app.blood`.
-namespace safelight
+namespace phos
 
 /// What a change is about.
 @derive(Copy, Eq, Show)
@@ -43,7 +43,7 @@ pub fn State.is_shared(s: State, key: u32) -> bool { s.asset(key) is .Some(a) &&
 
 pub fn State.archived(s: State, key: u32) -> bool { s.mark(key).archived }
 
-/// The title given in Safelight, or empty.
+/// The title given in Phos, or empty.
 pub fn State.titled(s: State, key: u32) -> str { if key.to_u64() < s.titles.len() { s.titles[key.to_u64()].clone() } else { "" } }
 
 pub fn State.tag_ix(s: State, id: u32) -> Option<u64> {

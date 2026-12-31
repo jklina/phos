@@ -1,4 +1,4 @@
-namespace safelight
+namespace phos
 
 /// A field under a sky: rows of tufts that get smaller towards the horizon.
 priv fn field_scene(w: u32, h: u32) -> Vec<u8> {
@@ -82,7 +82,7 @@ test "depth light brightens what is near, darkens what is far, and matches at an
 test "an export makes its own depth map" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
         let _ = Native.init()
-        let tmp = std.r#test.TempDir.with_prefix("safelight")?
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let run = Native.export_open(999)
