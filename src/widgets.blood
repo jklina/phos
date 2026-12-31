@@ -43,6 +43,8 @@ pub struct ButtonLook {
     pub symbol: str = ""
     pub fill: bool = false
     pub primary: bool = false
+    /// The main buttons of the first screen, white instead of the accent.
+    pub white: bool = false
     /// Pressed in, as a flag every selected photo has.
     pub lit: bool = false
     pub off: bool = false
@@ -59,10 +61,10 @@ pub struct ButtonLook {
 
 /// A button. With `look.off` it is dimmed and does nothing.
 fn button(mut v: ui.View<Msg>, key: str, label: str, look: ButtonLook, msg: Msg) {
-    let over = rgb(if look.lit { 0xffffff } else if look.primary { ACCENT_HOVER } else { RAISE2 })
-    let ink = if look.lit { BG } else if look.primary { ON_ACCENT } else { TEXT }
-    let face = if look.primary { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-    let bg = if look.plain { ui.Color.clear() } else { rgb(if look.lit { TEXT } else if look.primary { ACCENT } else { RAISE }) }
+    let over = rgb(if look.lit || look.white { 0xffffff } else if look.primary { ACCENT_HOVER } else { RAISE2 })
+    let ink = if look.lit || look.white { BG } else if look.primary { ON_ACCENT } else { TEXT }
+    let face = if look.primary || look.white { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    let bg = if look.plain { ui.Color.clear() } else { rgb(if look.lit { TEXT } else if look.white { 0xf6f3ee } else if look.primary { ACCENT } else { RAISE }) }
     let id = v.scope_id().child(key)
     let st = if look.busy { v.style(ui.Style { bg: .Some(bg), radius: 6.0 }) } else if look.off {
         v.style(ui.Style { bg: .Some(bg), radius: 6.0, opacity: OFF })

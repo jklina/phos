@@ -402,6 +402,8 @@ pub struct State {
     pub info_date: str = ""
 
     pub pool: Pool = Pool {}
+    /// The eclipse behind the tiles of the first screen, `mosaic_size` large, while that is up.
+    pub intro: ui.ImageId = ui.ImageId.none()
 }
 
 // ---- sizes ----

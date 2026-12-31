@@ -25,16 +25,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 // ---- connect ----
 
-/// Words on the left; on the right a mosaic of plain tiles, as no photo can ship with the app.
+/// The part of the first screen with the tiles.
+pub fn State.mosaic_size(s: State) -> ui.Size { ui.Size { w: s.win.w - std.f32.round(s.win.w * 0.4167), h: s.win.h } }
+
+/// Words on the left; on the right a mosaic of tiles, windows onto the icon’s eclipse, as no photo can ship with the app.
 priv fn connect(s: State, mut v: ui.View<Msg>) {
-    let left = std.f32.round(s.win.w * 0.4167)
+    let size = s.mosaic_size()
+    let left = s.win.w - size.w
     v.row("connect", ui.Box.fill()) { mut v =>
         v.col("words", ui.Box { w: pt(left), h: .Fill, justify: .Center, pad: ui.Insets.xy(s.win.w * 0.05, 0.0) }) { mut v =>
             words(mut v, "Phos", 15.0, ui.FACE_BOLD, TEXT)
             v.spacer("g0", .Fill, pt(28.0))
             if s.reading > 0 { reading(s, mut v) } else { ask(s, mut v) }
         }
-        mosaic(mut v, s.win.w - left, s.win.h)
+        mosaic(mut v, s.intro, size.w, size.h)
     }
 }
 
@@ -53,9 +57,9 @@ priv fn reading(s: State, mut v: ui.View<Msg>) {
 
 priv fn ask(s: State, mut v: ui.View<Msg>) {
     if s.access is .NotAsked || s.cancelled {
-        headline(s, mut v, "Edit the photos you already have.")
+        headline(s, mut v, "Let’s tame that photo pile.")
         v.spacer("g1", .Fill, pt(24.0))
-        body(mut v, "body", "Phos opens your Apple Photos library. Your originals are never changed.")
+        body(mut v, "body", "Sort, search, rate and edit your Apple Photos library, all in one place. Crooked horizons welcome. Your originals are never changed.")
         v.spacer("g2", .Fill, pt(24.0))
         big_button(mut v, "go", "Connect Apple Photos", true, .Connect)
     } else if s.access is .Restricted {
@@ -81,7 +85,14 @@ priv fn ask(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn big_button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, msg: Msg) {
-    button(mut v, key, label, ButtonLook { h: 44.0, size: 15.0, side: 24.0, primary }, msg)
+    let look = ButtonLook { h: 44.0, size: 15.0, side: 24.0, white: primary }
+    if !primary {
+        button(mut v, key, label, look, msg)
+        return
+    }
+    // White like the light on the right, with the colors at its edges.
+    let edge = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0xff8a3d), to: rgb(0x5f8bff) }), radius: 7.0 })
+    v.row("edge", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(2.0, 0.0), style: edge }) { mut v => button(mut v, key, label, look, msg) }
 }
 
 priv fn headline(s: State, mut v: ui.View<Msg>, title: str) {
@@ -95,18 +106,28 @@ priv fn body(mut v: ui.View<Msg>, key: str, text: str) {
     v.text(key, text, v.style(ui.Style { font: ui.Font { line_height: 24.0, ..ui.Font.sized(16.0, ui.FACE_REGULAR) }, color: .Some(rgb(TEXT)) }))
 }
 
-priv fn mosaic(mut v: ui.View<Msg>, w: f32, h: f32) {
+priv fn mosaic(mut v: ui.View<Msg>, picture: ui.ImageId, w: f32, h: f32) {
     let shapes: Vec<f32> = [1.5, 0.67, 1.0, 0.8, 1.5, 1.33, 0.67, 1.5, 1.78, 0.75, 1.0, 0.67, 1.5, 0.8, 1.33, 1.0, 1.5, 0.67, 1.5, 0.75, 1.33, 1.0, 0.67, 1.5, 0.8, 1.5]
-    let g = Grid.build(move shapes, w, 210.0)
-    v.col("mosaic", ui.Box { w: pt(w), h: pt(h), gap: PHOTO_GAP, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    let g = Grid.build(move shapes, w - PHOTO_GAP, 210.0)
+    v.stack("mosaic", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x242424)), clip_children: true }), ..fixed(w, h) }) { mut v =>
         v.decorative()
-        for r in 0..g.rows.len() {
-            let row = g.rows[r]
-            v.row_ix(r, ui.Box { h: pt(row.h), gap: PHOTO_GAP }) { mut v =>
-                for i in row.first..row.end {
-                    let warm = i % 9 == 4
-                    let st = v.style(ui.Style { bg: .Some(if warm { ui.Color.from_rgb(ACCENT, 0.22) } else { rgb(0x222222 + (i % 5).to_u32() * 0x050505) }), radius: 3.0 })
-                    v.rect("t$i", ui.Box { style: st, ..fixed(g.ratios[i] * row.h, row.h) })
+        if !picture.is_none() { v.image("light", ui.Size { w, h }, picture) }
+        // Over it only what is between the tiles: a square frame around each, and a round one for its corners.
+        let square = v.style(ui.Style { border_w: PHOTO_GAP / 2.0, border: .Some(rgb(BG)) })
+        let round = v.style(ui.Style { border_w: PHOTO_GAP / 4.0, border: .Some(rgb(BG)), radius: 3.0 + PHOTO_GAP / 4.0 })
+        v.col("tiles", ui.Box.fill()) { mut v =>
+            for r in 0..g.rows.len() {
+                let row = g.rows[r]
+                v.row_ix(r, ui.Box { h: pt(row.h + PHOTO_GAP) }) { mut v =>
+                    for i in row.first..row.end {
+                        let tw = g.ratios[i] * row.h
+                        v.stack("t$i", fixed(tw + PHOTO_GAP, row.h + PHOTO_GAP)) { mut v =>
+                            v.rect("square", ui.Box { style: square, ..ui.Box.fill() })
+                            v.row("in", ui.Box { pad: ui.Insets.xy(PHOTO_GAP / 4.0, PHOTO_GAP / 4.0), ..ui.Box.fill() }) { mut v =>
+                                v.rect("round", ui.Box { style: round, ..fixed(tw + PHOTO_GAP / 2.0, row.h + PHOTO_GAP / 2.0) })
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -156,6 +156,9 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
 // later in the same slot, or 0 when it failed or the window still uses all of them. slot: 0 or 1.
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                            uint32_t w, uint32_t h, const sl_part *part);
+// The first screen's eclipse, the same way. turn: 0-1, how far around its light is.
+uint64_t sl_eclipse(uint32_t w, uint32_t h, float turn);
+void     sl_eclipse_drop(void);   // frees its surfaces
 double   sl_render_ms(void);   // time the last render took on the graphics chip
 
 // ---- removing things (repair.m) ----

@@ -379,3 +379,15 @@ test "the fixture LUTs do what their README says, and a 1D LUT is exact" {
         assert Native.look_put(rgb, 1, 255, [0.0f32, 0.0, 0.0, 1.0, 1.0, 1.0]) == 0
     }
 }
+
+test "the first screen's eclipse is drawn at any size, all the way around" {
+    provide { Native } {
+        for turn in [0.0f32, 0.3, 0.999] { assert Native.eclipse(320, 200, turn) != 0 }
+        assert Native.eclipse(200, 320, 0.0) != 0
+        assert Native.eclipse(0, 320, 0.0) == 0
+        Native.eclipse_drop()
+        Native.eclipse_drop()
+        assert Native.eclipse(200, 320, 0.5) != 0
+        Native.eclipse_drop()
+    }
+}

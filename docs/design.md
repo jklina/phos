@@ -64,7 +64,8 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 
 ## Parts
 
-- **Button:** 32 high, 12 side padding, `raise`. One accent button per area at most. Large (44 high) on Connect only.
+- **Button:** 32 high, 12 side padding, `raise`. One accent button per area at most. Large (44 high) on Connect only, where the main one is `#f6f3ee` with `#1a1a1a` text and a 2-point edge, `#ff8a3d` on the left to `#5f8bff` on the right.
+- **Eclipse:** on Connect, behind the tiles, which are `#242424` where it is dark. The icon’s ring, 82% of the shorter side across. Its light goes around clockwise in 24 seconds, 30 pictures a second; it stands still with Reduce Motion.
 - **Slider:** label left, value right in a 52-wide field, track below. Track 3 high in `#5e5e5e`, filled `#e4e4e4` from zero to the value. Handle 14 across, `#f2f2f2`.
 - **Selected photo:** 3-point accent outline outside the photo. The active one among several gets another 2-point white ring.
 - **Check button:** 24 circle, 6 from the top left. Shown on hover, and on every selected photo when several are selected. Always shown in the Presets filmstrip.

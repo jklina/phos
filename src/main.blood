@@ -1234,6 +1234,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     defer link.close()
     let told: u32 = 0
     let tick = std.time.millis(500)
+    let frame = std.time.millis(FRAME_MS)
     let waiting: Vec<SavedName> = []
     let query = ""
     s.set_access(Native.photos_status())
@@ -1244,9 +1245,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let .Some(one) = ui.ExternalSlot.new(1) else { return 4 }
     let .Some(two) = ui.ExternalSlot.new(2) else { return 4 }
     let .Some(three) = ui.ExternalSlot.new(3) else { return 4 }
+    let .Some(four) = ui.ExternalSlot.new(4) else { return 4 }
     let easel = Easel { after: one, before: two, histogram: three }
     let tiles: Vec<TileSlot> = []
-    for n in 4u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
+    let sun = Sun { slot: four }
+    for n in 5u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
     let looks = Looks {}
     let words: Option<Words> = .None
     let fresh = Fresh {}
@@ -1262,11 +1265,13 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let bits: (u64, u64) = (0, 0)
     let reach = Reach {}
     let calm = Native.reduce_motion() == 1
+    let still = calm || !shot.is_empty()
     let said = Said {}
     let counted: u64 = 0
     loop {
         let ears = link.fds()
         let busy = link.busy()
+        let moves = !s.open && !still
         if !r.next(
         mut s,
         |_s, mut sh| {
@@ -1276,6 +1281,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             }, motion: if calm { .Reduced } else { .Full } })
             sh.fd(wake, .Wake)
             for fd in ears { sh.fd(fd, .Wake) }
+            if moves { sh.every("light", frame, .Wake) }
             if busy { sh.every("ai", tick, .Wake) }
         },
         |_w, s, mut v| draw(s, mut v),
@@ -1372,6 +1378,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             load(mut r, mut s, wanted)
             last = move wanted
         }
+        paint_sun(mut r, mut s, mut sun, win.scale, still)
         paint_edit(mut r, mut s, mut easel, mut looks, mut d, win.scale)
         if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
         if redraw_late(mut r, mut s, mut looks, mut d, mut late, mut deep) { r.wake_now() }
@@ -1405,6 +1412,46 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     carry_out(mut s, mut d, mut looks, mut words)
     if s.open { d.save(mut s, .SavePrefs) }
     0
+}
+
+/// How long the light of the first screen takes to go around, and the time between two pictures of it.
+const TURN_NS: u64 = 24_000_000_000
+const FRAME_MS: i64 = 33
+
+/// What the first screen's eclipse last showed.
+@derive(Copy)
+priv struct Sun { slot: ui.ExternalSlot, since: u64 = 0, w: u32 = 0, h: u32 = 0, turn: f32 = 0.0 }
+
+/// Draws the eclipse of the first screen while that is up, and lets go of it after. `still` keeps it from moving.
+priv fn paint_sun(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sun: Sun, scale: f32, still: bool) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+    if s.open {
+        if s.intro.is_none() { return }
+        s.intro = ui.ImageId.none()
+        let _ = r.with_window(ui.app.MAIN) { mut w => w.clear_external(sun.slot) }
+        Native.eclipse_drop()
+        r.invalidate(ui.app.MAIN)
+        return
+    }
+    let now = std.perf.now_ns()
+    if s.intro.is_none() { sun.since = now }
+    let size = s.mosaic_size()
+    let w = (size.w * scale).to_u32()
+    let h = (size.h * scale).to_u32()
+    let turn = if still { 0.0 } else { (((now - sun.since) % TURN_NS).to_f64() / TURN_NS.to_f64()).to_f32() }
+    // Other things wake the loop too.
+    let soon = std.f32.abs(turn - sun.turn) * 24_000.0 < FRAME_MS.to_f32() * 0.7
+    if !s.intro.is_none() && w == sun.w && h == sun.h && soon { return }
+    // Without a picture the tiles are plain.
+    let surface = Native.eclipse(w, h, turn)
+    if surface == 0 { return }
+    let bound = false
+    let _ = r.with_window(ui.app.MAIN) { mut win => bound = win.bind_external(sun.slot, ui.ExternalSource.Surface, surface, false) }
+    if !bound { return }
+    s.intro = ui.ImageId.external(sun.slot)
+    sun.w = w
+    sun.h = h
+    sun.turn = turn
+    r.invalidate(ui.app.MAIN)
 }
 
 priv fn last_act(s: State) -> u32 { if s.acts.is_empty() { 0 } else { s.acts[s.acts.len() - 1].n } }

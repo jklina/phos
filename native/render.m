@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
+#include <simd/simd.h>
 #include <os/lock.h>
 #include "phos.h"
 #import "render.h"
@@ -387,6 +388,33 @@ kernel void shrink(texture2d<float> img [[texture(0)]],
     out.write(float4(sum / 16, 1), gid);
 }
 
+// The first screen's eclipse, the one of the icon (scripts/icon.swift): light added up from its wavelengths, each bent a
+// little differently. `waves` has the color of each; `at` the angle of the open side and how open it is.
+kernel void eclipse(texture2d<float, access::write> out [[texture(0)]],
+                    constant float4 *waves [[buffer(0)]], constant uint &n [[buffer(1)]], constant float2 &at [[buffer(2)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    float2 size = float2(out.get_width(), out.get_height());
+    float k = 278 / (.41 * min(size.x, size.y));     // the sun's edge is at 278, as in the icon
+    float2 d = (float2(gid) + .5 - size / 2) * float2(k, -k), to = float2(cos(at.x), sin(at.x));
+    float r = length(d), side = pow((1 + dot(d, to) / max(r, 1e-3)) / 2, 2.2), moon = 278 - 17 * (.6 + .4 * at.y);
+    float3 sum = 0;
+    for (uint i = 0; i < n; i++) {
+        float s = 2 * float(i) / float(n - 1) - 1;   // -1 violet, 1 red
+        float in = 278 + s * (8 + 16 * (1 - side)) - r;
+        float past = length(d + to * 29.7 * at.y * (1 - s * .24)) - moon;
+        float v = exp(-max(in, 0.) / (26 + 60 * side)) * sqrt(30 / (max(in, 0.) + 10)) / (1 + exp(-clamp(in / (3.2 + 3 * (1 - side)), -40., 40.)));
+        v *= (.2 + 2.8 * side) / (1 + exp(-clamp(past / 3, -40., 40.)));
+        v += .45 * exp(-max(-in, 0.) / (26 + 34 * side - 10 * s)) * pow(side, 1.6) / (1 + exp(clamp(in / 6, -40., 40.)));
+        sum += v * waves[i].rgb;
+    }
+    sum = max(sum, 0.) * 1.5 + .0172;                // on the gray of the tiles
+    float top = max3(sum.r, sum.g, sum.b);
+    float3 c = sum / top * (1 - exp(-top));
+    c += (1 - c) * saturate((top - 1.1) / 2.6);      // the brightest burns out to white
+    c = select(1.055 * pow(c, 1 / 2.4) - .055, c * 12.92, c <= .0031308);
+    out.write(float4(saturate(c + (hash(float2(gid)) - .5) / 255), 1), gid);
+}
+
 // Lays a patch over the photo at `at`. gid counts from `from`.
 kernel void mend(texture2d<float> patch [[texture(0)]],
                  texture2d<float, access::read_write> img [[texture(1)]],
@@ -434,7 +462,7 @@ enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
 
 static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_queue;
-static id<MTLComputePipelineState> g_pso, g_shrink, g_mend;
+static id<MTLComputePipelineState> g_pso, g_shrink, g_mend, g_eclipse;
 static id<MTLTexture> g_no_look;
 static id<MTLBuffer> g_no_line;
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
@@ -464,6 +492,8 @@ static BOOL ready(void) {
         if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
         id<MTLFunction> lay = [lib newFunctionWithName:@"mend"];
         if (lay) g_mend = [g_dev newComputePipelineStateWithFunction:lay error:&e];
+        id<MTLFunction> sun = [lib newFunctionWithName:@"eclipse"];
+        if (sun) g_eclipse = [g_dev newComputePipelineStateWithFunction:sun error:&e];
         if (!g_pso) { fprintf(stderr, "image engine: %s\n", e.localizedDescription.UTF8String ?: "no Metal device"); return; }
         g_queue = [g_dev newCommandQueue];
         g_no_look = cube_texture(1);
@@ -904,7 +934,7 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
 
 // Three surfaces take turns in each slot, so none is drawn into while the window shows it.
 typedef struct { IOSurfaceRef surf[3]; __strong id<MTLTexture> tex[3]; int last; } swap_set;
-static swap_set g_swaps[2];
+static swap_set g_swaps[3];  // the last for the first screen
 
 static BOOL size_set(swap_set *s, uint32_t w, uint32_t h) {
     if (s->tex[0].width == w && s->tex[0].height == h) return YES;
@@ -923,6 +953,12 @@ static BOOL size_set(swap_set *s, uint32_t w, uint32_t h) {
     return YES;
 }
 
+// One of s's surfaces that the window doesn't use, or -1.
+static int free_one(swap_set *s) {
+    for (int k = 1; k <= 3; k++) if (!IOSurfaceIsInUse(s->surf[(s->last + k) % 3])) return (s->last + k) % 3;
+    return -1;
+}
+
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                            uint32_t w, uint32_t h, const sl_part *part) {
     if (slot > 1 || curve_len != CURVE_STEPS || !w || !h || !part->w || !part->h || part->w > MAX_SIDE
@@ -931,8 +967,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
         SLPhoto *img = held(image, SLPhoto.class);
         swap_set *s = &g_swaps[slot];
         if (!img || !size_set(s, part->w, part->h)) return 0;
-        int ix = -1;
-        for (int k = 1; k <= 3 && ix < 0; k++) if (!IOSurfaceIsInUse(s->surf[(s->last + k) % 3])) ix = (s->last + k) % 3;
+        int ix = free_one(s);
         if (ix < 0) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         encode(cb, picture_of(img, r), map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
@@ -940,6 +975,58 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
         s->last = ix;
         return (uint64_t)(uintptr_t)s->surf[ix];
+    }
+}
+
+#define WAVES 21
+
+static float bell(float l, float mid, float below, float above) { float t = (l - mid) / (l < mid ? below : above); return expf(-.5f * t * t); }
+
+uint64_t sl_eclipse(uint32_t w, uint32_t h, float turn) {
+    if (!can_hold(w, h) || !g_eclipse) return 0;
+    static simd_float4 waves[WAVES];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Each wavelength's color in linear sRGB, from the eye's response (Wyman, Sloan and Shirley's fit). Together they are white.
+        simd_float4 all = 0;
+        for (int i = 0; i < WAVES; i++) {
+            float l = 425 + 210.f * i / (WAVES - 1);
+            float x = 1.056f * bell(l, 599.8f, 37.9f, 31) + .362f * bell(l, 442, 16, 26.7f) - .065f * bell(l, 501.1f, 20.4f, 26.2f);
+            float y = .821f * bell(l, 568.8f, 46.9f, 40.5f) + .286f * bell(l, 530.9f, 16.3f, 31.1f);
+            float z = 1.217f * bell(l, 437, 11.8f, 36) + .681f * bell(l, 459, 26, 13.8f);
+            waves[i] = simd_max(simd_make_float4(3.2406f * x - 1.5372f * y - .4986f * z, -.9689f * x + 1.8758f * y + .0415f * z, .0557f * x - .2040f * y + 1.0570f * z, 1), -.05f);
+            all += waves[i];
+        }
+        for (int i = 0; i < WAVES; i++) waves[i] /= all;
+    });
+    @autoreleasepool {
+        swap_set *s = &g_swaps[2];
+        int ix = size_set(s, w, h) ? free_one(s) : -1;
+        if (ix < 0) return 0;
+        // The light goes around once a turn, clockwise from the upper right, and narrows twice on the way.
+        simd_float2 at = {(float)M_PI / 6 - turn * 2 * (float)M_PI, .75f + .25f * cosf(turn * 4 * (float)M_PI)};
+        uint32_t n = WAVES;
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+        [e setComputePipelineState:g_eclipse];
+        [e setTexture:s->tex[ix] atIndex:0];
+        [e setBytes:waves length:sizeof waves atIndex:0];
+        [e setBytes:&n length:sizeof n atIndex:1];
+        [e setBytes:&at length:sizeof at atIndex:2];
+        go(e, g_eclipse, w, h);
+        if (!ran(cb)) return 0;
+        g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
+        s->last = ix;
+        return (uint64_t)(uintptr_t)s->surf[ix];
+    }
+}
+
+void sl_eclipse_drop(void) {
+    swap_set *s = &g_swaps[2];
+    for (int i = 0; i < 3; i++) {
+        s->tex[i] = nil;
+        if (s->surf[i]) CFRelease(s->surf[i]);
+        s->surf[i] = NULL;
     }
 }
 
