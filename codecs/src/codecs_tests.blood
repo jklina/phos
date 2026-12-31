@@ -102,6 +102,12 @@ test "files are the same every time" {
     provide { std.tasks.PoolTasks } { assert all_files(px, 700, 300, []) == all_files(px, 700, 300, []) }
 }
 
+test "lossy WebP is the same made by one task and by many" {
+    let px = picture(1500, 900, false)
+    let one = provide { std.tasks.Tasks.Deterministic } { codecs.vp8.encode(px, 1500, 900, 6000, 85, []) }
+    for _ in 0..5 { assert one == provide { std.tasks.PoolTasks } { codecs.vp8.encode(px, 1500, 900, 6000, 85, []) } }
+}
+
 test "the photo's data is in the file" {
     provide { std.tasks.PoolTasks } {
         let px = picture(20, 20, false)
