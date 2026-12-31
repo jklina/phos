@@ -278,6 +278,7 @@ pub fn State.delete_photos(mut s: State) {
 /// What came of it. The photos themselves leave when Photos reports the change.
 pub fn State.deleted(mut s: State, status: u32, n: u64) {
     s.deleting = false
+    s.event_left(status == 0)
     s.to_say = match status {
         0 => "Moved ${photos_text(n)} to Recently Deleted in Photos"
         1 => ""

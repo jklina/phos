@@ -95,7 +95,7 @@ scripts/package.sh && python3 scripts/check-update.py   # updating itself, with 
 ## Privacy
 
 - Photos, faces and names stay on your Mac. The models run there too.
-- Phos changes your Apple Photos library in two cases only, both started by you: photos you drop on the window are added, and archived photos you delete go to Recently Deleted, with macOS asking first.
+- Phos changes your Apple Photos library in two cases only, both started by you: photos you drop on the window are added, and archived photos or whole events you delete go to Recently Deleted, with macOS asking first.
 - The downloaded app asks GitHub which version is the newest when it opens and once a day. That sends nothing about you or your photos, and you can turn it off under Phos › Check for Updates. A copy you built yourself never asks.
 - AI access is off by default. If you connect an AI app that runs in the cloud, the photos it looks at are sent to the company behind it. AI apps can't see faces, or the names of people and pets.
 

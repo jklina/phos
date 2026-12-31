@@ -818,6 +818,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .CopyPrompt => Native.copy_text(std.bytes.of_str(s.ai_prompt).view_of())
             // An AI app may have moved one out of the archive since the click.
             .DeletePhotos { keys } => if (keys.all { k => s.archived(k) }) { Native.delete_photos(keys) } else { s.deleting = false }
+            .DeleteEvent { keys } => Native.delete_photos(keys)
             .ChooseFiles => choose_files(mut s)
             .ChooseFolder => choose_folder(mut s)
             .ExportOpen { key } => {

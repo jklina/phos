@@ -220,3 +220,26 @@ test "VoiceOver hears messages, and photos chosen by keyboard" {
     s.trouble = "The disk is full."
     assert s.news(mut said) == "The disk is full."
 }
+
+test "Return opens the dialog that deletes an event, but never agrees to it" {
+    let s = some_photos(20)
+    let when = Vec.filled<f64>(s.at.len(), 0.0)
+    for i in 1..when.len() { when[i] = 1_780_000_000.0 + i.to_f64() * 60.0 }
+    s.take_times(when, Vec.filled<i32>(s.at.len(), 20601))
+    s.visit(.Event { id: s.events.list[0].id })
+    s.todo = []
+    let k = Keys.new(s)
+    assert k.to("Delete event")
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.dialog is .DeleteEvent && k.a.s.events.leaving.len() == 20
+    for _ in 0..3 { k.key(.Enter, ui.Mods {}) }
+    assert k.a.s.dialog is .DeleteEvent && !k.a.s.deleting
+    k.key(.Escape, ui.Mods {})
+    assert k.a.s.dialog is .None && !k.a.s.deleting
+    // Only the button itself does.
+    assert k.to("Delete event")
+    k.key(.Enter, ui.Mods {})
+    assert k.to("Delete 20 photos")
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.dialog is .None && k.a.s.deleting && (k.a.s.todo.any { t => t is .DeleteEvent { .. } })
+}

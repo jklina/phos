@@ -138,6 +138,8 @@ try:
     for wrong in ("June 2025", "2025-06-01T00:00", "2025-6-1"):
         m.bad("find_photos", "is a date such as", **{"from": wrong})
     m.bad("find_photos", "Unknown name", colour="red")
+    for t in ("delete_event", "delete_photos"):
+        m.bad(t, "unknown tool")
     m.bad("view_photos", "no photo with the id", ids=["nope"])
     m.bad("view_photos", "At most 8", ids=[p["id"] for p in photos[:9]])
 

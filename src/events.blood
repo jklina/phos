@@ -91,6 +91,11 @@ pub struct Events {
     /// What `ties` was, for Undo, and the same until the message about it shows.
     pub undo: Option<Ties> = .None
     pub was: Option<Ties> = .None
+    /// The photos the dialog asks about deleting, counted when it opened, and the name of their event.
+    pub leaving: Vec<u32> = []
+    pub leaving_name: str = ""
+    /// A photo of the event macOS is asking about, 0 when it isn't.
+    going: u32 = 0
     /// Where a photo is in `taken` and its event in `list`, by key, plus 1.
     ix: Vec<u32> = []
     of: Vec<u32> = []
@@ -244,12 +249,17 @@ priv fn Events.find(e: Events, x: Stake, ends: bool) -> Option<u64> {
     if ends { if after == 0 { .None } else { .Some(after - 1) } } else if after == e.taken.len() { .None } else { .Some(after) }
 }
 
+/// Whether all photos of the event that line `x` began are gone. The line would be found at the next event, `i`.
+priv fn Events.deserted(e: Events, x: Stake, i: u64) -> bool {
+    e.where_is(x.key) is .None && (e.ties.holds.any { h => h.from.at >= x.at && h.to.at < e.taken[i].at })
+}
+
 /// Divides all of `taken` into stretches, with trips put together.
 priv fn Events.divide(mut e: Events) -> Vec<Stretch> {
     let n = e.taken.len()
     e.cut = cuts(e.taken)
     let forced = Vec.filled<bool>(n, false)
-    for x in e.ties.lines { if e.find(x, false) is .Some(i) { forced[i] = true } }
+    for x in e.ties.lines { if e.find(x, false) is .Some(i) && !e.deserted(x, i) { forced[i] = true } }
     let held = Vec.filled<u32>(n, 0)
     for h in 0..e.ties.holds.len() {
         let x = e.ties.holds[h].clone()
@@ -653,6 +663,45 @@ fn State.undo_event(mut s: State) {
     let .Some(was) = s.events.undo.take() else { return }
     s.events.ties = was
     s.redraw_events()
+}
+
+// ---- deleting ----
+
+/// The photos that go when the open event is deleted: all it has, archived ones and those a filter hides too.
+/// None when it can't be deleted now.
+priv fn State.can_leave(s: State) -> Vec<u32> {
+    let .Some(i) = s.event() else { return [] }
+    if s.deleting || s.events.old || s.events.list[i].daily { return [] }
+    [k for k in s.events.list[i].keys if s.asset(k) is .Some(_) && !s.is_shared(k)]
+}
+
+/// Notes what the dialog is about. False when there is nothing to delete.
+fn State.count_leaving(mut s: State) -> bool {
+    s.events.leaving = s.can_leave()
+    s.events.leaving_name = s.title()
+    !s.events.leaving.is_empty()
+}
+
+/// Has macOS ask to delete the photos the dialog counted. When the event isn't the same any more nothing goes,
+/// as the user agreed to something else. AI apps have no way here: it takes the dialog.
+fn State.delete_event(mut s: State) {
+    if !(s.dialog is .DeleteEvent) { return }
+    s.dialog = .None
+    let keys = std.mem.take(mut s.events.leaving)
+    if keys.is_empty() || keys != s.can_leave() {
+        s.to_say = "The event changed in the meantime, so nothing was deleted"
+        return
+    }
+    s.deleting = true
+    s.events.going = keys[0]
+    s.todo.push(.DeleteEvent { keys })
+}
+
+/// Goes back to all events once the open one was deleted. What the user corrected about it stays saved, and does
+/// nothing without its photos: if they are recovered, the event is as it was.
+fn State.event_left(mut s: State, gone: bool) {
+    let id = std.mem.replace(mut s.events.going, 0)
+    if gone && id != 0 && s.screen is .Library && s.event() is .Some(i) && s.events.with(id) == .Some(i) { s.visit(.Events) }
 }
 
 // ---- what the photos show ----
