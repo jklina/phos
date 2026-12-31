@@ -1,3 +1,5 @@
-Your photos are now grouped into events, by when and where they were taken. Find them at the top of the sidebar, and rename, merge, divide or delete them as you like.
+Your photos are now grouped into events, by when and where they were taken. Find them at the top of the sidebar, and rename, merge, divide or delete them as you like, or pick photos and make your own.
 Photos can be imported from a camera or memory card. Connect one and it shows up in the sidebar.
 Phos can now update itself. It looks for a new version when it opens and once a day; you can turn that off under Check for Updates in the Phos menu.
+Last import shows what you added most recently.
+Albums have a page of their own, with covers. Pin the ones you use most to the sidebar.

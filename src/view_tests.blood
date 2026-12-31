@@ -107,7 +107,7 @@ test "the wheel stops at both ends" {
 
 test "the sidebar and the sort menu work with the mouse" {
     let r = Rig.new(photos_of(40))
-    r.click(80.0, 169.0)
+    r.click(80.0, 201.0)
     assert r.s.source == .Favorites && r.s.shown.len() == 20
     r.click(876.0, 88.0)
     assert r.s.menu == .Sort
@@ -200,7 +200,9 @@ test "every dialog, message and empty state draws" {
 
 test "New album takes typing at once, Return saves it, and the album opens" {
     let r = Rig.new(photos_of(40))
-    r.click(80.0, 528.0)
+    r.click(80.0, 169.0)
+    assert r.s.source is .Albums
+    r.click(1010.0, TOP_H + HEAD_H / 2.0)
     assert r.s.dialog == .NewAlbum
     r.key(.Char { ch: 'p' }, ui.Mods {})
     assert r.s.album_name == "p" && r.s.picks == 0
@@ -347,7 +349,7 @@ test "the export dialog works with the mouse and keyboard" {
 
 test "a click on People and then on a face opens that person's photos" {
     let r = Rig.new(crowd())
-    r.click(80.0, 392.0)
+    r.click(80.0, 424.0)
     assert r.s.source is .People
     let (x, y) = middle(r.s, 1)
     r.click(x, y)

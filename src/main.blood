@@ -23,7 +23,8 @@ priv fn read_library(mut s: State) needs { Native } {
         keys.truncate(have)
         let name = text_of(title, head.title_len.to_u64())
         let folded = fold(name)
-        albums.push(Album { id: head.id, title: name, keys, fold: folded, shared: head.shared == 1 })
+        let len = Native.album_lid(i, mut title)
+        albums.push(Album { id: head.id, title: name, keys, fold: folded, shared: head.shared == 1, lid: text_of(title, len) })
     }
     s.set_library(move assets, move albums)
 }
@@ -76,6 +77,7 @@ priv fn find_events(mut s: State) needs { Native, std.sys.Fs } {
         s.events.ties.holds[i].from = s.found_again(s.events.ties.holds[i].from)
         s.events.ties.holds[i].to = s.found_again(s.events.ties.holds[i].to)
     }
+    for i in 0..s.events.ties.picks.len() { for k in 0..s.events.ties.picks[i].photos.len() { s.events.ties.picks[i].photos[k] = s.found_again(s.events.ties.picks[i].photos[k]) } }
     let when = Vec.filled<f64>(s.at.len(), 0.0)
     let days = Vec.filled<i32>(s.at.len(), 0)
     for a in s.assets {
@@ -255,10 +257,11 @@ priv fn recall_pets(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fa
 
 /// What the user corrected about events, and what their photos were found to show.
 priv fn recall_events(mut s: State, mut st: Store) needs { Native, std.sys.Fs } fails { bsqlite.Error } {
-    let (lines, holds) = st.ties()?
+    let (lines, holds, picks) = st.ties()?
     s.events.ties = Ties {
         lines: [stake_of(x) for x in lines]
         holds: [Hold { from: stake_of(h.from), to: stake_of(h.to), name: h.name.clone(), plain: h.plain, also: h.also.clone() } for h in holds]
+        picks: [Pick { photos: [stake_of(x) for x in p.photos], name: p.name.clone(), plain: p.plain } for p in picks]
     }
     for x in st.subjects()? {
         let k = key_for(x.photo)
@@ -347,7 +350,8 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pets(rows, called, merged)?
         }
         .SaveEvents => st.set_ties([saved_stake(x) for x in s.events.ties.lines],
-            [SavedHold { from: saved_stake(h.from), to: saved_stake(h.to), name: h.name.clone(), plain: h.plain, also: h.also.clone() } for h in s.events.ties.holds])?
+            [SavedHold { from: saved_stake(h.from), to: saved_stake(h.to), name: h.name.clone(), plain: h.plain, also: h.also.clone() } for h in s.events.ties.holds],
+            [SavedPick { photos: [saved_stake(x) for x in p.photos], name: p.name.clone(), plain: p.plain } for p in s.events.ties.picks])?
         .SaveSubject { key } => if s.events.subjects.get_view(key) is .Some(x) { st.set_subject(SavedSubject { photo: id_of(key), n: x.n, text: x.text.clone() })? }
         .SaveMembers { id, keys, inside } => {
             let ids: Vec<str> = []
@@ -355,6 +359,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_members(id, ids, inside)?
         }
         .SaveTaken { seen } => st.add_taken(seen)?
+        .SavePins => st.set_pref("pins", std.text.join(s.pins, "\n"))?
         .SaveLatest => st.set_pref("latest", std.text.join([id_of(k) for k in s.latest], "\n"))?
         .SaveCamera { id } => if s.camera_ix(id) is .Some(i) {
             let c = s.cams.list[i].clone()
@@ -451,6 +456,7 @@ fn Disk.load(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
             recall_acts(mut s, mut st)?
             recall_events(mut s, mut st)?
             recall_latest(mut s, mut st)?
+            if s.pins.is_empty() { s.pins = [x.clone() for x in std.text.split(st.pref("pins")?, "\n") if !x.is_empty()] }
             recall_presets(mut s, mut st)?
         }
         done = true

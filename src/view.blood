@@ -250,6 +250,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         heading(mut v, "Library")
         source(s, mut v, "events", .Events, "calendar", "Events", s.events.n)
         source(s, mut v, "all", .All, "photo", "All photos", s.mine - std.num.min(s.archive, s.mine))
+        source(s, mut v, "albums", .Albums, "rectangle.stack", "Albums", s.own.len() + s.albums.len())
         if !s.latest.is_empty() { source(s, mut v, "latest", .Latest, "square.and.arrow.down", "Last import", s.latest_n) }
         source(s, mut v, "fav", .Favorites, "heart", "Favorites", s.favorites)
         source(s, mut v, "edited", .Edited, "slider.horizontal.3", "Edited", s.edited)
@@ -262,20 +263,14 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         if !s.pets.finds.broken { source(s, mut v, "pets", .Pets, "pawprint", "Pets", s.pets.shown.len()) }
         source(s, mut v, "archived", .Archived, "archivebox", "Archived", s.archive)
         looking(s, mut v)
-        for (shared, name) in [(false, "Albums in Photos"), (true, "Shared albums in Photos")] {
-            if !(s.albums.any { a => a.shared == shared }) { continue }
-            v.spacer("gap$name", .Fill, pt(12.0))
-            heading(mut v, name)
-            for a in s.albums { if a.shared == shared { source(s, mut v, "album${a.id}", .Album { id: a.id }, "rectangle.stack", a.title, a.keys.len() - a.hidden) } }
-        }
-        v.spacer("gap2", .Fill, pt(12.0))
-        heading(mut v, "Albums")
-        for a in s.own { source(s, mut v, "own${a.id}", .Own { id: a.id }, "rectangle.stack", a.title, a.keys.len() - a.hidden) }
-        let st = v.style(ui.Style { hover_bg: .Some(rgb(RAISE)), bg: .Some(ui.Color.clear()), radius: 6.0, focus_for: v.scope_id().child("new") })
-        v.row("new", ui.Box { h: pt(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-            v.on_click(.Ask { dialog: .NewAlbum })
-            glyph(mut v, "icon", "plus", 16.0, 12.5, MUTED)
-            words(mut v, "New album", 13.0, ui.FACE_REGULAR, MUTED)
+        let pinned = s.pinned()
+        if !pinned.is_empty() {
+            v.spacer("gap2", .Fill, pt(12.0))
+            heading(mut v, "Pinned albums")
+            for at in pinned { if s.album_at(at) is .Some((own, i)) {
+                let list = if own { s.own.view_of() } else { s.albums.view_of() }
+                source(s, mut v, "${if own { "own" } else { "album" }}${list[i].id}", at, "rectangle.stack", list[i].title, list[i].keys.len() - list[i].hidden)
+            } }
         }
         let first = true
         for t in s.tags {
@@ -351,7 +346,8 @@ priv fn heading(mut v: ui.View<Msg>, text: str) {
 priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str, name: str, count: u64) {
     let pace = if at is .Camera { id } { s.haul_pace(id) } else if step_of(at) is .Some(step) { s.pace(step) } else { Pace.Done }
     let off = s.sight.off && !(at is .Camera { .. })
-    let on = s.source.home() == at
+    // A pinned album is lit itself, and not the line of all albums.
+    let on = if s.is_pinned(s.source) { s.source == at } else { s.source.home() == at }
     let st = v.style(ui.Style {
         bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() })
         hover_bg: .Some(rgb(if on { RAISE2 } else { RAISE }))
@@ -373,18 +369,25 @@ priv fn source(s: State, mut v: ui.View<Msg>, key: str, at: Source, symbol: str,
 
 priv fn main_pane(s: State, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { h: pt(HEAD_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
-        if s.source is .Event { .. } {
-            button(mut v, "back", "Events", ButtonLook { symbol: "chevron.left" }, .Show { source: .Events })
-            v.describe_label("Back to Events")
+        if s.source is .Event { .. } | .Album { .. } | .Own { .. } {
+            let name = if s.source is .Event { .. } { "Events" } else { "Albums" }
+            button(mut v, "back", name, ButtonLook { symbol: "chevron.left" }, .Show { source: s.source.home() })
+            v.describe_label("Back to $name")
         }
-        v.col("title", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.col("title", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             words(mut v, s.title(), 20.0, ui.FACE_SEMIBOLD, TEXT)
             v.describe_heading()
+            // One line, cut off after the last word that fits, as a long title takes two.
             let busy = s.sort is .Name && s.names_busy
-            words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else if s.camera() is .Some(i) { s.cams.list[i].text() } else if s.source is .Events { events_text((s.shown.filter { k => !s.is_strip(k) }).len()) } else if s.source is .Event { .. } { s.event_text() } else if s.source is .People { s.people_text() } else if s.source is .Pets { s.pets_text() } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED)
+            v.col("about", ui.Box { w: .Fill, h: pt(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => words(mut v, if busy { "Reading names, ${grouped(s.names_read)} of ${grouped(s.assets.len())}" } else if s.camera() is .Some(i) { s.cams.list[i].text() } else if s.source is .Events { events_text((s.shown.filter { k => !s.is_strip(k) }).len()) } else if s.source is .Albums { albums_text(s.shown.len()) } else if s.source is .Event { .. } { s.event_text() } else if s.source is .People { s.people_text() } else if s.source is .Pets { s.pets_text() } else { photos_text(s.shown.len()) }, 13.0, ui.FACE_REGULAR, MUTED) }
         }
         if s.camera() is .Some(i) { camera_head(s, mut v, s.cams.list[i]) }
+        if s.source is .Albums { button(mut v, "new", "New album", ButtonLook { symbol: "plus" }, .Ask { dialog: .NewAlbum }) }
         if s.on_tiles() { return }
+        if s.source is .Album { .. } | .Own { .. } {
+            let on = s.is_pinned(s.source)
+            button(mut v, "pin", if on { "Take out of the sidebar" } else { "Pin to the sidebar" }, ButtonLook { symbol: if on { "pin.slash" } else { "pin" }, bare: true }, .Pin)
+        }
         if s.main_w() > 700.0 {
             v.row("stars", ui.Box { w: .Hug, h: pt(24.0), align: .Center }) { mut v =>
                 for n in 1u8..6u8 { star(mut v, n, n <= s.min_stars, 18.0, 11.0, if n == 1 { "At least 1 star" } else { "At least $n stars" }, .MinStars { n }) }
@@ -408,7 +411,8 @@ priv fn main_pane(s: State, mut v: ui.View<Msg>) {
             if s.source is .Event { .. } {
                 v.space()
                 if s.event() is .Some(i) && !s.events.list[i].daily {
-                    button(mut v, "merge", "Merge with the one before", ButtonLook { h: 28.0, off: s.event_before() is .None }, .EventMerge)
+                    if s.is_made() { button(mut v, "back", "Put photos back", ButtonLook { h: 28.0 }, .EventBack) }
+                    else { button(mut v, "merge", "Merge with the one before", ButtonLook { h: 28.0, off: s.event_before() is .None }, .EventMerge) }
                     button(mut v, "name", "Rename", ButtonLook { h: 28.0 }, .Ask { dialog: .NameEvent })
                     button(mut v, "delete", if s.deleting { "Waiting for macOS" } else { "Delete event…" }, ButtonLook { h: 28.0, symbol: "trash", off: s.deleting, bare: s.main_w() < 860.0 }, .Ask { dialog: .DeleteEvent })
                 }
@@ -489,6 +493,7 @@ priv fn nothing(s: State, mut v: ui.View<Msg>) {
                 .Album { .. } => "This album has no photos in it."
                 .Duplicates => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No picture is in your library more than once." }
                 .Similar => if s.sight.broken { "This Mac can’t look for them." } else if s.sight.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.sight.left)} to go." } else { "No shots of the same scene were taken within a minute of each other." }
+                .Albums => "Albums show up here once you make one, here or in Apple Photos."
                 .Latest => "Photos from your last import show up here, except ones you archived or deleted."
                 .Screenshots => "Screenshots in Apple Photos show up here."
                 .People => if s.people.finds.left > 0 { "Phos hasn’t looked at all photos yet, ${grouped(s.people.finds.left)} to go." } else { "Someone shows up here once they are in 3 photos." }
@@ -535,23 +540,25 @@ priv fn photos(s: State, mut v: ui.View<Msg>) {
 
 priv fn grid_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
-    if s.source is .Events { return cover_row(s, mut v, r) }
+    if s.source is .Events | .Albums { return cover_row(s, mut v, r) }
     if s.source is .Camera { .. } { return shot_row(s, mut v, r) }
     v.row_ix(r, ui.Box { h: pt(row.tall()) }) { mut v =>
         for i in row.first..row.end { if s.shown[i] >= PERSON_KEY { person_tile(s, mut v, s.shown[i], row.h) } else { tile(s, mut v, i, s.grid.ratios[i] * row.h, row.h) } }
     }
 }
 
-/// A row of the Events page, with the year above the first of each.
+/// A row of the Events or Albums page, with the year or kind above the first of each.
 priv fn cover_row(s: State, mut v: ui.View<Msg>, r: u64) {
     let row = s.grid.rows[r]
     v.col_ix(r, ui.Box { h: pt(row.tall()) }) { mut v =>
-        if row.head > 0.0 && s.event_at(s.shown[row.first]) is .Some(i) {
-            v.row("year", ui.Box { h: pt(row.head), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => words(mut v, "${s.events.list[i].year}", 15.0, ui.FACE_SEMIBOLD, TEXT) }
+        if row.head > 0.0 {
+            let tile = s.shown[row.first]
+            let text = if s.event_at(tile) is .Some(i) { "${s.events.list[i].year}" } else if tile >= OWN_KEY { "Made in Phos" } else if s.album_at(album_source(tile)) is .Some((_, i)) && s.albums[i].shared { "Shared albums in Apple Photos" } else { "In Apple Photos" }
+            v.row("year", ui.Box { h: pt(row.head), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => words(mut v, text, 15.0, ui.FACE_SEMIBOLD, TEXT) }
             v.describe_heading()
         }
         v.row("covers", ui.Box { h: .Hug, gap: COVER_GAP - 2.0 * EDGE }) { mut v =>
-            for i in row.first..row.end { if s.is_strip(s.shown[i]) { event_strip(s, mut v, s.shown[i], s.grid.ratios[i] * row.h) } else { event_tile(s, mut v, s.shown[i], s.grid.ratios[i] * row.h, row.h) } }
+            for i in row.first..row.end { if s.shown[i] < EVENT_KEY { album_tile(s, mut v, s.shown[i], s.grid.ratios[i] * row.h, row.h) } else if s.is_strip(s.shown[i]) { event_strip(s, mut v, s.shown[i], s.grid.ratios[i] * row.h) } else { event_tile(s, mut v, s.shown[i], s.grid.ratios[i] * row.h, row.h) } }
         }
     }
 }
@@ -561,11 +568,28 @@ priv fn event_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
     let .Some(i) = s.event_at(key) else { return }
     let e = s.events.list[i]
     let known = e.title() != e.plain()
-    let at = v.id_at("event", key.to_u64())
-    v.col_at("event", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, pad: ui.Insets.all(EDGE), style: ring(mut v, at) }) { mut v =>
-        v.on_click(.Show { source: .Event { id: e.id } })
-        v.row("cover", ui.Box { gap: COVER_SEAM, style: v.style(ui.Style { clip_children: true, radius: 6.0 }), ..fixed(w, h) }) { mut v =>
-            let parts = s.cover(i, w, h)
+    cover_tile(s, mut v, key, w, h, .Event { id: e.id }, e.title(), if known { "${e.plain()}, ${photos_text(e.n)}" } else { photos_text(e.n) })
+    v.describe_label(if known { "${e.title()}, ${e.full()}, ${photos_text(e.n)}" } else { "${e.full()}, ${photos_text(e.n)}" })
+}
+
+priv fn album_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
+    let at = album_source(key)
+    let .Some((own, i)) = s.album_at(at) else { return }
+    let list = if own { s.own.view_of() } else { s.albums.view_of() }
+    let n = photos_text(list[i].keys.len() - list[i].hidden)
+    cover_tile(s, mut v, key, w, h, at, list[i].title, if s.is_pinned(at) { "$n, pinned" } else { n })
+    v.describe_label("${list[i].title}, $n")
+}
+
+/// Up to three photos with a name and a line under them, which open `to`.
+priv fn cover_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32, to: Source, name: str, about: str) {
+    let at = v.id_at("cover", key.to_u64())
+    v.col_at("cover", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, pad: ui.Insets.all(EDGE), style: ring(mut v, at) }) { mut v =>
+        v.on_click(.Show { source: to })
+        let parts = s.cover(key, w, h)
+        let bare = parts.is_empty()
+        v.row("cover", ui.Box { gap: COVER_SEAM, align: .Center, justify: if bare { .Center } else { .Start }, style: v.style(ui.Style { clip_children: true, radius: 6.0, bg: .Some(if bare { rgb(PANEL) } else { ui.Color.clear() }) }), ..fixed(w, h) }) { mut v =>
+            if bare { glyph(mut v, "none", "rectangle.stack", 32.0, 24.0, MUTED) }
             // Of three, the last two are on top of each other.
             for n in 0..if parts.len() == 3 { 1u64 } else { parts.len() } { filled(s, mut v, parts[n]) }
             if parts.len() == 3 { v.col("rest", ui.Box { gap: COVER_SEAM, ..fixed(parts[1].1.w, h) }) { mut v =>
@@ -576,11 +600,10 @@ priv fn event_tile(s: State, mut v: ui.View<Msg>, key: u32, w: f32, h: f32) {
         v.col("under", ui.Box { w: pt(w), h: pt(COVER_UNDER - 2.0 * EDGE - 12.0), gap: 1.0, pad: ui.Insets { top: 6.0, specified: true }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             // One line each, cut off after the last word that fits.
             let line = v.style(ui.Style { clip_children: true })
-            v.col("name", ui.Box { w: .Fill, h: pt(18.0), style: line }) { mut v => words(mut v, e.title(), 13.0, ui.FACE_SEMIBOLD, TEXT) }
-            v.col("about", ui.Box { w: .Fill, h: pt(18.0), style: line }) { mut v => words(mut v, if known { "${e.plain()}, ${photos_text(e.n)}" } else { photos_text(e.n) }, 13.0, ui.FACE_REGULAR, MUTED) }
+            v.col("name", ui.Box { w: .Fill, h: pt(18.0), style: line }) { mut v => words(mut v, name, 13.0, ui.FACE_SEMIBOLD, TEXT) }
+            v.col("about", ui.Box { w: .Fill, h: pt(18.0), style: line }) { mut v => words(mut v, about, 13.0, ui.FACE_REGULAR, MUTED) }
         }
     }
-    v.describe_label(if known { "${e.title()}, ${e.full()}, ${photos_text(e.n)}" } else { "${e.full()}, ${photos_text(e.n)}" })
 }
 
 /// The everyday photos of a month, in one thin row.
@@ -594,7 +617,7 @@ priv fn event_strip(s: State, mut v: ui.View<Msg>, key: u32, w: f32) {
             words(mut v, "Everyday", 13.0, ui.FACE_REGULAR, TEXT)
             words(mut v, "${e.month}, ${photos_text(e.n)}", 13.0, ui.FACE_REGULAR, MUTED)
         }
-        let parts = s.cover(i, w, STRIP_H)
+        let parts = s.cover(key, w, STRIP_H)
         v.row("photos", ui.Box { w: .Fill, h: pt(STRIP_H), gap: STRIP_GAP }) { mut v => for p in parts { filled(s, mut v, p) } }
         if e.n > parts.len() { words(mut v, "${grouped(e.n - parts.len())} more", 13.0, ui.FACE_REGULAR, MUTED) }
     }
@@ -857,7 +880,8 @@ priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
         button(mut v, "a", "Rename", ButtonLook { off: !one, fill: true }, .Ask { dialog: .Title })
         button(mut v, "b", "Tags", ButtonLook { fill: true }, .Ask { dialog: .Tags })
     }
-    if s.source is .Event { .. } { button(mut v, "split", "Start new event here", ButtonLook { fill: true, off: !s.can_split() }, .EventSplit) }
+    if !one && s.source is .Latest | .Event { .. } { button(mut v, "make", "Make an event", ButtonLook { fill: true, off: !s.can_make() }, .EventMake) }
+    else if s.source is .Event { .. } { button(mut v, "split", "Start new event here", ButtonLook { fill: true, off: !s.can_split() }, .EventSplit) }
     button(mut v, "archive", if s.all_archived() { "Move out of archive" } else { "Archive" }, ButtonLook { fill: true, symbol: "archivebox" }, .Archive)
     if s.source is .Archived { button(mut v, "delete", if s.deleting { "Waiting for macOS" } else { "Delete from Photos…" }, ButtonLook { fill: true, symbol: "trash", off: s.deleting || !s.all_archived() }, .DeletePhotos) }
     v.row("copy", ui.Box { gap: 8.0 }) { mut v =>

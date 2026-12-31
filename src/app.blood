@@ -46,6 +46,8 @@ pub enum Source {
     Similar
     /// What Photos says is a screenshot, those that look accidental first.
     Screenshots
+    /// All albums.
+    Albums
     /// An album in Photos, which Phos can only show.
     Album { id: u32 }
     /// An album made in Phos.
@@ -162,6 +164,8 @@ pub enum Todo {
     SaveTaken { seen: str }
     /// Saves `State.latest`.
     SaveLatest
+    /// Saves `State.pins`.
+    SavePins
     WipeShots { camera: u32, keys: Vec<u32> }
     Eject { id: u32 }
     /// Saves what the user chose for a camera.
@@ -260,6 +264,11 @@ pub enum Msg {
     EventMerge
     /// Starts a new event at the selected photo.
     EventSplit
+    /// Makes the selected photos an event, and ends one made that way.
+    EventMake
+    EventBack
+    /// Puts the open album in the sidebar, or takes it out.
+    Pin
     /// Deletes the photos the dialog counted.
     EventDelete
     /// Lets AI apps in, or keeps them out.
@@ -308,7 +317,7 @@ pub enum Msg {
 
 /// `fold` is the title without case or accents, for searching and comparing. `hidden` of its photos
 /// are archived. A tag is kept like an album. `shared` is for shared albums of Photos.
-pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "", pub hidden: u64 = 0, pub shared: bool = false }
+pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "", pub hidden: u64 = 0, pub shared: bool = false, pub covers: Vec<u32> = [], pub lid: str = "" }
 
 pub struct State {
     pub access: Access = .NotAsked
@@ -402,6 +411,8 @@ pub struct State {
     /// What the last import added, and how many of those are still there.
     pub latest: Vec<u32> = []
     pub latest_n: u64 = 0
+    /// The albums in the sidebar, as `Album.pin` says.
+    pub pins: Vec<str> = []
     /// Shown until it stops being true, such as when changes can't be saved.
     pub trouble: str = ""
     pub prefs_n: u32 = 0
@@ -478,7 +489,7 @@ pub fn State.note(s: State) -> str {
         else if s.source is .Similar { if s.shown.is_empty() { "" } else { "Taken close together. Select the ones to keep in a row." } }
         else if s.source is .Screenshots { s.stray_note() }
         else if s.source is .Person { .. } { "Someone else in a photo? Select it, then choose Not this person." }
-        else if s.source is .Event { .. } { if s.event() is .Some(i) && s.events.list[i].daily { "Photos of this month that are in no event." } else { "To divide it, select the first photo of the new event." } }
+        else if s.source is .Event { .. } { if s.event() is .Some(i) && s.events.list[i].daily { "In no event. Select a few to make one of them." } else if s.is_made() { "You picked these photos. Select a few to make another event of them." } else { "Select a few to make an event of them, or one to divide it there." } }
         else if s.source is .Pets { "To add a pet, select a few photos of it and give it a name." }
         else if s.source is .Animals { "Select a few photos of one pet, the more different the better." }
         else if s.source is .Pet { .. } { s.pet_note(s.pet()) }
@@ -543,6 +554,7 @@ pub fn State.title(s: State) -> str {
         .Similar => "Similar shots"
         .Screenshots => "Screenshots"
         .Latest => "Last import"
+        .Albums => "Albums"
         .People => "People"
         .Person { id } => s.people.name(id)
         .Pets => "Pets"
@@ -594,6 +606,7 @@ fn State.refilter(mut s: State) {
             .People => ([PERSON_KEY + id for id in s.people.shown if fold.is_empty() || std.text.contains(s.people.list[s.people.person(id) ?? 0].fold, fold)], none)
             .Pets => ([PET_KEY + id for id in s.pets.shown if fold.is_empty() || std.text.contains(s.pets.list[s.pets.pet(id) ?? 0].fold, fold)], none)
             .Events => s.event_tiles()
+            .Albums => s.album_tiles()
             _ => s.camera_tiles()
         }
         s.starts = move starts
@@ -628,7 +641,7 @@ fn State.refilter(mut s: State) {
         let keep = match s.source {
             .All | .Archived | .Duplicates | .Similar => a.shared == 0
             .Screenshots => a.shot == 1 && a.shared == 0
-            .People | .Pets | .Events | .Camera { .. } => false
+            .People | .Pets | .Events | .Albums | .Camera { .. } => false
             .Person { .. } | .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => with[key.to_u64()]
             .Favorites => s.favorite(key)
             .Album { .. } | .Own { .. } | .Tag { .. } | .Event { .. } => key.to_u64() < member.len() && member[key.to_u64()] != 0
@@ -788,6 +801,7 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
     s.grid = match s.source {
         .Camera { .. } => Grid.days(move ratios, w, s.target, s.starts)
         .Events => Grid.covers(s.shown.len(), w, s.starts, [i for i in 0..s.shown.len() if s.is_strip(s.shown[i])])
+        .Albums => Grid.covers(s.shown.len(), w, s.starts, [])
         .People | .Pets => Grid.sets(move ratios, w, person_w(w), s.starts)
         _ => Grid.sets(move ratios, w, s.target, s.starts)
     }
@@ -796,24 +810,25 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
     if s.index(hold) is .Some(i) {
         let row = s.grid.rows[s.grid.row_of(i)]
         to = row.y + part * row.tall().to_f64()
-    } else if hold >= EVENT_KEY && s.on_tiles() { to = s.scroll }
+    } else if hold >= ALBUM_KEY && s.on_tiles() { to = s.scroll }
     s.scroll = std.num.clamp(to, 0.0, s.grid.max_scroll(s.grid_h().to_f64()))
 }
 
-/// The Events, People or Pets page, or a camera: tiles in place of photos of the library.
-pub fn State.on_tiles(s: State) -> bool { s.source is .Events | .People | .Pets | .Camera { .. } }
+/// The Events, Albums, People or Pets page, or a camera: tiles in place of photos of the library.
+pub fn State.on_tiles(s: State) -> bool { s.source is .Events | .Albums | .People | .Pets | .Camera { .. } }
 
 /// The line of the sidebar a list belongs to.
 pub fn Source.home(at: Source) -> Source {
     match at {
         .Event { .. } => .Events
+        .Album { .. } | .Own { .. } => .Albums
         .Person { .. } => .People
         .Pet { .. } | .Guesses { .. } | .Animals | .Added { .. } => .Pets
         _ => at
     }
 }
 
-/// Goes to another list. On the pages of events, people and pets no photo is selected, so that no key changes one unseen.
+/// Goes to another list. On the pages of events, albums, people and pets no photo is selected, so that no key changes one unseen.
 fn State.visit(mut s: State, source: Source) {
     s.source = source
     s.menu = .None
@@ -1343,6 +1358,9 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .EventPlain => s.name_event("")
         .EventMerge => s.merge_event()
         .EventSplit => s.split_event()
+        .EventMake => s.make_event()
+        .EventBack => s.put_back()
+        .Pin => s.flip_pin()
         .EventDelete => s.delete_event()
         .PetIs { yes } => s.pet_is(yes, mut cmds)
         .PetAuto => s.pet_auto(mut cmds)
@@ -1485,8 +1503,8 @@ fn State.want_rows(s: State, first: u64, end: u64, scale: f32, mut out: Vec<Want
     for r in first..end {
         let row = s.grid.rows[r]
         for i in row.first..row.end {
-            if s.event_at(s.shown[i]) is .Some(e) {
-                for (key, _, whole) in s.cover(e, s.grid.ratios[i] * row.h, row.h) { out.push(want(s, key, whole.w, whole.h, scale)) }
+            if s.shown[i] >= ALBUM_KEY && s.shown[i] < SHOT_KEY {
+                for (key, _, whole) in s.cover(s.shown[i], s.grid.ratios[i] * row.h, row.h) { out.push(want(s, key, whole.w, whole.h, scale)) }
                 continue
             }
             if s.shown[i] != s.active { out.push(want(s, s.shown[i], s.grid.ratios[i] * row.h, row.h, scale)) }

@@ -254,7 +254,7 @@ pub fn State.file_haul(mut s: State) -> bool {
     s.cams.filing = move left
     if any {
         s.recount()
-        if s.source is .Own { .. } { s.refresh() }
+        if s.source is .Own { .. } | .Albums { s.refresh() }
     }
     any
 }

@@ -80,7 +80,7 @@ test "a party, everyday photos and a trip are told apart" {
         // Any of its photos leads to an event.
         let k = s.events.list[1].keys[7]
         s.visit(.Event { id: k })
-        assert s.shown.len() == 40 && s.title() == "Lisbon, June 6" && s.event_text() == "Lisbon, June 6, 2026. 40 photos"
+        assert s.shown.len() == 40 && s.title() == "Lisbon, June 6" && s.event_text() == "40 photos. Lisbon, June 6, 2026"
         // Archived photos stay in it, unseen.
         s.only(k)
         tell_events(mut s, .Archive)
@@ -126,7 +126,7 @@ test "renaming keeps the place and date, finds both, and can be undone" {
         assert s.album_name == "Lisbon, June 2"
         s.name_event("Ana’s birthday")
         tell_events(mut s, .Noop)
-        assert s.dialog is .None && s.title() == "Ana’s birthday" && s.event_text() == "Originally Lisbon, June 2, 2026. 12 photos"
+        assert s.dialog is .None && s.title() == "Ana’s birthday" && s.event_text() == "12 photos. Originally Lisbon, June 2, 2026"
         assert s.todo.contains(.SaveEvents)
         s.visit(.Events)
         for (text, n) in [("birthday", 1u64), ("portugal june", 3), ("lisbon 2026 ana", 1), ("porto", 0)] {
@@ -158,7 +158,7 @@ test "events can be merged and divided, and stay that way" {
         s.name_event("Market")
         tell_events(mut s, .EventMerge)
         assert s.title() == "Market" && s.shown.len() == 27 && s.toast == "Merged with Beach"
-        assert s.events.list[0].fits("beach") && s.event_text() == "Originally Lisbon, June 2–3, 2026. 27 photos"
+        assert s.events.list[0].fits("beach") && s.event_text() == "27 photos. Originally Lisbon, June 2–3, 2026"
         // Divided at another photo: the first part keeps the name.
         let at = s.events.list[0].keys[20]
         s.only(s.events.list[0].keys[0])
@@ -171,9 +171,8 @@ test "events can be merged and divided, and stay that way" {
         // Worked out again from what was saved, with a photo in the middle gone.
         let gone = s.events.list[1].keys[19]
         for h in 0..s.events.ties.holds.len() { if s.events.ties.holds[h].to.key == gone { s.events.ties.holds[h].to.key = 0 } }
-        s.events.taken.retain { t => t.key != gone }
+        s.events.all.retain { t => t.key != gone }
         for i in 0..s.events.ix.len() { s.events.ix[i] = 0 }
-        for i in 0..s.events.taken.len() { s.events.ix[s.events.taken[i].key.to_u64()] = i.to_u32() + 1 }
         s.draw_events()
         assert told(s).starts_with("Lisbon, June 3: 7 / Market: 19 / ")
         // Together again, and that undone.
@@ -261,7 +260,7 @@ test "covers fill the page and each other's rooms" {
     provide { std.sys.SystemFs } {
         let s = weekend()?
         let sum: f32 = 0.0
-        for (_, room, whole) in s.cover(0, 250.0, 158.0) {
+        for (_, room, whole) in s.cover(EVENT_KEY + s.events.list[0].id, 250.0, 158.0) {
             sum += room.w * room.h
             assert whole.w >= room.w - 0.01 && whole.h >= room.h - 0.01
         }
@@ -293,11 +292,69 @@ test "everyday photos get a thin row of their own" {
         let e = s.events.list[at]
         // The newest first, squares, as many as fit and are there.
         assert e.covers[0] == e.keys[e.keys.len() - 1] && s.is_strip(EVENT_KEY + e.id)
-        let some = s.cover(at, STRIP_NAME + STRIP_MORE + 2.5 * (STRIP_H + STRIP_GAP), STRIP_H)
+        let some = s.cover(EVENT_KEY + e.id, STRIP_NAME + STRIP_MORE + 2.5 * (STRIP_H + STRIP_GAP), STRIP_H)
         assert some.len() == std.num.min(2, e.n) && some[0].1 == ui.Size { w: STRIP_H, h: STRIP_H }
-        assert s.cover(at, 100.0, STRIP_H).is_empty()
+        assert s.cover(EVENT_KEY + e.id, 100.0, STRIP_H).is_empty()
         // Only events are counted.
         assert s.events.n == (s.events.list.filter { x => !x.daily }).len()
+    }
+}
+
+/// Selects these photos and makes them an event.
+priv fn make_of(mut s: State, keys: [u32]) {
+    s.only(keys[0])
+    for k in keys { let _ = s.picked.insert(k) }
+    tell_events(mut s, .EventMake)
+}
+
+test "picked photos become an event of exactly those" {
+    provide { std.sys.SystemFs } {
+        // Two on the 5th, a party on the 6th and two on the 7th.
+        let s = state_of([at_home(), [Snap { hour: 105.0, place: 1 }, Snap { hour: 114.0, place: 1 }], spread(139.0, 145.0, 20, 1), [Snap { hour: 159.0, place: 1 }, Snap { hour: 166.0, place: 4 }]])?
+        let at = s.events.list.find_index { e => e.daily && e.keys.len() == 3 } ?? 0
+        let k = s.events.list[at].keys.clone()
+        let party = s.events.list[s.events.list.find_index { e => e.keys.len() == 20 } ?? 0].keys.clone()
+        s.visit(.Event { id: party[0] })
+        s.name_event("Ana’s birthday")
+        // Everyday photos from before and after the party, which stays as it is.
+        make_of(mut s, [k[0], k[2]])
+        assert s.is_made() && s.shown == [k[2], k[0]].to_vec() && s.toast == "Made an event of 2 photos" && s.title() == "Lisbon, June 5–7"
+        assert s.events.with(party[0]) == s.events.with(party[19]) && s.events.with(k[1]) is .Some(d) && s.events.list[d].daily
+        // The party, the trip to Tokyo and this one.
+        assert s.events.n == 3
+        // Some out of the middle of the party, its first one too: what is left is one event and keeps its name.
+        let out = [party[0], party[9], party[10], party[11], party[12], party[13], party[14], party[15]].to_vec()
+        make_of(mut s, out)
+        assert s.shown.len() == 8 && s.events.ties.picks.len() == 2
+        let .Some(rest) = s.events.with(party[1]) else { assert false }
+        assert s.events.list[rest].keys.len() == 12 && s.events.list[rest].title() == "Ana’s birthday"
+        // It can be renamed and searched for, but not merged or divided; all of it is an event already.
+        s.name_event("The cake")
+        tell_events(mut s, .Noop)
+        assert s.title() == "The cake" && s.event_before() is .None && !s.can_make()
+        s.only(party[10])
+        assert !s.can_split() && !s.can_make()
+        // One of them moves on to another.
+        make_of(mut s, [party[10], k[0]])
+        assert s.shown.len() == 2 && s.events.ties.picks.len() == 3 && s.events.list[s.events.with(party[9]) ?? 0].keys.len() == 7
+        assert s.events.list[s.events.with(k[2]) ?? 0].keys.len() == 1
+        // Reading the library again changes nothing, and what isn't there now is kept in mind.
+        let before = told(s)
+        s.draw_events()
+        assert told(s) == before
+        // Merging others leaves them alone.
+        s.visit(.Event { id: party[1] })
+        tell_events(mut s, .EventMerge)
+        assert s.events.ties.picks.len() == 3
+        // Put back and Undo.
+        s.visit(.Event { id: party[10] })
+        tell_events(mut s, .EventBack)
+        assert s.events.ties.picks.len() == 2 && s.events.with(party[10]) == s.events.with(party[1])
+        tell_events(mut s, .UndoBatch)
+        assert s.events.ties.picks.len() == 3
+        let sum: u64 = 0
+        for e in s.events.list { sum += e.keys.len() }
+        assert sum == s.events.all.len()
     }
 }
 
@@ -336,11 +393,12 @@ test "corrections and names are saved" {
         let st = Store.in_memory()?
         defer st.close()
         let hold = SavedHold { from: SavedStake { photo: "A", at: 1 }, to: SavedStake { photo: "B", at: -5 }, name: "Ana’s birthday", plain: true, also: "beach" }
-        st.set_ties([SavedStake { photo: "X", at: 9 }], [hold.clone()])?
-        st.set_ties([SavedStake { photo: "C", at: 7 }], [hold])?
+        st.set_ties([SavedStake { photo: "X", at: 9 }], [hold.clone()], [])?
+        st.set_ties([SavedStake { photo: "C", at: 7 }], [hold], [SavedPick { photos: [SavedStake { photo: "P", at: 3 }, SavedStake { photo: "Q", at: 4 }], name: "Cake", plain: false }])?
         st.set_subject(SavedSubject { photo: "A", n: 3, text: "Dogs" })?
         st.set_subject(SavedSubject { photo: "A", n: 4, text: "Cats" })?
-        let (lines, holds) = st.ties()?
+        let (lines, holds, picks) = st.ties()?
+        assert picks.len() == 1 && picks[0].name == "Cake" && picks[0].photos.len() == 2 && picks[0].photos[1].photo == "Q"
         assert lines.len() == 1 && lines[0].photo == "C" && lines[0].at == 7 && holds.len() == 1
         assert holds[0].to.at == -5 && holds[0].name == "Ana’s birthday" && holds[0].plain && holds[0].also == "beach"
         let all = st.subjects()?
@@ -351,15 +409,14 @@ test "corrections and names are saved" {
 /// What `main.blood` does once Photos says that `gone` left: a library without them, and events from that.
 priv fn without(mut s: State, gone: [u32]) {
     s.set_library([a for a in s.assets if !gone.to_vec().contains(a.key)], [])
-    s.events.taken.retain { t => !gone.to_vec().contains(t.key) }
+    s.events.all.retain { t => !gone.to_vec().contains(t.key) }
     retake(mut s)
 }
 
 /// Works the events out from `taken`.
 priv fn retake(mut s: State) {
-    s.events.taken.sort_by { (a: Taken, b: Taken) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    s.events.all.sort_by { (a: Taken, b: Taken) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
     s.events.ix = Vec.filled<u32>(s.at.len(), 0)
-    for i in 0..s.events.taken.len() { s.events.ix[s.events.taken[i].key.to_u64()] = i.to_u32() + 1 }
     s.draw_events()
     folded(mut s)
     s.refresh()
@@ -449,7 +506,7 @@ test "nothing is deleted that the dialog didn't count" {
         // One joined it.
         let id = s.events.list[1].id
         tell_events(mut s, .Ask { dialog: .DeleteEvent })
-        for i in 0..s.events.taken.len() { if s.events.taken[i].key == s.events.list[2].keys[0] { s.events.taken[i].at = s.events.taken[s.events.ix[id.to_u64()].to_u64() - 1].at + 60.0 } }
+        for i in 0..s.events.all.len() { if s.events.all[i].key == s.events.list[2].keys[0] { s.events.all[i].at = s.events.all[s.events.ix[id.to_u64()].to_u64() - 1].at + 60.0 } }
         retake(mut s)
         s.visit(.Event { id })
         s.todo = []
@@ -481,7 +538,7 @@ test "a deleted event leaves its neighbors alone, and comes back as it was" {
         let i = s.events.with(start) ?? 0
         let keys = s.events.list[i].keys.clone()
         assert s.title() == "Fuji"
-        let (assets, taken, ties) = (s.assets.clone(), s.events.taken.clone(), s.events.ties.clone())
+        let (assets, taken, ties) = (s.assets.clone(), s.events.all.clone(), s.events.ties.clone())
         without(mut s, keys)
         let after = told(s)
         s.events.ties = Ties {}
@@ -490,7 +547,7 @@ test "a deleted event leaves its neighbors alone, and comes back as it was" {
         // Recovered.
         s.events.ties = ties
         s.set_library(assets, [])
-        s.events.taken = taken
+        s.events.all = taken
         retake(mut s)
         assert told(s) == before
     }
@@ -500,7 +557,7 @@ test "photos added between two named events don't put them together" {
     provide { std.sys.SystemFs } {
         // The middle photos come later, from another camera.
         let s = state_of([at_home(), spread(33.0, 36.0, 12, 2), spread(36.5, 45.0, 30, 2), spread(45.5, 48.0, 12, 2)])?
-        let all = s.events.taken.clone()
+        let all = s.events.all.clone()
         let start = all.find_index { t => t.at >= all[all.len() - 54].at } ?? 0
         let between: Vec<u32> = [all[i].key for i in start + 12..start + 42]
         without(mut s, between)
@@ -510,7 +567,7 @@ test "photos added between two named events don't put them together" {
         }
         assert std.text.contains(told(s), "Lunch: 12") && std.text.contains(told(s), "Dinner: 12")
         s.set_library([Asset { key: i.to_u32() + 1, w: 1200, h: 800 } for i in 0..all.len()], [])
-        s.events.taken = all
+        s.events.all = all
         retake(mut s)
         assert std.text.contains(told(s), "Lunch: ") && std.text.contains(told(s), "Dinner: 12")
     }
