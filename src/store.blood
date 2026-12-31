@@ -374,14 +374,21 @@ pub fn Store.drop_preset(mut s: Store, id: u32) needs { std.sys.Fs } fails { bsq
 
 // ---- events ----
 
-/// What the user corrected about events: lines, then holds.
+/// What the user corrected about events: lines, holds and picks.
 pub fn Store.ties(mut s: Store) -> (Vec<SavedStake>, Vec<SavedHold>, Vec<SavedPick>) needs { std.sys.Fs } fails { bsqlite.Error } {
     let lines = s.db.query("SELECT photo, at FROM event_line ORDER BY seq")?
     let holds = s.db.query("SELECT photo, at, last, last_at, name, plain, also FROM event_hold ORDER BY seq")?
     let picks: Vec<SavedPick> = []
+    let ids: Vec<i64> = []
     for r in s.db.query("SELECT id, name, plain FROM event_pick ORDER BY id")?.rows {
-        let photos = s.db.query_params("SELECT photo, at FROM event_pick_photo WHERE pick = ? ORDER BY seq", [.Int(int_at(r, 0))])?
-        picks.push(SavedPick { photos: [SavedStake { photo: text_at(p, 0), at: int_at(p, 1) } for p in photos.rows], name: text_at(r, 1), plain: int_at(r, 2) == 1 })
+        ids.push(int_at(r, 0))
+        picks.push(SavedPick { photos: [], name: text_at(r, 1), plain: int_at(r, 2) == 1 })
+    }
+    // In the order of the picks, so one pass gives each its photos.
+    let k: u64 = 0
+    for r in s.db.query("SELECT pick, photo, at FROM event_pick_photo ORDER BY pick, seq")?.rows {
+        while k < ids.len() && ids[k] < int_at(r, 0) { k += 1 }
+        if k < ids.len() && ids[k] == int_at(r, 0) { picks[k].photos.push(SavedStake { photo: text_at(r, 1), at: int_at(r, 2) }) }
     }
     ([SavedStake { photo: text_at(r, 0), at: int_at(r, 1) } for r in lines.rows],
         [SavedHold { from: SavedStake { photo: text_at(r, 0), at: int_at(r, 1) }, to: SavedStake { photo: text_at(r, 2), at: int_at(r, 3) }, name: text_at(r, 4), plain: int_at(r, 5) == 1, also: text_at(r, 6) } for r in holds.rows], picks)

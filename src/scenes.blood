@@ -47,7 +47,6 @@ fn stage_later(mut s: State, scene: str) needs { std.sys.Clock } {
             s.visit(.Album { id: 2 })
             on(mut s, .Pin, mut cmds)
         } else { s.visit(.Albums) }
-        s.refresh()
     }
     if scene == "albums" {
         s.pick(s.shown[8], .Range)
@@ -340,7 +339,7 @@ fn stage_camera(mut s: State, scene: str) {
     }
 }
 
-/// Events once their photos were looked at: "events", "event", "eventrename", "eventsearch".
+/// Events once their photos were looked at: "events", "event", "eventrename", "eventsearch", "eventmake", "eventmade".
 /// "eventyears" and "eventlabel" spread the stock photos over some years.
 fn stage_events(mut s: State, scene: str) needs { Native } {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
@@ -349,10 +348,9 @@ fn stage_events(mut s: State, scene: str) needs { Native } {
         if Native.is_stock() == 0 { return }
         let when: Vec<f64> = [8.2e8 - i.to_f64() * 86400.0 * if i % 5 == 0 { 58.0 } else { 61.0 } for i in 0..s.at.len()]
         s.take_times(when, [(x / 86400.0).to_i32() for x in when])
-        s.draw_events()
         s.visit(.Events)
         s.scroll_to(1000.0)
-        if scene == "eventlabel" { s.tell_month(mut cmds) } else {
+        if scene == "eventlabel" { s.scroll_by_user(1000.0, mut cmds) } else {
             s.on_rail(.Over { at: 0.6 }, mut cmds)
             s.on_rail(.Rest { n: s.rail.over_n }, mut cmds)
         }

@@ -246,9 +246,7 @@ test "Return opens the dialog that deletes an event, but never agrees to it" {
 
 test "the right edge of Events is reached by Tab, says the month, and takes the arrow keys" {
     let s = some_photos(720)
-    let when: Vec<f64> = [if i == 0 { 0.0 } else { 6.0e8 + ((i - 1) / 9).to_f64() * 20.0 * 86400.0 + ((i - 1) % 9).to_f64() * 60.0 } for i in 0u64..s.at.len()]
-    s.take_times(when, [(x / 86400.0).to_i32() for x in when])
-    s.visit(.Events)
+    as_parties(mut s)
     let k = Keys.new(move s)
     assert k.a.s.rail.on && k.to("Go to a month") && k.ringed() && std.text.contains(k.said(), k.a.s.months[0].title())
     k.key(.Down, ui.Mods {})

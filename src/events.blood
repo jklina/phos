@@ -60,14 +60,16 @@ pub struct Event {
     pub place: str = ""
     pub dates: str = ""
     pub dated: str = ""
+    /// Of its first photo.
     pub year: i32 = 0
+    pub month: i32 = 0
     /// The few photos of a month that are in no event.
     pub daily: bool = false
     /// What else it can be found by: names it had, and where its towns are. `fold` is all of it, without case or
     /// accents, and empty until that is worked out.
     pub words: str = ""
     pub fold: str = ""
-    /// Photos that aren't archived, and up to three to show.
+    /// Photos that aren't archived, and those to show: up to three, or a row of everyday ones.
     pub n: u64 = 0
     pub covers: Vec<u32> = []
     /// Where it is in `taken`, and in `ties.holds`, plus 1.
@@ -409,7 +411,8 @@ priv fn Events.set_apart(mut e: Events) -> Vec<Vec<Taken>> {
 priv fn State.event_of(s: State, of: [Taken], pick: u64, plain: bool) -> Event {
     let t = of[0]
     let (dates, dated) = dates_text(t.day, std.num.max(t.day, of[of.len() - 1].day))
-    let ev = Event { id: t.key, place: s.events.atlas.sum_up([x.town for x in of]), dates, dated, year: date_of(t.day).0, order: t.day * 2 + 1, pick, keys: [x.key for x in of] }
+    let (y, m, _) = date_of(t.day)
+    let ev = Event { id: t.key, place: s.events.atlas.sum_up([x.town for x in of]), dates, dated, year: y, month: m, order: t.day * 2 + 1, pick, keys: [x.key for x in of] }
     if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.suits(of.len(), pick != 0) { ev.subject = j.text.clone() }
     let towns: Set<u32> = Set.new()
     for x in of { let _ = towns.insert(x.town) }
@@ -433,7 +436,7 @@ pub fn State.draw_events(mut s: State) {
             let (y, m, d) = date_of(t.day)
             if daily == 0 || daily_month != (y, m) {
                 let dates = "${month(m)} $y"
-                list.push(Event { id: t.key, place: "Everyday", dated: dates.clone(), dates, year: y, daily: true, order: (t.day - d + 1) * 2 })
+                list.push(Event { id: t.key, place: "Everyday", dated: dates.clone(), dates, year: y, month: m, daily: true, order: (t.day - d + 1) * 2 })
                 daily = list.len()
                 daily_month = (y, m)
             }
@@ -522,8 +525,15 @@ fn State.covers_of(s: State, keys: [u32]) -> Vec<u32> {
     for p in 0..parts {
         let (from, to) = (keys.len() * p / parts, keys.len() * (p + 1) / parts)
         let at = (from + to) / 2
-        for i in from..to { if s.liking(keys[i]) > s.liking(keys[at]) { at = i } }
-        best.push((s.liking(keys[at]), keys[at]))
+        let most = s.liking(keys[at])
+        for i in from..to {
+            let n = s.liking(keys[i])
+            if n > most {
+                at = i
+                most = n
+            }
+        }
+        best.push((most, keys[at]))
     }
     best.sort_by { (a: (u32, u32), b: (u32, u32)) -> std.Ordering => b.0.cmp(a.0) }
     [x.1 for x in best]
@@ -534,7 +544,7 @@ pub fn State.count_events(mut s: State) {
     s.events.stale = false
     s.events.n = 0
     for i in 0..s.events.list.len() {
-        let there: Vec<u32> = [k for k in s.events.list[i].keys if s.asset(k) is .Some(_) && !s.archived(k)]
+        let there: Vec<u32> = [k for k in s.events.list[i].keys if s.is_there(k)]
         s.events.list[i].n = there.len()
         if s.events.list[i].daily {
             s.events.list[i].covers = [there[there.len() - 1 - k] for k in 0..std.num.min(there.len(), STRIP_MOST)]
@@ -557,18 +567,11 @@ fn State.event_tiles(s: State) -> (Vec<u32>, Vec<u64>) {
     let last: (i32, i32) = (0, 0)
     for e in s.events.list {
         if e.n == 0 || !e.fits(s.query_fold) { continue }
-        if keys.is_empty() || e.when() != last { starts.push(keys.len()) }
-        last = e.when()
+        if keys.is_empty() || (e.year, e.month) != last { starts.push(keys.len()) }
+        last = (e.year, e.month)
         keys.push(EVENT_KEY + e.id)
     }
     (keys, starts)
-}
-
-/// The year and month it began in.
-fn Event.when(e: Event) -> (i32, i32) {
-    // Rounded down, also before 1970.
-    let (y, m, _) = date_of((e.order - if e.order % 2 == 0 { 0 } else { 1 }) / 2)
-    (y, m)
 }
 
 /// The one a tile stands for.
@@ -581,7 +584,8 @@ pub fn State.event(s: State) -> Option<u64> { if s.source is .Event { id } { s.e
 /// that. One takes all of it, two share it, and of three the first takes two thirds. Everyday photos are squares in
 /// a row instead, as many as fit.
 pub fn State.cover(s: State, tile: u32, w: f32, h: f32) -> Vec<(u32, ui.Size, ui.Size)> {
-    let keys = if s.event_at(tile) is .Some(i) { s.events.list[i].covers.clone() } else if tile >= EVENT_KEY { [] } else if s.album_at(album_source(tile)) is .Some((own, i)) { if own { s.own[i].covers.clone() } else { s.albums[i].covers.clone() } } else { [] }
+    let keys: Vec<u32> = []
+    if s.event_at(tile) is .Some(i) { keys = s.events.list[i].covers.clone() } else if tile_source(tile) is .Some(at) && s.album_at(at) is .Some(a) { keys = a.covers.clone() }
     if s.is_strip(tile) {
         let fit = std.num.max((w - STRIP_NAME - STRIP_MORE + STRIP_GAP) / (h + STRIP_GAP), 0.0).to_u64()
         return [s.filling(k, ui.Size { w: h, h }) for k in keys[0..std.num.min(fit, keys.len())]]

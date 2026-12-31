@@ -27,7 +27,7 @@ test "the Albums page has a cover for each, by kind" {
     s.query_fold = "tri"
     s.refresh()
     assert s.shown == [ALBUM_KEY + 3].to_vec()
-    assert album_source(ALBUM_KEY + 3) == .Album { id: 3 } && album_source(OWN_KEY + 1) == .Own { id: 1 }
+    assert tile_source(ALBUM_KEY + 3) == .Some(Source.Album { id: 3 }) && tile_source(OWN_KEY + 1) == .Some(Source.Own { id: 1 }) && tile_source(5) is .None && tile_source(SHOT_KEY) is .None
 }
 
 test "albums are pinned to the sidebar for good" {

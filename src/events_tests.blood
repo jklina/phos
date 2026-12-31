@@ -172,7 +172,6 @@ test "events can be merged and divided, and stay that way" {
         let gone = s.events.list[1].keys[19]
         for h in 0..s.events.ties.holds.len() { if s.events.ties.holds[h].to.key == gone { s.events.ties.holds[h].to.key = 0 } }
         s.events.all.retain { t => t.key != gone }
-        for i in 0..s.events.ix.len() { s.events.ix[i] = 0 }
         s.draw_events()
         assert told(s).starts_with("Lisbon, June 3: 7 / Market: 19 / ")
         // Together again, and that undone.
@@ -246,7 +245,7 @@ test "a name from the photos is only kept when it fits them" {
 
 test "covers fill the page and each other's rooms" {
     for w in [180.0f32, 500.0, 832.0, 1300.0] {
-        let g = Grid.covers(23, w, [0, 5], [])
+        let g = Grid.covers(23, w, [0, 5], [], YEAR_H, 0.0)
         assert g.rows[0].head == YEAR_H && g.ratios.len() == 23
         let next: u64 = 0
         for row in g.rows {
@@ -272,7 +271,7 @@ test "covers fill the page and each other's rooms" {
 test "everyday photos get a thin row of their own" {
     for w in [180.0f32, 832.0, 1300.0] {
         // One in the middle, one that starts a year, and the last.
-        let g = Grid.covers(12, w, [0, 6], [3, 6, 11])
+        let g = Grid.covers(12, w, [0, 6], [3, 6, 11], YEAR_H, 10.0)
         let next: u64 = 0
         let y: f64 = 0.0
         for row in g.rows {
@@ -283,7 +282,7 @@ test "everyday photos get a thin row of their own" {
             assert (row.h == STRIP_H) == thin && (!thin || (row.end == row.first + 1 && std.f32.abs(g.ratios[row.first] * row.h - w) < 0.1))
             assert (row.head == YEAR_H) == (row.first == 0 || row.first == 6)
         }
-        assert next == 12 && g.height == y
+        assert next == 12 && g.height == y && g.rows[g.row_of(6) - 1].under > COVER_UNDER && g.rows[0].under == COVER_UNDER
     }
     provide { std.sys.SystemFs } {
         let s = weekend()?
@@ -376,11 +375,11 @@ test "a name found from the photos stays with the event, not with those picked o
 }
 
 test "an event before 1970 is in its own month" {
-    for day in [-1462i32, -1, 0, 30, 31] {
-        let (y, m, _) = date_of(day)
-        assert (Event { id: 1, order: day * 2 + 1 }).when() == (y, m)
-    }
-    assert date_of(-1462).0 == 1965 && (Event { id: 1, order: -2 }).when() == (1969, 12)
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..9], [])
+    s.take_times([-1462.0 * 86400.0 + i.to_f64() * 60.0 for i in 0u64..s.at.len()], Vec.filled<i32>(s.at.len(), -1462))
+    s.visit(.Events)
+    assert s.months.len() == 1 && s.months[0].title() == "December 1965"
 }
 
 test "the last import has a list of its own" {
@@ -440,7 +439,7 @@ priv fn without(mut s: State, gone: [u32]) {
     retake(mut s)
 }
 
-/// Works the events out from `taken`.
+/// Works the events out from `all`.
 priv fn retake(mut s: State) {
     s.events.all.sort_by { (a: Taken, b: Taken) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
     s.events.ix = Vec.filled<u32>(s.at.len(), 0)

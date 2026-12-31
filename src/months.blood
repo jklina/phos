@@ -41,8 +41,14 @@ pub struct Rail {
     pub grip: Option<Grip> = .None
     /// The month is shown for a moment after the page moved.
     pub label: bool = false
+    /// How often the page and the pointer moved, and whether a message is on its way to see if they still do.
+    /// There is one at a time, as there can be a move for every frame.
     pub label_n: u32 = 0
+    pub label_waits: bool = false
     pub over_n: u32 = 0
+    pub over_waits: bool = false
+    /// Goes up whenever the marks may have changed.
+    pub drawn: u64 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -50,7 +56,7 @@ pub enum RailDo {
     Over { at: f32 }
     Out
     Drag { kind: ui.DragKind, at: f32, inside: bool }
-    /// The page, or the pointer, hasn't moved for a while.
+    /// Some time passed since the page, or the pointer, had moved `n` times.
     Quiet { n: u32 }
     Rest { n: u32 }
     Month { down: bool }
@@ -74,20 +80,24 @@ pub fn Month.about(m: Month) -> str {
 
 // ---- the page ----
 
-/// The Events page, `w` wide, and whether it is long enough for the right edge.
-fn State.event_grid(s: State, w: f32) -> (Grid, bool) {
+/// The Events page, `w` wide, or less when it is long enough for the right edge.
+fn State.event_grid(s: State, w: f32) -> Grid {
     let strips: Vec<u64> = [i for i in 0..s.shown.len() if s.is_strip(s.shown[i])]
-    let g = Grid.months(s.shown.len(), w, s.starts, strips)
+    let g = Grid.covers(s.shown.len(), w, s.starts, strips, MONTH_H, MONTH_APART)
     // Told from the page without it, or it could come and go by itself.
-    if g.height <= s.grid_h().to_f64() * RAIL_LEAST { return (g, false) }
-    (Grid.months(s.shown.len(), w - RAIL_ROOM, s.starts, strips), true)
+    if g.height <= s.grid_h().to_f64() * RAIL_LEAST { return g }
+    Grid.covers(s.shown.len(), w - RAIL_ROOM, s.starts, strips, MONTH_H, MONTH_APART)
 }
 
-/// Works out the months from the rows. `railed`: the right edge is there.
-fn State.lay_months(mut s: State, railed: bool) {
+/// Works out the months and the right edge from the rows.
+fn State.lay_months(mut s: State) {
     s.months.clear()
+    s.ticks.clear()
+    let r = s.rail
+    let on = s.source is .Events && s.grid.width < s.grid_w()
     // Nothing stays pointed at or shown when it goes, as what would end that no longer comes.
-    s.rail = if railed { Rail { on: true, ..s.rail } } else { Rail { label_n: s.rail.label_n, over_n: s.rail.over_n } }
+    if !on { r = Rail { label_n: r.label_n, label_waits: r.label_waits, over_n: r.over_n, over_waits: r.over_waits, drawn: r.drawn } }
+    s.rail = Rail { on, drawn: r.drawn + 1, ..r }
     if !(s.source is .Events) { return }
     for k in 0..s.starts.len() {
         let first = s.starts[k]
@@ -95,24 +105,19 @@ fn State.lay_months(mut s: State, railed: bool) {
         let out: Option<Month> = .None
         for i in first..end {
             let .Some(at) = s.event_at(s.shown[i]) else { continue }
-            let (year, month) = s.events.list[at].when()
-            let m = out ?? Month { year, month, y: s.grid.rows[s.grid.row_of(first)].y }
+            let m = out ?? Month { year: s.events.list[at].year, month: s.events.list[at].month, y: s.grid.rows[s.grid.row_of(first)].y }
             if s.events.list[at].daily { m.photos += s.events.list[at].n } else { m.events += 1 }
             out = .Some(m)
         }
         if out is .Some(m) { s.months.push(m) }
     }
+    if on { s.ticks = rail_marks(s.months, s.grid.height, s.rail_h()) }
 }
 
 /// The month `y` down the page is in; 0 when there are none.
 pub fn State.month_at(s: State, y: f64) -> u64 {
-    let lo: u64 = 0
-    let hi = s.months.len()
-    while lo + 1 < hi {
-        let mid = lo + (hi - lo) / 2
-        if s.months[mid].y <= y { lo = mid } else { hi = mid }
-    }
-    lo
+    let n = std.slice.partition_point(s.months) { m => m.y <= y }
+    if n == 0 { 0 } else { n - 1 }
 }
 
 /// The month whose heading stays at the top, and how far up the next one has pushed it. None while its own is there.
@@ -187,31 +192,43 @@ pub fn State.peek(s: State) -> Option<Peek> {
     .Some(Peek { at, title: s.months[s.month_at(row.y)].title(), about: joined(names), photos: s.row_photos(r) })
 }
 
-/// Shows the month for a moment, as the page moves.
-fn State.tell_month(mut s: State, mut cmds: ui.Cmds<Msg>) {
+/// Scrolls because the user did, which shows the month for a moment.
+fn State.scroll_by_user(mut s: State, y: f64, mut cmds: ui.Cmds<Msg>) {
+    s.scroll_to(y)
     if !s.rail.on { return }
     s.rail.label = true
     s.rail.label_n += 1
-    cmds.after(std.time.millis(900), .Rail { do: .Quiet { n: s.rail.label_n } })
+    if !s.rail.label_waits { s.wait_label(mut cmds) }
+}
+
+priv fn State.wait_label(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.rail.label_waits = true
+    cmds.after(std.time.millis(700), .Rail { do: .Quiet { n: s.rail.label_n } })
+}
+
+/// Loading waits for the pointer, or passing over the years would ask for all of them.
+priv fn State.wait_over(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.rail.over_waits = true
+    cmds.after(std.time.millis(60), .Rail { do: .Rest { n: s.rail.over_n } })
 }
 
 fn State.on_rail(mut s: State, do: RailDo, mut cmds: ui.Cmds<Msg>) {
+    if do is .Quiet { .. } { s.rail.label_waits = false }
+    if do is .Rest { .. } { s.rail.over_waits = false }
     if !s.rail.on { return }
     match do {
         .Over { at } => {
             s.rail.over = .Some(ui.clamp01(at))
-            // Loading waits for the pointer, or passing over the years would ask for all of them.
             s.rail.over_n += 1
-            cmds.after(std.time.millis(100), .Rail { do: .Rest { n: s.rail.over_n } })
+            if !s.rail.over_waits { s.wait_over(mut cmds) }
         }
-        .Rest { n } => if n == s.rail.over_n && s.rail.over is .Some(at) { s.rail.look = s.rail_row(at) + 1 }
+        .Rest { n } => if s.rail.over is .Some(at) { if n == s.rail.over_n { s.rail.look = s.rail_row(at) + 1 } else { s.wait_over(mut cmds) } }
         .Out => if s.rail.grip is .None { s.leave_rail() }
-        .Quiet { n } => if n == s.rail.label_n { s.rail.label = false }
+        .Quiet { n } => if n == s.rail.label_n { s.rail.label = false } else { s.wait_label(mut cmds) }
         .Drag { kind, at, inside } => s.drag_rail(kind, ui.clamp01(at), inside)
         .Month { down } => {
             let k = s.month_at(s.scroll)
-            s.scroll_to(if down { if k + 1 < s.months.len() { s.months[k + 1].y } else { s.grid.height } } else if s.scroll > s.months[k].y || k == 0 { s.months[k].y } else { s.months[k - 1].y })
-            s.tell_month(mut cmds)
+            s.scroll_by_user(if down { if k + 1 < s.months.len() { s.months[k + 1].y } else { s.grid.height } } else if s.scroll > s.months[k].y || k == 0 { s.months[k].y } else { s.months[k - 1].y }, mut cmds)
         }
         .Year { down } => {
             let year = s.months[s.month_at(s.scroll)].year
@@ -225,8 +242,7 @@ fn State.on_rail(mut s: State, do: RailDo, mut cmds: ui.Cmds<Msg>) {
                 }
                 if !down && s.months[k].y < s.scroll { to = s.months[k].y }
             }
-            s.scroll_to(to)
-            s.tell_month(mut cmds)
+            s.scroll_by_user(to, mut cmds)
         }
     }
 }

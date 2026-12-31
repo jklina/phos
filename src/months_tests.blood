@@ -1,13 +1,18 @@
 /// The months of the Events page and its right edge.
 namespace phos
 
+/// Makes parties of 9 out of the photos, 20 days apart, and goes to the Events page.
+fn as_parties(mut s: State) {
+    let when: Vec<f64> = [if i == 0 { 0.0 } else { 6.0e8 + ((i - 1) / 9).to_f64() * 20.0 * 86400.0 + ((i - 1) % 9).to_f64() * 60.0 } for i in 0..s.at.len()]
+    s.take_times(when, [(x / 86400.0).to_i32() for x in when])
+    s.visit(.Events)
+}
+
 /// `n` parties of 9 photos, 20 days apart, on the Events page.
 priv fn parties(n: u64) -> State {
     let s = State { access: .Allowed }
     s.set_library([Asset { key: i.to_u32() + 1, w: 1200, h: 800 } for i in 0..n * 9], [])
-    let when: Vec<f64> = [if i == 0 { 0.0 } else { 6.0e8 + ((i - 1) / 9).to_f64() * 20.0 * 86400.0 + ((i - 1) % 9).to_f64() * 60.0 } for i in 0..s.at.len()]
-    s.take_times(when, [(x / 86400.0).to_i32() for x in when])
-    s.visit(.Events)
+    as_parties(mut s)
     s
 }
 
@@ -61,7 +66,7 @@ test "the right edge is only on a long page, whatever the window" {
         let tall = s.grid.height
         s.relayout()
         assert s.rail.on == on && s.grid.height == tall
-        for row in s.grid.rows { assert (row.end - row.first).to_f32() * (s.grid.ratios[0] * row.h + COVER_GAP) - COVER_GAP <= s.grid_w() - if on { RAIL_ROOM } else { 0.0 } }
+        for row in s.grid.rows { assert (row.end - row.first).to_f32() * (s.grid.ratios[0] * row.h + COVER_GAP) - COVER_GAP <= s.grid.width }
     }
 }
 

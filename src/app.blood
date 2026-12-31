@@ -454,6 +454,7 @@ pub struct State {
     /// The months of the Events page, and the right edge that leads to them.
     pub months: Vec<Month> = []
     pub rail: Rail = Rail {}
+    pub ticks: Vec<Tick> = []
 
     pub picked: Set<u32> = Set.new()
     pub active: u32 = 0
@@ -567,8 +568,7 @@ pub fn State.title(s: State) -> str {
         .Animals => "Cats and dogs"
         .Added { id } => "Added to ${s.pets.name(id)}"
         .Tag { id } => if s.tag_ix(id) is .Some(i) { s.tags[i].title.clone() } else { "" }
-        .Album { id } => if s.album_ix(id) is .Some(i) { s.albums[i].title.clone() } else { "" }
-        .Own { id } => if s.own_ix(id) is .Some(i) { s.own[i].title.clone() } else { "" }
+        .Album { .. } | .Own { .. } => if s.album_at(s.source) is .Some(a) { a.title.clone() } else { "" }
         .Camera { .. } => if s.camera() is .Some(i) { s.cams.list[i].name.clone() } else { "" }
     }
 }
@@ -626,8 +626,7 @@ fn State.refilter(mut s: State) {
     let keys: Vec<u32> = []
     let n = s.assets.len()
     let member: Vec<u32> = match s.source {
-        .Album { id } => if s.album_ix(id) is .Some(i) { positions(s.albums[i].keys, s.at.len()) } else { [] }
-        .Own { id } => if s.own_ix(id) is .Some(i) { positions(s.own[i].keys, s.at.len()) } else { [] }
+        .Album { .. } | .Own { .. } => if s.album_at(s.source) is .Some(a) { positions(a.keys, s.at.len()) } else { [] }
         .Event { .. } => if s.event() is .Some(i) { positions(s.events.list[i].keys, s.at.len()) } else { [] }
         .Tag { id } => if s.tag_ix(id) is .Some(i) { positions(s.tags[i].keys, s.at.len()) } else { [] }
         .Latest => positions(s.latest, s.at.len())
@@ -747,13 +746,14 @@ fn State.recount(mut s: State) {
     for i in 0..s.own.len() { s.own[i].hidden = s.hidden_in(s.own[i].keys) }
     for i in 0..s.tags.len() { s.tags[i].hidden = s.hidden_in(s.tags[i].keys) }
     let edited: u64 = 0
-    for key in s.edits.keys_view() { if s.is_edited(key) && s.asset(key) is .Some(_) && !s.archived(key) { edited += 1 } }
+    for key in s.edits.keys_view() { if s.is_edited(key) && s.is_there(key) { edited += 1 } }
     s.edited = edited
     s.count_latest()
     s.count_people()
     s.count_pets()
     // Only the page needs the covers.
     if more || s.source is .Events { s.count_events() } else { s.events.stale = true }
+    if s.source is .Albums { s.cover_albums() }
 }
 
 priv fn State.hidden_in(s: State, keys: [u32]) -> u64 {
@@ -802,19 +802,14 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         } }
     }
     let w = s.grid_w()
-    let railed = false
     s.grid = match s.source {
         .Camera { .. } => Grid.days(move ratios, w, s.target, s.starts)
-        .Events => {
-            let (g, long) = s.event_grid(w)
-            railed = long
-            g
-        }
-        .Albums => Grid.covers(s.shown.len(), w, s.starts, [])
+        .Events => s.event_grid(w)
+        .Albums => Grid.covers(s.shown.len(), w, s.starts, [], YEAR_H, 0.0)
         .People | .Pets => Grid.sets(move ratios, w, person_w(w), s.starts)
         _ => Grid.sets(move ratios, w, s.target, s.starts)
     }
-    s.lay_months(railed)
+    s.lay_months()
     s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
@@ -858,6 +853,7 @@ fn State.visit(mut s: State, source: Source) {
         s.count_pets()
     }
     if source is .Events && s.events.stale { s.count_events() }
+    if source is .Albums { s.cover_albums() }
     s.start_over()
     // From the photo's info, to the photo.
     if source is .Event { .. } && s.index(s.active) is .Some(i) { s.reveal(i) }
@@ -936,8 +932,7 @@ pub fn State.imported(mut s: State, keys: [u32]) {
 }
 
 fn State.count_latest(mut s: State) {
-    s.latest_n = 0
-    for k in s.latest { if s.asset(k) is .Some(_) && !s.archived(k) { s.latest_n += 1 } }
+    s.latest_n = (s.latest.filter { k => s.is_there(k) }).len()
 }
 
 /// Selects the photos that were just added, once all of them are in the library.
@@ -1446,14 +1441,8 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.prefs_n += 1
             cmds.after(std.time.millis(400), .PrefsDue { n: s.prefs_n })
         }
-        .Scroll { dy } => {
-            s.scroll_to(s.scroll + dy.to_f64())
-            s.tell_month(mut cmds)
-        }
-        .ScrollTo { y } => {
-            s.scroll_to(y)
-            s.tell_month(mut cmds)
-        }
+        .Scroll { dy } => s.scroll_by_user(s.scroll + dy.to_f64(), mut cmds)
+        .ScrollTo { y } => s.scroll_by_user(y, mut cmds)
         .Rail { do } => s.on_rail(do, mut cmds)
         .Pick { key, how } => {
             s.menu = .None
@@ -1462,8 +1451,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Move { way, extend } => s.move_to(way, extend)
         .Page { down } => {
             let by = s.grid_h().to_f64() * 0.9
-            s.scroll_to(s.scroll + if down { by } else { -by })
-            s.tell_month(mut cmds)
+            s.scroll_by_user(s.scroll + if down { by } else { -by }, mut cmds)
         }
         .All => if s.source is .Camera { .. } && s.screen is .Library { for key in s.shown { let _ = s.cams.picked.insert(key) } } else if !(s.on_tiles() && s.screen is .Library) {
             for key in s.shown { let _ = s.picked.insert(key) }
@@ -1526,7 +1514,7 @@ fn State.want_rows(s: State, first: u64, end: u64, scale: f32, mut out: Vec<Want
     for r in first..end {
         let row = s.grid.rows[r]
         for i in row.first..row.end {
-            if s.shown[i] >= ALBUM_KEY && s.shown[i] < SHOT_KEY {
+            if tile_source(s.shown[i]) is .Some(_) {
                 for (key, _, whole) in s.cover(s.shown[i], s.grid.ratios[i] * row.h, row.h) { out.push(want(s, key, whole.w, whole.h, scale)) }
                 continue
             }

@@ -375,9 +375,7 @@ test "a click on Events and then on a cover opens it, and the button above leads
 
 test "the right edge of Events works with the mouse, and the heading at the top keeps clicks" {
     let s = photos_of(720)
-    let when: Vec<f64> = [if i == 0 { 0.0 } else { 6.0e8 + ((i - 1) / 9).to_f64() * 20.0 * 86400.0 + ((i - 1) % 9).to_f64() * 60.0 } for i in 0u64..s.at.len()]
-    s.take_times(when, [(when[i] / 86400.0).to_i32() for i in 0..when.len()])
-    s.visit(.Events)
+    as_parties(mut s)
     let r = Rig.new(s)
     assert r.s.rail.on
     let x = SIDE_W + r.s.main_w() - 8.0

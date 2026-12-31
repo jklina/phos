@@ -35,6 +35,11 @@ fn pt(x: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: x } }
 /// its key in the current scope. This is that style for one that needs no other.
 fn ring(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId { v.style(ui.Style { focus_for: id, radius: 6.0 }) }
 
+/// Text of 13 points on one line, cut off after the last word that fits.
+fn one_line(mut v: ui.View<Msg>, key: str, text: str, face: u8, color: u32) {
+    v.col(key, ui.Box { w: .Fill, h: pt(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => words(mut v, text, 13.0, face, color) }
+}
+
 /// One line of text as wide as it needs.
 fn words(mut v: ui.View<Msg>, text: str, size: f32, face: u8, color: u32) {
     let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(color)) })

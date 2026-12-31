@@ -178,7 +178,7 @@ pub fn State.count_sets(s: State, sets: [Vec<u32>]) -> (u64, u64) {
     let some: u64 = 0
     for set in sets {
         let n: u64 = 0
-        for k in set { if s.asset(k) is .Some(_) && !s.archived(k) { n += 1 } }
+        for k in set { if s.is_there(k) { n += 1 } }
         if n > 1 {
             all += n
             some += 1

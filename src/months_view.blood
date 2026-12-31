@@ -53,10 +53,11 @@ fn month_rail(s: State, mut v: ui.View<Msg>) {
             v.on_key(.PageUp, ui.Mods {}, Msg.Rail { do: .Year { down: false } })
             v.stack("look", ui.Box.fill()) { mut v =>
                 v.decorative()
-                let marks = rail_marks(s.months, s.grid.height, h)
+                // These stay as they were while the page scrolls.
+                let marks = s.ticks.view_of()
                 let small = v.style(ui.Style { bg: .Some(rgb(0x6a6a6a)) })
                 let large = v.style(ui.Style { bg: .Some(rgb(MUTED)) })
-                v.col("ticks", ui.Box { align: .End, pad: ui.Insets { right: 4.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+                v.col_rev("ticks", s.rail.drawn, ui.Box { align: .End, pad: ui.Insets { right: 4.0, specified: true }, ..ui.Box.fill() }) { mut v =>
                     let y: f32 = 0.0
                     for i in 0..marks.len() {
                         v.spacer("s$i", .Fill, pt(std.num.max(marks[i].y - y, 0.0)))
@@ -64,7 +65,7 @@ fn month_rail(s: State, mut v: ui.View<Msg>) {
                         y = std.num.max(marks[i].y, y) + 1.0
                     }
                 }
-                v.col("years", ui.Box { align: .End, pad: ui.Insets { right: 19.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+                v.col_rev("years", s.rail.drawn * 10_000 + now.year.to_u64(), ui.Box { align: .End, pad: ui.Insets { right: 19.0, specified: true }, ..ui.Box.fill() }) { mut v =>
                     let y: f32 = 0.0
                     for m in marks {
                         if !m.named { continue }
@@ -103,7 +104,7 @@ priv fn peek_card(s: State, mut v: ui.View<Msg>, p: Peek) {
                 v.spacer("gap", .Fill, pt(8.0))
             }
             v.row("title", ui.Box { h: pt(20.0), align: .Center }) { mut v => words(mut v, p.title, 15.0, ui.FACE_SEMIBOLD, TEXT) }
-            if !p.about.is_empty() { v.col("about", ui.Box { w: .Fill, h: pt(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => words(mut v, p.about, 13.0, ui.FACE_REGULAR, MUTED) } }
+            if !p.about.is_empty() { one_line(mut v, "about", p.about, ui.FACE_REGULAR, MUTED) }
         }
     }
 }
