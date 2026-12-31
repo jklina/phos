@@ -165,3 +165,128 @@ pub fn Weighted.row(mut s: Weighted, k: view Weights, now: [i32], above: [i32], 
 
 @inline(always)
 priv fn lane(v: simd<i32, 4>, i: u64) -> u32 { std.simd.i32x4.lane(v, i).to_u32() }
+
+/// The weighted predictor for three colors at once, each in its own lane; the fourth lane stays 0. A guess waits for the
+/// one to its left, so three together take little longer than one. Rows and memories hold four numbers for each pixel.
+pub struct Three { up: Vec<u32>, now: Vec<u32>, off_up: Vec<i32>, off: Vec<i32> }
+
+pub fn Three.new(w: u64) -> Three {
+    Three { up: Vec.filled((w + 1) * 16, 0u32), now: Vec.filled((w + 1) * 16, 0u32), off_up: Vec.filled((w + 1) * 4, 0i32), off: Vec.filled((w + 1) * 4, 0i32) }
+}
+
+/// Like `Weighted.row`. Without a row above, `top_row` says so and `above` can be anything as long.
+pub fn Three.row(mut s: Three, k: view Weights, now: [i32], above: [i32], top_row: bool, mut rest: [i32], mut near: [i32]) {
+    std.mem.swap(mut s.up, mut s.now)
+    std.mem.swap(mut s.off_up, mut s.off)
+    let n = now.len() / 4
+    three(k, now, above[0..n * 4], top_row, s.up[0..n * 16 + 16], mut s.now[0..n * 16 + 16], s.off_up[0..n * 4 + 4], mut s.off[0..n * 4 + 4], mut rest[0..n * 4], mut near[0..n * 4])
+}
+
+@inline(always)
+priv fn vec(x: i32) -> simd<i32, 4> { std.simd.i32x4.splat(x) }
+@inline(always)
+priv fn vecu(x: u32) -> simd<u32, 4> { std.simd.u32x4.splat(x) }
+@inline(always)
+priv fn choose(m: simd<bool, 4>, a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.select(m, a, b) }
+@inline(always)
+priv fn lower(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.min(a, b) }
+@inline(always)
+priv fn higher(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.max(a, b) }
+@inline(always) @overflow(wrap)
+priv fn size(a: simd<i32, 4>) -> simd<i32, 4> { higher(a, vec(0) - a) }
+@inline(always)
+priv fn largest(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> { choose(size(b) > size(a), b, a) }
+@inline(always)
+priv fn int(a: simd<u32, 4>) -> simd<i32, 4> {
+    std.simd.i32x4.from_array([std.simd.u32x4.lane(a, 0).to_i32(), std.simd.u32x4.lane(a, 1).to_i32(), std.simd.u32x4.lane(a, 2).to_i32(), std.simd.u32x4.lane(a, 3).to_i32()])
+}
+@inline(always)
+priv fn uint(a: simd<i32, 4>) -> simd<u32, 4> { std.simd.u32x4.from_array([lane(a, 0), lane(a, 1), lane(a, 2), lane(a, 3)]) }
+
+/// The weights of one guess for three colors.
+@inline(always)
+priv fn weigh(k: view Weights, known: [u32], bad: simd<u32, 4>, high: bool, most: u32) -> simd<u32, 4> requires known.len() == 4096 {
+    let b = std.simd.u32x4.to_array(bad)
+    if high { return std.simd.u32x4.from_array([weight(k.part, b[0], most), weight(k.part, b[1], most), weight(k.part, b[2], most), 4]) }
+    std.simd.u32x4.from_array([known[b[0] & 4095], known[b[1] & 4095], known[b[2] & 4095], 4])
+}
+
+/// How far a sum of weights is shifted to leave five bits.
+@inline(always) @overflow(wrap)
+priv fn over(sum: u32) -> u32 { 27 - sum.leading_zeros() }
+
+@inline(always) @overflow(wrap)
+priv fn share(k: view Weights, less: i32) -> i32 { k.part[((less - 1) & 63).to_u64()].to_i32() }
+
+/// `total` * `by` / 2^24, rounded down, without 64-bit numbers: `total` in two parts, the lower one of 11 bits.
+@inline(always) @overflow(wrap)
+priv fn part(total: simd<i32, 4>, by: simd<i32, 4>) -> simd<i32, 4> {
+    (((total >> 11) * by) + int((uint(total & vec(2047)) * uint(by)) >> 11)) >> 13
+}
+
+@overflow(wrap)
+priv fn three(k: view Weights, now: [i32], above: [i32], top_row: bool, up: [u32], mut save: [u32], off_up: [i32], mut off: [i32], mut rest: [i32], mut near: [i32])
+    requires above.len() == now.len() && rest.len() == now.len() && near.len() == now.len() && off_up.len() == now.len() + 4 && off.len() == now.len() + 4 && up.len() == now.len() * 4 + 16 && save.len() == up.len()
+{
+    let n = now.len() / 4
+    if n == 0 { return }
+    let first: [u32] = k.first[0..4096]; let other: [u32] = k.other[0..4096]
+    let left = if top_row { vec(0) } else { std.simd.i32x4.load_slice(above, 0) }
+    let top = left
+    let tw = vec(0)
+    let tn = std.simd.i32x4.load_slice(off_up, 0)
+    let tnw = tn
+    let a0 = std.simd.u32x4.load_slice(up, 0); let a1 = std.simd.u32x4.load_slice(up, 4)
+    let a2 = std.simd.u32x4.load_slice(up, 8); let a3 = std.simd.u32x4.load_slice(up, 12)
+    let c0 = a0; let c1 = a1; let c2 = a2; let c3 = a3
+    let zero = vec(0)
+    for x in 0..n {
+        let more = x + 1 < n
+        if top_row { top = left }
+        let next = if more && !top_row { std.simd.i32x4.load_slice(above, x * 4 + 4) } else { top }
+        let b0 = a0; let b1 = a1; let b2 = a2; let b3 = a3
+        let tne = tn
+        if more {
+            b0 = std.simd.u32x4.load_slice(up, x * 16 + 16); b1 = std.simd.u32x4.load_slice(up, x * 16 + 20)
+            b2 = std.simd.u32x4.load_slice(up, x * 16 + 24); b3 = std.simd.u32x4.load_slice(up, x * 16 + 28)
+            tne = std.simd.i32x4.load_slice(off_up, x * 4 + 4)
+        }
+        let bad0 = a0 + b0 + c0; let bad1 = a1 + b1 + c1; let bad2 = a2 + b2 + c2; let bad3 = a3 + b3 + c3
+        let high = std.simd.u32x4.reduce_max(bad0 | bad1 | bad2 | bad3) >= 4096
+        let w0 = weigh(k, first, bad0, high, 13); let w1 = weigh(k, other, bad1, high, 12)
+        let w2 = weigh(k, other, bad2, high, 12); let w3 = weigh(k, other, bad3, high, 12)
+        let sum = std.simd.u32x4.to_array(w0 + w1 + w2 + w3)
+        let shift = std.simd.u32x4.from_array([over(sum[0]), over(sum[1]), over(sum[2]), over(sum[3])])
+        let k0 = int(w0 >> shift); let k1 = int(w1 >> shift); let k2 = int(w2 >> shift); let k3 = int(w3 >> shift)
+        let less = k0 + k1 + k2 + k3
+        let t = top << 3; let l = left << 3; let r = next << 3
+        let side = tn + tw
+        let g0 = l + r - t
+        let g1 = t - (((side + tne) << 4) >> 5)
+        let g2 = l - (((side + tnw) * vec(10)) >> 5)
+        let g3 = t - (((tnw + tn + tne) * vec(7)) >> 5)
+        let total = (g0 * k0 + g1 * k1) + (g2 * k2 + g3 * k3) + ((less >> 1) - vec(1))
+        let by = std.simd.i32x4.to_array(less)
+        let g = part(total, std.simd.i32x4.from_array([share(k, by[0]), share(k, by[1]), share(k, by[2]), 0]))
+        let inside = higher(lower(l, lower(r, t)), lower(higher(l, higher(r, t)), g))
+        g = choose(((tn ^ tw) | (tn ^ tnw)) > zero, g, inside)
+        let v = std.simd.i32x4.load_slice(now, x * 4)
+        let e = v - ((g + vec(3)) >> 3)
+        std.simd.i32x4.store_slice((e << 1) ^ (e >> 31), mut rest, x * 4)
+        std.simd.i32x4.store_slice(largest(largest(largest(tw, tn), tnw), tne), mut near, x * 4)
+        let v8 = v << 3
+        let e0 = uint((size(g0 - v8) + vec(3)) >> 3); let e1 = uint((size(g1 - v8) + vec(3)) >> 3)
+        let e2 = uint((size(g2 - v8) + vec(3)) >> 3); let e3 = uint((size(g3 - v8) + vec(3)) >> 3)
+        std.simd.u32x4.store_slice(e0, mut save, x * 16); std.simd.u32x4.store_slice(e1, mut save, x * 16 + 4)
+        std.simd.u32x4.store_slice(e2, mut save, x * 16 + 8); std.simd.u32x4.store_slice(e3, mut save, x * 16 + 12)
+        tw = g - v8
+        std.simd.i32x4.store_slice(tw, mut off, x * 4)
+        // One to the right.
+        c0 = a0; c1 = a1; c2 = a2; c3 = a3
+        a0 = b0 + e0; a1 = b1 + e1; a2 = b2 + e2; a3 = b3 + e3
+        tnw = tn
+        tn = tne
+        top = next
+        left = v
+    }
+}

@@ -1,146 +1,367 @@
-/// The lossless frame of a JPEG XL file: brightness and two color differences, each pixel guessed from its neighbors,
-/// with contexts by how wrong the weighted predictor was nearby, and how wrong guesses of the other colors were at the
-/// same place. The guess is the weighted predictor's, or the plain gradient, which is far better for photos that were
-/// JPEGs before. After libjxl's enc_modular.cc and enc_fast_lossless.cc.
+/// The lossless frame of a JPEG XL file: one color and two differences to it, each pixel guessed from its neighbors.
+/// Contexts come from a tree learned from a sample of the picture, by differences between the neighbors and how wrong
+/// guesses of the other colors were at the same place. The guess is the plain gradient, and where it saves enough, also
+/// the weighted predictor, which is slower. After libjxl's enc_modular.cc and enc_ma.cc.
 namespace codecs.lossless
 
 /// Pixels along a group's side.
 priv const SIDE: u64 = 256
 
-/// Where contexts split by the largest error nearby.
-priv const CUTS: [i32; 33] = [0 - 500, 0 - 392, 0 - 255, 0 - 191, 0 - 127, 0 - 95, 0 - 63, 0 - 47, 0 - 31, 0 - 23, 0 - 15, 0 - 11, 0 - 7, 0 - 4, 0 - 3, 0 - 1, 0, 1, 3, 5, 7, 11, 15, 23, 31, 47, 63, 95, 127, 191, 255, 392, 500]
-priv const LADDER: u64 = 34
+/// Errors have to be below this, with the sign as the lowest bit. The gradient's always are. The weighted predictor's
+/// are in all pictures seen so far, but nothing in the format promises it.
+pub const MOST: u32 = 4096
+priv const SYMBOLS: u64 = 48
 
-/// And by the error of the color before.
-priv const OTHER: [i32; 4] = [0, 2, 5, 11]
-priv const OTHERS: u64 = 5
-priv const LEAVES: u64 = 34 * 11
+/// A row in memory: eight pixels to spare, the pixels, and 16 to spare.
+priv const LINE: u64 = 280
 
-priv struct Group { tokens: Vec<u32>, counts: Vec<u32> }
+/// JPEG XL's numbers of the properties the tree may ask about: the change of the gradient's error, the gradient, and
+/// differences of neighbors; then how far off the gradient was in the color before and that color itself, and the weighted
+/// predictor's largest error nearby.
+priv const PROPERTY: [i32; 10] = [8, 9, 10, 11, 12, 13, 14, 18, 17, 15]
 
-/// The property's leaves in the tree, for one color after the first.
-priv fn after(mut t: Vec<codecs.modular.Node>, first: u32, by: u32) -> u32 {
-    let l: [u32; 5] = [0; 5]
-    for i in 0..OTHERS { l[i] = codecs.modular.ladder(mut t, 15, CUTS, first + (i * LADDER).to_u32(), by) }
-    let a = codecs.modular.split(mut t, 18, OTHER[0], l[1], l[0])
-    let b = codecs.modular.split(mut t, 18, OTHER[3], l[4], l[3])
-    let c = codecs.modular.split(mut t, 18, OTHER[2], b, l[2])
-    codecs.modular.split(mut t, 18, OTHER[1], c, a)
+/// Where steps end: a pixel is on as many steps as it's above cuts.
+priv const DIFFERENCE: [i16; 8] = [-18, -8, -3, -1, 0, 2, 7, 17]
+priv const BRIGHT: [i16; 8] = [24, 48, 80, 112, 144, 176, 208, 236]
+priv const COLOR: [i16; 8] = [-41, -21, -9, -2, 1, 8, 20, 40]
+priv const WRONG: [i16; 8] = [0, 1, 2, 4, 7, 11, 17, 27]
+priv const HEAVY: [i16; 8] = [-60, -28, -12, -4, 3, 11, 27, 59]
+
+priv fn cuts(slot: u64, color: u64) -> [i16; 8] {
+    if slot == 1 { if color == 0 { BRIGHT } else { COLOR } } else if slot == 8 { if color < 2 { BRIGHT } else { COLOR } }
+    else if slot == 9 { HEAVY } else if slot == 7 { WRONG } else { DIFFERENCE }
 }
 
-priv fn tree(by: [u32; 3], mut out: codecs.bits.Bits) -> Vec<u32> needs { std.tasks.Tasks } {
-    let t: Vec<codecs.modular.Node> = []
-    let y = codecs.modular.ladder(mut t, 15, CUTS, 0, by[0])
-    let o = after(mut t, LADDER.to_u32(), by[1])
-    let g = after(mut t, (LADDER * (1 + OTHERS)).to_u32(), by[2])
-    let two = codecs.modular.split(mut t, 0, 1, g, o)
-    let root = codecs.modular.split(mut t, 0, 0, two, y)
-    codecs.modular.save(t, root, LEAVES, mut out)
-}
+/// Transforms of red, green and blue: brightness with two differences, or green and the other two without it.
+priv const YCOCG: u64 = 6
+priv const GREEN: u64 = 10
 
-/// The step for each error from -512 to 512.
-priv fn steps() -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled(1025, 0u8)
-    let c: u64 = 0
-    for i in 0..1025u64 {
-        while c < 33 && i.to_i32() - 512 > CUTS[c] { c += 1 }
-        out[i] = c.to_u8()
-    }
-    out
-}
+
+@inline(always)
+priv fn all(x: i16) -> simd<i16, 8> { std.simd.i16x8.splat(x) }
+@inline(always)
+priv fn load(a: [i16], at: u64) -> simd<i16, 8> { std.simd.i16x8.load_slice(a, at) }
+@inline(always) @overflow(wrap)
+priv fn size(v: simd<i16, 8>) -> simd<i16, 8> { std.simd.i16x8.max(v, all(0) - v) }
 
 @inline(always) @overflow(wrap)
-priv fn far(x: i32) -> i32 { (x ^ (x >> 31)) - (x >> 31) }
+priv fn steps(v: simd<i16, 8>, c: [i16; 8]) -> simd<i16, 8> {
+    let n = all(8)
+    for i in 0..8u64 { n = n + std.simd.i16x8.select(v > all(c[i]), all(0), all(-1)) }
+    n
+}
+
+@inline(always)
+priv fn step(v: i32, c: [i16; 8]) -> i32 {
+    let n: i32 = 0
+    for i in 0..8u64 { if v > c[i].to_i32() { n += 1 } }
+    n
+}
+
+/// Goes through a rectangle row by row. After `next`, for each color: `rest` has how far off the gradient was, with the
+/// sign as the lowest bit, `rest_` the same for the weighted predictor, and `marks` where to look up each two
+/// properties in what `learn.open` gives.
+priv struct Rows {
+    wide: u64, kind: u64, weighted: bool,
+    /// Four rows for each color.
+    px: Vec<i16>,
+    rest: Vec<i16>, rest_: Vec<i16>, near: Vec<i16>,
+    /// Bits seen in any of the weighted predictor's errors.
+    seen: u32,
+    /// Steps by how far off the gradient was.
+    wrong: Vec<i16>,
+    marks: Vec<i16>,
+    /// For the weighted predictor: this row and the one above, and what it gives, four numbers for each pixel.
+    four: Vec<i32>, above: Vec<i32>, rest4: Vec<i32>, near4: Vec<i32>, guess: codecs.modular.Three,
+}
+
+priv fn Rows.new(wide: u64, kind: u64, weighted: bool) -> Rows {
+    let w = if weighted { wide } else { 0 }
+    Rows {
+        wide: wide, kind: kind, weighted: weighted, seen: 0, px: Vec.filled(LINE * 12, 0i16), rest: Vec.filled(LINE * 3, 0i16), rest_: Vec.filled(LINE * 3, 0i16),
+        near: Vec.filled(LINE * 3, 0i16), wrong: Vec.filled(LINE * 3, 0i16), marks: Vec.filled(LINE * 15, 0i16),
+        four: Vec.filled(w * 4, 0i32), above: Vec.filled(w * 4, 0i32), rest4: Vec.filled(w * 4, 0i32), near4: Vec.filled(w * 4, 0i32), guess: codecs.modular.Three.new(w),
+    }
+}
+
+/// Where row `y` of a color starts in `px`.
+@inline(always)
+priv fn start(color: u64, y: u64) -> u64 { (color * 4 + y % 4) * LINE + 8 }
 
 @overflow(wrap)
-priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, by: [u32; 3], context: [u32], place: [u8], weights: view codecs.modular.Weights) -> Group {
+priv fn colors(row: [u8], kind: u64, mut a: [i16], mut b: [i16], mut c: [i16]) requires row.len() == a.len() * 4 && a.len() == b.len() && a.len() == c.len() {
+    if kind == GREEN {
+        for x in 0..a.len() {
+            let g = row[x * 4 + 1].to_i16()
+            a[x] = g
+            b[x] = row[x * 4 + 2].to_i16() - g
+            c[x] = row[x * 4].to_i16() - g
+        }
+    } else {
+        for x in 0..a.len() {
+            let blue = row[x * 4 + 2].to_i16()
+            let o = row[x * 4].to_i16() - blue
+            let m = blue + (o >> 1)
+            let d = row[x * 4 + 1].to_i16() - m
+            a[x] = m + (d >> 1)
+            b[x] = o
+            c[x] = d
+        }
+    }
+}
+
+/// Three rows as one, with four numbers for each pixel, and back.
+priv fn mixed(a: [i16], b: [i16], c: [i16], mut to: [i32]) requires a.len() == b.len() && a.len() == c.len() && to.len() == a.len() * 4 {
+    for x in 0..a.len() { to[x * 4] = a[x].to_i32(); to[x * 4 + 1] = b[x].to_i32(); to[x * 4 + 2] = c[x].to_i32(); to[x * 4 + 3] = 0 }
+}
+priv fn apart(from: [i32], c: u64, mut to: [i16]) requires from.len() == to.len() * 4 && c < 4 {
+    for x in 0..to.len() { to[x] = from[x * 4 + c].to_i16() }
+}
+
+/// Row `y`, whose pixels are `row`.
+@overflow(wrap)
+priv fn Rows.next(mut s: Rows, row: [u8], y: u64, weights: view codecs.modular.Weights) {
+    let wide = s.wide
+    let line = [0i16; 256]; let line_ = [0i16; 256]; let line__ = [0i16; 256]
+    colors(row, s.kind, mut line[0..wide], mut line_[0..wide], mut line__[0..wide])
+    let _ = std.slice.copy_from(mut s.px[start(0, y)..start(0, y) + wide], line[0..wide])
+    let _ = std.slice.copy_from(mut s.px[start(1, y)..start(1, y) + wide], line_[0..wide])
+    let _ = std.slice.copy_from(mut s.px[start(2, y)..start(2, y) + wide], line__[0..wide])
+    if s.weighted {
+        std.mem.swap(mut s.four, mut s.above)
+        mixed(line[0..wide], line_[0..wide], line__[0..wide], mut s.four[..])
+        s.guess.row(weights, s.four, s.above, y == 0, mut s.rest4[..], mut s.near4[..])
+        let seen = s.seen
+        for v in s.rest4 { seen |= v.to_u32() }
+        s.seen = seen
+        for c in 0..3u64 {
+            apart(s.rest4, c, mut s.rest_[c * LINE..c * LINE + wide])
+            apart(s.near4, c, mut s.near[c * LINE..c * LINE + wide])
+        }
+    }
+    for c in 0..3u64 {
+        if y > 0 { s.middle(c, y) }
+        // Neighbors are missing at both ends, and above the first row.
+        if y == 0 { for x in 0..wide { s.one(c, x, y) } }
+        else {
+            s.one(c, 0, y)
+            if wide > 1 { s.one(c, 1, y); s.one(c, wide - 1, y) }
+        }
+    }
+}
+
+/// A row of one color as if every pixel had all neighbors.
+priv fn Rows.middle(mut s: Rows, c: u64, y: u64) {
+    let now = start(c, y) - 8; let up = start(c, y + 3) - 8; let up2 = if y > 1 { start(c, y + 2) - 8 } else { up }
+    let line = c * LINE
+    // The colors before, or zeros.
+    let wrong = [0i16; 256]
+    let one = [0i16; 256]
+    if c > 0 { let _ = std.slice.copy_from(mut one[..], s.wrong[line - LINE..line - LINE + 256]) }
+    let before = if c > 0 { start(c - 1, y) - 8 } else { now }
+    neighbors(s.px[now..now + LINE], s.px[up..up + LINE], s.px[up2..up2 + LINE], s.near[line..line + LINE], s.px[before..before + LINE], one, c, cuts(1, c), cuts(8, c), s.weighted, s.wide,
+        mut s.rest[line..line + LINE], mut wrong, mut s.marks[line * 5..line * 5 + LINE * 5])
+    let _ = std.slice.copy_from(mut s.wrong[line..line + 256], wrong[..])
+}
+
+/// Errors and marks of a row by the rows above, all with eight pixels to spare in front.
+@overflow(wrap)
+priv fn neighbors(now: [i16], up: [i16], up2: [i16], near: [i16], before: [i16], one: [i16; 256], c: u64, by: [i16; 8], by_: [i16; 8], weighted: bool, wide: u64, mut rest: [i16], mut wrong: [i16; 256], mut marks: [i16])
+    requires now.len() == 280 && up.len() == 280 && up2.len() == 280 && near.len() == 280 && before.len() == 280 && rest.len() == 280 && marks.len() == 1400
+{
+    let nine = all(9); let two_ = all(2)
+    for i in 0..(std.num.min(wide, 256) + 7) / 8 {
+        let x = i * 8
+        let l = load(now, x + 7); let ll = load(now, x + 6)
+        let t = load(up, x + 8); let tl = load(up, x + 7); let tll = load(up, x + 6)
+        let grad = l + t - tl
+        let r = load(now, x + 8) - std.simd.i16x8.max(std.simd.i16x8.min(l, t), std.simd.i16x8.min(std.simd.i16x8.max(l, t), grad))
+        std.simd.i16x8.store_slice((r << all(1)) ^ (r >> all(15)), mut rest, x)
+        std.simd.i16x8.store_slice(steps(size(r), WRONG), mut wrong[..], x)
+        let a = steps(l - ll - tl + tll, DIFFERENCE) * nine + steps(grad, by)
+        let b = steps(l - tl, DIFFERENCE) * nine + steps(tl - t, DIFFERENCE)
+        let d = steps(t - load(up, x + 9), DIFFERENCE) * nine + steps(t - load(up2, x + 8), DIFFERENCE)
+        let e = steps(l - ll, DIFFERENCE) * nine + load(one, x)
+        let f = (if c > 0 { steps(load(before, x + 8), by_) * nine } else { all(0) }) + (if weighted { steps(load(near, x), HEAVY) } else { all(0) })
+        std.simd.i16x8.store_slice(a * two_, mut marks, x)
+        std.simd.i16x8.store_slice(b * two_ + all(162), mut marks, x + 280)
+        std.simd.i16x8.store_slice(d * two_ + all(324), mut marks, x + 560)
+        std.simd.i16x8.store_slice(e * two_ + all(486), mut marks, x + 840)
+        std.simd.i16x8.store_slice(f * two_ + all(648), mut marks, x + 1120)
+    }
+}
+
+/// One pixel of a color, with what takes the place of missing neighbors.
+@inline(never) @overflow(wrap)
+priv fn Rows.one(mut s: Rows, c: u64, x: u64, y: u64) {
+    let now = start(c, y) + x; let up = start(c, y + 3) + x; let up2 = start(c, y + 2) + x
+    let l = (if x > 0 { s.px[now - 1] } else if y > 0 { s.px[up] } else { 0 }).to_i32()
+    let t = if y > 0 { s.px[up].to_i32() } else { l }
+    let tl = if x > 0 && y > 0 { s.px[up - 1].to_i32() } else { l }
+    let tr = if x + 1 < s.wide && y > 0 { s.px[up + 1].to_i32() } else { t }
+    let ll = if x > 1 { s.px[now - 2].to_i32() } else { l }
+    let tt = if y > 1 { s.px[up2].to_i32() } else { t }
+    // The gradient one to the left, or 0 in front of the first.
+    let before: i32 = 0
+    if x > 0 {
+        let bl = (if x > 1 { s.px[now - 2] } else if y > 0 { s.px[up - 1] } else { 0 }).to_i32()
+        let bt = if y > 0 { s.px[up - 1].to_i32() } else { bl }
+        let btl = if x > 1 && y > 0 { s.px[up - 2].to_i32() } else { bl }
+        before = bl + bt - btl
+    }
+    let grad = l + t - tl
+    let r = s.px[now].to_i32() - std.num.clamp(grad, std.num.min(l, t), std.num.max(l, t))
+    let line = c * LINE + x
+    s.rest[line] = codecs.modular.signed(r).to_i16()
+    s.wrong[line] = step(r.abs(), WRONG).to_i16()
+    let one = if c > 0 { s.wrong[line - LINE].to_i32() } else { 0 }
+    let two = if c > 0 { step(s.px[start(c - 1, y) + x].to_i32(), cuts(8, c)) } else { 0 }
+    let heavy = if s.weighted { step(s.near[line].to_i32(), HEAVY) } else { 0 }
+    let pairs = [step(l - before, DIFFERENCE) * 9 + step(grad, cuts(1, c)), step(l - tl, DIFFERENCE) * 9 + step(tl - t, DIFFERENCE),
+        step(t - tr, DIFFERENCE) * 9 + step(t - tt, DIFFERENCE), step(l - ll, DIFFERENCE) * 9 + one, two * 9 + heavy]
+    for i in 0..5u64 { s.marks[(c * 5 + i) * LINE + x] = (pairs[i] * 2 + i.to_i32() * 162).to_i16() }
+}
+
+/// How the picture is saved: the colors' transform, and for each color its tree.
+priv struct Way { kind: u64, weighted: bool, trees: Vec<codecs.learn.Tree> }
+
+/// Squares the sample is made of, their sides, and rows above and columns before each, which only warm up the guesses.
+priv const SQUARES: u64 = 256
+priv const ACROSS: u64 = 32
+priv const DOWN: u64 = 8
+priv const WARM: u64 = 4
+
+/// Some of the picture, spread over it: for each color the pixels' properties and errors.
+priv fn sample(px: [u8], w: u64, h: u64, stride: u64, kind: u64, squares: u64, weights: view codecs.modular.Weights) -> Vec<codecs.learn.Sample> needs { std.tasks.Tasks } {
+    let whole = w * h <= SQUARES * ACROSS * DOWN
+    let across = if whole { std.num.min(w, SIDE) } else { std.num.min(w, ACROSS + WARM) }
+    let down = if whole { std.num.min(h, SIDE) } else { std.num.min(h, DOWN + WARM) }
+    let warm_x = if whole || w < ACROSS + WARM { 0 } else { WARM }
+    let warm_y = if whole || h < DOWN + WARM { 0 } else { WARM }
+    let columns = (w + across - 1) / across
+    let n = if whole { columns * ((h + down - 1) / down) } else { squares }
+    // Somewhere in each of `n` parts of the picture from top to bottom.
+    let places: Vec<(u64, u64)> = []
+    let seed: u32 = 1
+    for i in 0..n {
+        seed = std.u32.wrapping_mul(seed, 1_664_525).wrapping_add(1_013_904_223)
+        places.push(if whole { (i % columns * across, i / columns * down) }
+            else { ((seed >> 8).to_u64() * (w - across + 1) >> 24, (i * (h - down + 1) + ((seed & 255).to_u64() * (h - down + 1) >> 8)) / n) })
+    }
+    let runs = std.num.min(n, 16)
+    let parts = std.tasks.for_n_bounded(runs, std.tasks.Tasks.width()) { r =>
+        let out: Vec<codecs.learn.Sample> = [codecs.learn.Sample { cells: [], plain: [], weighed: [] } for _ in 0..3u64]
+        for i in n * r / runs..n * (r + 1) / runs {
+            let (x0, y0) = places[i]
+            let wide = std.num.min(across, w - x0); let high = std.num.min(down, h - y0)
+            let rows = Rows.new(wide, kind, true)
+            for y in 0..high {
+                rows.next(px[(y0 + y) * stride + x0 * 4..(y0 + y) * stride + (x0 + wide) * 4], y, weights)
+                if y < warm_y { continue }
+                for c in 0..3u64 { for x in warm_x..wide {
+                    for k in 0..5u64 {
+                        let m = rows.marks[(c * 5 + k) * LINE + x].to_u64() / 2 % 81
+                        out[c].cells.push(((k * 18 + m / 9) * SYMBOLS).to_u16()); out[c].cells.push(((k * 18 + 9 + m % 9) * SYMBOLS).to_u16())
+                    }
+                    out[c].plain.push(codecs.ans.symbol(rows.rest[c * LINE + x].to_u32()).to_u8())
+                    out[c].weighed.push(codecs.ans.symbol(std.num.min(rows.rest_[c * LINE + x].to_u32(), MOST - 1)).to_u8())
+                } }
+            }
+        }
+        out
+    }
+    let out: Vec<codecs.learn.Sample> = [codecs.learn.Sample { cells: [], plain: [], weighed: [] } for _ in 0..3u64]
+    for p in parts { for c in 0..3u64 {
+        out[c].cells.append_copy(p[c].cells); out[c].plain.append_copy(p[c].plain); out[c].weighed.append_copy(p[c].weighed)
+    } }
+    out
+}
+
+/// How much smaller the weighted predictor has to make a picture to be worth its time.
+priv const GAIN: f32 = 0.98
+
+/// The best way to save a picture, going by the sample: small trees from a part of it choose colors and predictor.
+priv fn way(px: [u8], w: u64, h: u64, stride: u64, allowed: bool, weights: view codecs.modular.Weights) -> Way needs { std.tasks.Tasks } {
+    let kinds = [GREEN, YCOCG]
+    let cores = std.tasks.Tasks.width()
+    let few = std.tasks.for_n_bounded(2, cores) { i => sample(px, w, h, stride, kinds[i], SQUARES / 4, weights) }
+    let trials = std.tasks.for_n_bounded(12, cores) { i =>
+        let s = few[i / 6][i % 3]
+        codecs.learn.grow(s, i / 3 % 2 == 1, (w * h).to_f32() / s.plain.len().to_f32(), 24).bits
+    }
+    let best: u64 = 0
+    let least: f32 = 1.0e30
+    for i in 0..4u64 {
+        if i % 2 == 1 && !allowed { continue }
+        let bits = (trials[i * 3] + trials[i * 3 + 1] + trials[i * 3 + 2]) * (if i % 2 == 0 { GAIN } else { 1.0 })
+        if bits < least { least = bits; best = i }
+    }
+    let weighted = best % 2 == 1
+    let many = sample(px, w, h, stride, kinds[best / 2], SQUARES, weights)
+    let trees = std.tasks.for_n_bounded(3, cores) { c => codecs.learn.grow(many[c], weighted, (w * h).to_f32() / many[c].plain.len().to_f32(), codecs.learn.LEAVES) }
+    Way { kind: kinds[best / 2], weighted: weighted, trees: trees }
+}
+
+/// Puts a learned tree under the one for the whole file.
+priv fn plant(mut t: Vec<codecs.modular.Node>, forks: [codecs.learn.Fork], i: u64, first: u32, color: u64) -> u32 {
+    let f = forks[i]
+    if f.cut == 99 { return codecs.modular.leaf(mut t, first + f.yes, if f.weighted { codecs.modular.WEIGHTED } else { codecs.modular.GRADIENT }) }
+    let yes = plant(mut t, forks, f.yes.to_u64(), first, color)
+    let no = plant(mut t, forks, f.no.to_u64(), first, color)
+    codecs.modular.split(mut t, PROPERTY[f.property], cuts(f.property.to_u64(), color)[f.cut].to_i32(), yes, no)
+}
+
+/// What each color's tree says, ready to look up: `learn.open`, which leaves use the weighted predictor, and the
+/// number of the first leaf.
+priv struct Look { open: [Vec<u64>; 3], weighted: [[u8; 128]; 3], first: [u32; 3], symbol: Vec<u8> }
+
+@inline(always)
+priv fn pair(a: [u64], at: u64) -> simd<u64, 2> { std.simd.u64x2.load_slice(a, at) }
+
+/// The tokens of a group, counted as well, and whether they can hold all errors.
+@overflow(wrap)
+priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, way: view Way, look: view Look, weights: view codecs.modular.Weights, mut counts: [u32]) -> (codecs.ans.Stream, bool) {
     let n = wide * high
-    let planes: Vec<i32> = Vec.filled(n * 3, 0i32)
+    let leaves: Vec<u8> = Vec.filled(n * 3, 0u8)
+    let values: Vec<u16> = Vec.filled(n * 3, 0u16)
+    let symbol: [u8] = look.symbol[0..4096]
+    let r = Rows.new(wide, way.kind, way.weighted)
     for y in 0..high {
-        let row: [u8] = px[(y0 + y) * stride + x0 * 4..(y0 + y) * stride + (x0 + wide) * 4]
-        for x in 0..wide {
-            let r = row[x * 4].to_i32(); let g = row[x * 4 + 1].to_i32(); let b = row[x * 4 + 2].to_i32()
-            let o = r - b
-            let m = b + (o >> 1)
-            let c = g - m
-            planes[y * wide + x] = m + (c >> 1)
-            planes[n + y * wide + x] = o
-            planes[2 * n + y * wide + x] = c
-        }
-    }
-    let tokens: Vec<u32> = Vec.filled(n * 3, 0u32)
-    let counts: Vec<u32> = Vec.filled(LEAVES * codecs.ans.SYMBOLS, 0u32)
-    // How far off the plain gradient was in the color before.
-    let other: Vec<u8> = Vec.filled(n, 0u8)
-    let of = others()
-    let rest: Vec<u32> = Vec.filled(wide, 0u32); let near: Vec<i32> = Vec.filled(wide, 0i32)
-    for c in 0..3u64 {
-        let p = codecs.modular.Weighted.new(wide)
-        let first: u64 = if c == 0 { 0 } else { LADDER * (1 + (c - 1) * OTHERS) }
-        let plain = by[c] == codecs.modular.GRADIENT
-        for y in 0..high {
+        r.next(px[(y0 + y) * stride + x0 * 4..(y0 + y) * stride + (x0 + wide) * 4], y, weights)
+        for c in 0..3u64 {
+            let open: [u64] = look.open[c][0..1026]
+            let from = (c * 5) * LINE
+            let a: [i16] = r.marks[from..from + wide]; let b: [i16] = r.marks[from + LINE..from + LINE + wide]
+            let d: [i16] = r.marks[from + LINE * 2..from + LINE * 2 + wide]; let e: [i16] = r.marks[from + LINE * 3..from + LINE * 3 + wide]
+            let f: [i16] = r.marks[from + LINE * 4..from + LINE * 4 + wide]
+            let rest: [i16] = r.rest[c * LINE..c * LINE + wide]; let rest_: [i16] = r.rest_[c * LINE..c * LINE + wide]
+            let first = look.first[c].to_u64()
+            let heavy = look.weighted[c]
             let at = c * n + y * wide
-            let now: [i32] = planes[at..at + wide]
-            let up: [i32] = if y > 0 { planes[at - wide..at] } else { planes[0..0] }
-            p.row(weights, now, up, mut rest, mut near)
-            let line = y * wide
-            let left: i32 = if y > 0 { up[0] } else { 0 }
-            let corner = left
             for x in 0..wide {
-                let top = if y > 0 { up[x] } else { left }
-                let k = first + other[line + x].to_u64() * LADDER + place[(std.num.clamp(near[x], -512, 512) + 512).to_u64()].to_u64()
-                let v = now[x]
-                let flat = std.num.clamp(top + left - corner, std.num.min(top, left), std.num.max(top, left))
-                let e = if plain { codecs.modular.signed(v - flat) } else { rest[x] }
-                tokens[at + x] = context[k] << 16 | e
-                counts[k * codecs.ans.SYMBOLS + codecs.ans.symbol(e).to_u64()] += 1
-                other[line + x] = of[std.num.min(far(v - flat), 15).to_u64() & 15]
-                corner = top
-                left = v
+                let i = a[x].to_u64() & 1023; let j = b[x].to_u64() & 1023; let k = d[x].to_u64() & 1023; let l = e[x].to_u64() & 1023; let m = f[x].to_u64() & 1023
+                // One bit is left of 128.
+                let left = pair(open, i) & pair(open, j) & pair(open, k) & pair(open, l) & pair(open, m)
+                let p = std.simd.u64x2.lane(left, 0)
+                let leaf = if p == 0 { 64 + std.simd.u64x2.lane(left, 1).trailing_zeros() } else { p.trailing_zeros() }
+                let v = (if heavy[leaf & 127] != 0 { rest_[x] } else { rest[x] }).to_u64() & 4095
+                leaves[at + x] = leaf.to_u8()
+                values[at + x] = v.to_u16()
+                counts[(first + leaf) * SYMBOLS + symbol[v].to_u64()] += 1
             }
         }
     }
-    Group { tokens: tokens, counts: counts }
-}
-
-/// Which of the `OTHERS` an error from 0 to 15 is, or a larger one as 15.
-priv fn others() -> [u8; 16] {
-    let out = [0u8; 16]
-    for i in 0..16u64 { for c in OTHER { if i.to_i32() > c { out[i] += 1 } } }
-    out
-}
-
-/// How many groups are tried with both guesses.
-priv const TRIED: u64 = 16
-
-/// The guess that takes fewer bits for each color. Of `trials`, every second one is with the gradient.
-priv fn by_with(trials: [Group]) -> [u32; 3] {
-    let out = [codecs.modular.WEIGHTED; 3]
-    for c in 0..3u64 {
-        let from: u64 = if c == 0 { 0 } else { LADDER * (1 + (c - 1) * OTHERS) }
-        let to: u64 = if c == 0 { LADDER } else { LADDER * (1 + c * OTHERS) }
-        let bits = [0.0f64; 2]
-        for k in from..to {
-            for kind in 0..2u64 {
-                let sum: u64 = 0
-                for s in 0..codecs.ans.SYMBOLS {
-                    let one: u64 = 0
-                    for i in 0..trials.len() / 2 { one += trials[i * 2 + kind].counts[k * codecs.ans.SYMBOLS + s].to_u64() }
-                    if one == 0 { continue }
-                    sum += one
-                    let extra = if s < 16 { 0.0 } else { (s / 4 - 2).to_f64() }
-                    bits[kind] += one.to_f64() * (extra - std.f64.log2(one.to_f64()))
-                }
-                if sum > 0 { bits[kind] += sum.to_f64() * std.f64.log2(sum.to_f64()) }
-            }
-        }
-        if bits[1] < bits[0] { out[c] = codecs.modular.GRADIENT }
-    }
-    out
+    (codecs.ans.Stream { leaves: leaves, values: values, first: look.first }, r.seen < MOST)
 }
 
 /// The frame, without the file's start.
 pub fn frame(px: [u8], w: u64, h: u64, stride: u64, mut out: codecs.bits.Bits) needs { std.tasks.Tasks } {
+    if !saved(px, w, h, stride, true, mut out) { let _ = saved(px, w, h, stride, false, mut out) }
+}
+
+/// Saves the frame, or gives false and saves nothing if the weighted predictor, which has to be allowed, is off by too
+/// much somewhere.
+priv fn saved(px: [u8], w: u64, h: u64, stride: u64, weighted: bool, mut out: codecs.bits.Bits) -> bool needs { std.tasks.Tasks } {
     let cores = std.tasks.Tasks.width()
     let gw = (w + SIDE - 1) / SIDE; let gh = (h + SIDE - 1) / SIDE
     let n = gw * gh
@@ -148,63 +369,89 @@ pub fn frame(px: [u8], w: u64, h: u64, stride: u64, mut out: codecs.bits.Bits) n
     let start = codecs.bits.Bits.new(1 << 16)
     start.put(1, 1)
     start.put(1, 1)
-    let place = steps()
     let weights = codecs.modular.Weights.new()
-    // Which guess is better, by some of the groups.
-    let tried = std.num.min(n, TRIED)
-    let numbers: Vec<u32> = [i.to_u32() for i in 0..LEAVES]
-    let by_ = [codecs.modular.WEIGHTED, codecs.modular.GRADIENT]
-    let trials = std.tasks.for_n_bounded(tried * 2, cores) { i =>
-        let g = (i / 2 * 2 + 1) * n / (tried * 2)
-        let x = g % gw * SIDE; let y = g / gw * SIDE
-        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), [by_[i % 2]; 3], numbers, place, weights)
+    let way = way(px, w, h, stride, weighted, weights)
+    let nodes: Vec<codecs.modular.Node> = []
+    let look = Look { open: [codecs.learn.open(way.trees[0]), codecs.learn.open(way.trees[1]), codecs.learn.open(way.trees[2])], weighted: [[0u8; 128]; 3], first: [0; 3], symbol: [codecs.ans.symbol(i.to_u32()).to_u8() for i in 0..MOST.to_u64()] }
+    let roots = [0u32; 3]
+    let total: u64 = 0
+    for c in 0..3u64 {
+        look.first[c] = total.to_u32()
+        for f in way.trees[c].forks { if f.cut == 99 && f.weighted { look.weighted[c][f.yes] = 1 } }
+        roots[c] = plant(mut nodes, way.trees[c].forks, 0, total.to_u32(), c)
+        total += way.trees[c].leaves
     }
-    let by = by_with(trials)
-    let context = tree(by, mut start)
-    let groups = std.tasks.for_n_bounded(n, cores) { i =>
-        let x = i % gw * SIDE; let y = i / gw * SIDE
-        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), by, context, place, weights)
+    let two = codecs.modular.split(mut nodes, 0, 1, roots[2], roots[1])
+    let root = codecs.modular.split(mut nodes, 0, 0, two, roots[0])
+    let context = codecs.modular.save(nodes, root, total, mut start)
+    // Each task takes two groups and counts their tokens together.
+    let runs = (n + 1) / 2
+    let done = std.tasks.for_n_bounded(runs, cores) { r =>
+        let counts: Vec<u32> = Vec.filled(total * SYMBOLS, 0u32)
+        let some: Vec<codecs.ans.Stream> = []
+        let fine = true
+        for i in r * 2..std.num.min(r * 2 + 2, n) {
+            let x = i % gw * SIDE; let y = i / gw * SIDE
+            let (s, fits) = group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), way, look, weights, mut counts)
+            some.push(move s)
+            fine = fine && fits
+        }
+        (some, counts, fine)
     }
-    let counts: Vec<u32> = Vec.filled(LEAVES * codecs.ans.SYMBOLS, 0u32)
-    let from: [Group] = groups[..]; let to: [u32] = context[..]
-    let sums = std.tasks.for_n_bounded(LEAVES, cores) { k =>
+    for d in done { if !d.2 { return false } }
+    let counts: Vec<u32> = Vec.filled(total * codecs.ans.SYMBOLS, 0u32)
+    let sums = std.tasks.for_n_bounded(total, cores) { k =>
         let s = [0u32; 64]
-        for g in from { for i in 0..64u64 { s[i] += g.counts[k * 64 + i] } }
+        for d in done { let c: [u32] = d.1[k * SYMBOLS..(k + 1) * SYMBOLS]; for i in 0..SYMBOLS { s[i] += c[i] } }
         s
     }
-    for k in 0..LEAVES { for i in 0..64u64 { counts[to[k].to_u64() * 64 + i] = sums[k][i] } }
-    let code = codecs.ans.code(counts, LEAVES, mut start)
+    for k in 0..total { for i in 0..64u64 { counts[context[k].to_u64() * 64 + i] = sums[k][i] } }
+    let code = codecs.ans.code(counts, total, mut start)
+    code.renumber(context)
     // The colors' transform, for all groups.
     start.put(3, 2)
-    start.put(1, 2); start.put(0, 2); start.put(0, 5); start.put(0, 2)
+    start.put(1, 2); start.put(0, 2); start.put(0, 5)
+    if way.kind == YCOCG { start.put(0, 2) } else { start.put(2, 2); start.put(way.kind - 2, 4) }
     header(mut out)
     out.put(0, 1)
     out.align()
+    let none = codecs.ans.Stream { leaves: [], values: [], first: look.first }
     if n == 1 {
-        code.write(groups[0].tokens, mut start)
+        let b = codecs.bits.Bits.new(0)
+        code.write_two(done[0].0[0], none, mut start, mut b)
         start.align()
         codecs.vardct.entry(mut out, start.at)
         out.align()
         out.bytes(start.out[0..start.at])
-        return
+        return true
     }
-    let parts = std.tasks.for_n_bounded(n, cores) { i =>
-        let b = codecs.bits.Bits.new(1024)
-        b.put(3, 2); b.put(0, 2)
-        code.write(groups[i].tokens, mut b)
-        b.align()
-        b
+    let parts = std.tasks.for_n_bounded(runs, cores) { r =>
+        let from: [codecs.ans.Stream] = done[r].0[..]
+        let some: Vec<codecs.bits.Bits> = []
+        let i: u64 = 0
+        while i < from.len() {
+            let a = codecs.bits.Bits.new(1024); let b = codecs.bits.Bits.new(1024)
+            a.put(3, 2); a.put(0, 2); b.put(3, 2); b.put(0, 2)
+            let last = i + 1 == from.len()
+            code.write_two(from[i], if last { none } else { from[i + 1] }, mut a, mut b)
+            a.align(); b.align()
+            some.push(move a)
+            if !last { some.push(move b) }
+            i += 2
+        }
+        some
     }
     start.align()
     out.room((far + n) * 4 + 64)
     codecs.vardct.entry(mut out, start.at)
     for _ in 0..far + 1 { codecs.vardct.entry(mut out, 0) }
     let sum = start.at
-    for b in parts { codecs.vardct.entry(mut out, b.at); sum += b.at }
+    for p in parts { for b in p { codecs.vardct.entry(mut out, b.at); sum += b.at } }
     out.align()
     out.room(sum)
     out.bytes(start.out[0..start.at])
-    for b in parts { out.bytes(b.out[0..b.at]) }
+    for p in parts { for b in p { out.bytes(b.out[0..b.at]) } }
+    true
 }
 
 priv fn header(mut out: codecs.bits.Bits) {

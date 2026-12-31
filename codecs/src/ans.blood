@@ -28,7 +28,7 @@ pub struct Code {
 
 /// n * log2(n)
 @inline @overflow(wrap)
-priv fn n_log(logs: [f32], n: u32) -> f32 {
+pub fn n_log(logs: [f32], n: u32) -> f32 {
     if n < 4096 { return logs[n] }
     // 12 bits of it are exact enough.
     let k = 20 - n.leading_zeros()
@@ -36,7 +36,7 @@ priv fn n_log(logs: [f32], n: u32) -> f32 {
     n.to_f32() * (logs[n >> k] / f + k.to_f32())
 }
 
-priv fn table() -> Vec<f32> {
+pub fn table() -> Vec<f32> {
     let out: Vec<f32> = Vec.filled(4096u64, 0.0f32)
     for i in 1..4096u64 { out[i] = (i.to_f64() * std.f64.log2(i.to_f64())).to_f32() }
     out
@@ -154,7 +154,8 @@ priv fn groups(counts: [u32], contexts: u64, logs: [f32]) -> (Vec<u8>, Vec<u32>)
         cost.push(bits_of(logs, c) + header(c))
     }
     let gain: Vec<f32> = Vec.filled(k * k, 0.0f32)
-    for g in 0..k { for h in 0..g { gain[g * k + h] = joined(logs, sums, cost, g, h) } }
+    let sums_: [u32] = sums[..]; let cost_: [f32] = cost[..]
+    std.tasks.par_for_chunks_mut(mut gain[..], k) { g, row => for h in 0..g { row[h] = joined(logs, sums_, cost_, g, h) } }
     loop {
         let best: f32 = 0.0
         let pair: (u64, u64) = (0, 0)
@@ -356,15 +357,23 @@ priv fn distribution(x: [u32; 64], n: u64, rest: u64, shift: u32, mut out: codec
     }
 }
 
+/// Symbols with their places from `base` on.
+priv fn numbered(x: [u32; 64], mut syms: [Sym], base: u32) {
+    let at = base
+    for s in 0..SYMBOLS {
+        syms[s] = Sym { by: if x[s] == 0 { 0 } else { ((1u64 << 44) + x[s].to_u64() - 1) / x[s].to_u64() }, freq: x[s], at: at }
+        at += x[s]
+    }
+}
+
 /// Which places of the 4,096 are each symbol's, as the decoder's alias table has them.
-priv fn placed(x: [u32; 64], log_size: u64, mut syms: [Sym], mut places: [u16], base: u32) {
+priv fn placed(x: [u32; 64], log_size: u64, mut places: [u16]) {
     let size = 1u64 << log_size
     let each = FULL >> log_size.to_u32()
-    let at: u32 = 0
+    let start = [0u32; 65]
     for s in 0..SYMBOLS {
-        syms[s] = Sym { by: if x[s] == 0 { 0 } else { ((1u64 << 44) + x[s].to_u64() - 1) / x[s].to_u64() }, freq: x[s], at: base + at }
-        if x[s] == FULL { for i in 0..4096u64 { places[i] = i.to_u16() }; syms[s].at = base; return }
-        at += x[s]
+        if x[s] == FULL { for i in 0..4096u64 { places[i] = i.to_u16() }; return }
+        start[s + 1] = start[s] + x[s]
     }
     let cut = [0u32; 256]; let other = [0u64; 256]; let from = [0u32; 256]
     let over: Vec<u64> = []
@@ -385,7 +394,7 @@ priv fn placed(x: [u32; 64], log_size: u64, mut syms: [Sym], mut places: [u16], 
         for p in 0..each {
             let whole = cut[i] == each
             let (s, offset) = if whole || p < cut[i] { (i, p) } else { (other[i], from[i] - cut[i] + p) }
-            places[(syms[s].at - base + offset).to_u64()] = (i.to_u32() * each + p).to_u16()
+            places[(start[s] + offset).to_u64()] = (i.to_u32() * each + p).to_u16()
         }
     }
 }
@@ -413,10 +422,16 @@ priv fn code_with(counts: [u32], contexts: u64, logs: [f32], mut out: codecs.bit
     out.put(log_size - 5, 2)
     for _ in 0..k { out.put(4, 3); out.put(2, 3); out.put(0, 2) }
     let c = Code { map: map, syms: Vec.filled(k * SYMBOLS, Sym { by: 0, freq: 0, at: 0 }), places: Vec.filled(k * 4096, 0u16) }
-    for g in 0..k {
-        let x = saved(logs, sums[g * SYMBOLS..(g + 1) * SYMBOLS], mut out)
-        placed(x, log_size, mut c.syms[g * SYMBOLS..(g + 1) * SYMBOLS], mut c.places[g * 4096..(g + 1) * 4096], (g * 4096).to_u32())
+    let all = std.tasks.for_n_bounded(k, std.tasks.Tasks.width()) { g =>
+        let b = codecs.bits.Bits.new(512)
+        let x = saved(logs, sums[g * SYMBOLS..(g + 1) * SYMBOLS], mut b)
+        (x, b)
     }
+    for g in 0..k {
+        out.join(all[g].1)
+        numbered(all[g].0, mut c.syms[g * SYMBOLS..(g + 1) * SYMBOLS], (g * 4096).to_u32())
+    }
+    std.tasks.par_for_chunks_mut(mut c.places[..], 4096) { g, part => placed(all[g].0, log_size, mut part) }
     c
 }
 
@@ -486,3 +501,81 @@ pub fn Code.write(c: Code, tokens: [u32], mut out: codecs.bits.Bits) {
     out.put(acc & ((1u64 << have) - 1), have)
     while at + 4 <= room { out.put(std.bytes.load_u32_le(buf, at).to_u64(), 32); at += 4 }
 }
+
+/// Tokens as two lists: the numbers of their contexts, counted from `first`, and their values below 4,096.
+pub struct Stream { pub leaves: Vec<u8>, pub values: Vec<u16>, pub first: [u32; 3] }
+
+/// Where writing a stream has got to: bits in `acc` not yet in the buffer, which fills up from its end.
+@derive(Copy)
+priv struct End { state: u64, acc: u64, have: u64, at: u64 }
+
+/// For each value below 4,096 its symbol, how many bits follow it times 256, and these bits times 65,536.
+priv fn split() -> Vec<u32> {
+    [{
+        let v = i.to_u32()
+        let n = if v >= 16 { 29 - v.leading_zeros() } else { 0 }
+        symbol(v) | n << 8 | (v & ((1u32 << n) - 1)) << 16
+    } for i in 0..4096u64]
+}
+
+@inline(always) @overflow(wrap)
+priv fn back(syms: [Sym], places: [u16], known: [u32], mut buf: [u8], mut e: End, group: u32, value: u16) {
+    let k = known[value.to_u64() & 4095]
+    let y = syms[(group + (k & 255)).to_u64()]
+    // Which way these go is hard to foresee, so there are no branches.
+    let n = (k >> 8 & 255).to_u64()
+    let acc = (e.acc << n) | (k >> 16).to_u64()
+    let f = y.freq.to_u64()
+    let m: u64 = if (e.state >> 20) >= f { 16 } else { 0 }
+    e.acc = (acc << m) | (e.state & ((1u64 << m) - 1))
+    e.have += n + m
+    let state = e.state >> m
+    let q = (state * y.by) >> 44
+    e.state = (q << 12) + places[y.at.to_u64() + (state - q * f)].to_u64()
+    // Whole bytes go to the buffer; what the store puts below them is overwritten later.
+    std.bytes.store_u64_le_slice(mut buf, e.at - 8, e.acc << (64 - e.have))
+    e.at -= e.have >> 3
+    e.have &= 7
+}
+
+/// The bits of two streams, each with the same number of tokens for three colors. Every token waits for the one before
+/// it in its stream, so two at once take little longer than one.
+@overflow(wrap)
+pub fn Code.write_two(c: Code, a: view Stream, b: view Stream, mut out: codecs.bits.Bits, mut out_: codecs.bits.Bits) {
+    let room = [a.values.len() * 4 + 16, b.values.len() * 4 + 16]
+    let buf: Vec<u8> = Vec.filled(room[0], 0u8); let buf_: Vec<u8> = Vec.filled(room[1], 0u8)
+    let e = End { state: 0x130000, acc: 0, have: 0, at: room[0] }
+    let e_ = End { state: 0x130000, acc: 0, have: 0, at: room[1] }
+    let syms: [Sym] = c.syms[..]; let places: [u16] = c.places[..]
+    let known = split(); let known_: [u32] = known[0..4096]
+    for back_ in 0..3u64 {
+        let color = 2 - back_
+        // Where each context's symbols start.
+        let group = [0u32; 256]
+        for i in 0..256u64 { if a.first[color].to_u64() + i < c.map.len() { group[i] = c.map[a.first[color].to_u64() + i].to_u32() * SYMBOLS.to_u32() } }
+        let n = a.values.len() / 3; let n_ = b.values.len() / 3
+        let l: [u8] = a.leaves[n * color..n * (color + 1)]; let v: [u16] = a.values[n * color..n * (color + 1)]
+        let l_: [u8] = b.leaves[n_ * color..n_ * (color + 1)]; let v_: [u16] = b.values[n_ * color..n_ * (color + 1)]
+        while n > 0 && n_ > 0 {
+            n -= 1; n_ -= 1
+            back(syms, places, known_, mut buf[..], mut e, group[l[n]], v[n])
+            back(syms, places, known_, mut buf_[..], mut e_, group[l_[n_]], v_[n_])
+        }
+        while n > 0 { n -= 1; back(syms, places, known_, mut buf[..], mut e, group[l[n]], v[n]) }
+        while n_ > 0 { n_ -= 1; back(syms, places, known_, mut buf_[..], mut e_, group[l_[n_]], v_[n_]) }
+    }
+    finish(e, buf, mut out)
+    if room[1] > 16 { finish(e_, buf_, mut out_) }
+}
+
+priv fn finish(e: End, buf: [u8], mut out: codecs.bits.Bits) {
+    let at = e.at
+    out.room(buf.len() - at + 16)
+    out.put(e.state, 32)
+    out.put(e.acc & ((1u64 << e.have) - 1), e.have)
+    while at + 4 <= buf.len() { out.put(std.bytes.load_u32_le(buf, at).to_u64(), 32); at += 4 }
+    while at < buf.len() { out.put(buf[at].to_u64(), 8); at += 1 }
+}
+
+/// Lets tokens use other numbers for the contexts: number `i` is context `to[i]`.
+pub fn Code.renumber(mut c: Code, to: [u32]) { c.map = [c.map[k] for k in to] }

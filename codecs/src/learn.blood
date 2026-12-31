@@ -1,0 +1,191 @@
+/// The tree that chooses each pixel's context in lossless JPEG XL, learned from a sample of the picture. Every split
+/// asks whether one property is above a cut; the properties are seen only as which of nine steps they are on.
+namespace codecs.learn
+
+pub const PROPERTIES: u64 = 10
+pub const CUTS: u64 = 8
+/// Steps between and around the cuts.
+pub const STEPS: u64 = 9
+/// Leaves for one color, at most.
+pub const LEAVES: u64 = 128
+
+/// Symbols that values below `codecs.lossless.MOST` can give.
+pub const SYMBOLS: u64 = 48
+priv const HALF: u64 = 90 * 48
+/// Bits a split has to save in the sample, or it is taken for chance, and in the whole picture.
+priv const CHANCE: f32 = 14.0
+priv const WORTH: f32 = 100.0
+
+/// Pixels of one color. `cells`: for each pixel and property, 48 * (9 * property + step). `plain` and `weighed`: the
+/// symbol of its error with either guess.
+pub struct Sample { pub cells: Vec<u16>, pub plain: Vec<u8>, pub weighed: Vec<u8> }
+
+/// A split with the `property` and the number of its `cut`, or a leaf with `cut` 99, whose number is `yes`.
+@derive(Copy)
+pub struct Fork { pub property: u32, pub cut: u32, pub yes: u32, pub no: u32, pub weighted: bool }
+
+/// The first fork is the root. `bits`: about what the whole picture's color takes.
+pub struct Tree { pub forks: Vec<Fork>, pub leaves: u64, pub bits: f32 }
+
+/// A leaf that may be split: its pixels are `from..to` in the order, and the best split of them.
+priv struct Leaf { fork: u64, from: u64, to: u64, gain: f32, property: u32, cut: u32, bits: f32, counts: Vec<u32> }
+
+priv fn count(s: view Sample, order: [u16], weighted: bool, mut counts: [u32]) {
+    for i in order {
+        let at = i.to_u64()
+        let p = s.plain[at].to_u64()
+        let c: [u16] = s.cells[at * PROPERTIES..(at + 1) * PROPERTIES]
+        for x in c { counts[x.to_u64() + p] += 1 }
+        if weighted {
+            let w = HALF + s.weighed[at].to_u64()
+            for x in c { counts[x.to_u64() + w] += 1 }
+        }
+    }
+}
+
+/// Bits of a distribution, with those that its symbols say follow.
+@inline(always) @overflow(wrap)
+priv fn bits(logs: [f32], c: [u32], used: u64) -> f32 {
+    let sum: u32 = 0
+    let own: f32 = 0.0
+    let more: u32 = 0
+    for s in 0..used {
+        let n = c[s]
+        sum += n
+        own += codecs.ans.n_log(logs, n)
+        if s >= 16 { more += n * (s / 4 - 2).to_u32() }
+    }
+    codecs.ans.n_log(logs, sum) - own + more.to_f32()
+}
+
+/// Finds the best split of a leaf by its counts, and which guess suits it as it is.
+@overflow(wrap)
+priv fn best(logs: [f32], mut l: Leaf, used: u64, weighted: bool) -> bool {
+    let guesses: u64 = if weighted { 2 } else { 1 }
+    let whole = [0.0f32; 2]
+    let all = [[0u32; 48]; 2]
+    for g in 0..guesses {
+        for b in 0..STEPS { for s in 0..used { all[g][s] += l.counts[g * HALF + b * SYMBOLS + s] } }
+        whole[g] = bits(logs, all[g], used)
+    }
+    let by = weighted && whole[1] < whole[0]
+    l.bits = if by { whole[1] } else { whole[0] }
+    l.gain = 0.0
+    // The weighted predictor's error is only known if it's used.
+    for p in 0..(if weighted { PROPERTIES } else { PROPERTIES - 1 }) {
+        let sides = [1.0e30f32; 8]; let others = [1.0e30f32; 8]
+        for g in 0..guesses {
+            // Moves one step after the other from the high side to the low one, and only what that changes in the bits.
+            let low = [0u32; 48]
+            let high = all[g]
+            let sum: u32 = 0; let sum_: u32 = 0
+            for s in 0..used { sum_ += high[s] }
+            let own: f32 = 0.0; let own_ = codecs.ans.n_log(logs, sum_) - whole[g]
+            for b in 0..CUTS {
+                let c: [u32] = l.counts[g * HALF + (p * STEPS + b) * SYMBOLS..g * HALF + (p * STEPS + b + 1) * SYMBOLS]
+                for s in 0..used {
+                    let n = c[s]
+                    if n == 0 { continue }
+                    let more = if s >= 16 { (n * (s / 4 - 2).to_u32()).to_f32() } else { 0.0 }
+                    own += codecs.ans.n_log(logs, low[s] + n) - codecs.ans.n_log(logs, low[s]) - more
+                    own_ += codecs.ans.n_log(logs, high[s] - n) - codecs.ans.n_log(logs, high[s]) + more
+                    low[s] += n; high[s] -= n
+                    sum += n; sum_ -= n
+                }
+                sides[b] = std.num.min(sides[b], codecs.ans.n_log(logs, sum) - own)
+                others[b] = std.num.min(others[b], codecs.ans.n_log(logs, sum_) - own_)
+            }
+        }
+        for b in 0..CUTS {
+            let gain = l.bits - sides[b] - others[b]
+            if gain > l.gain { l.gain = gain; l.property = p.to_u32(); l.cut = b.to_u32() }
+        }
+    }
+    by
+}
+
+/// Grows a tree by always splitting where that saves most. `part`: how many pixels each one of the sample stands for.
+pub fn grow(s: view Sample, weighted: bool, part: f32, most: u64) -> Tree requires s.plain.len() <= 65536 {
+    let logs = codecs.ans.table()
+    let n = s.plain.len()
+    let used: u64 = 0
+    for x in s.plain { used = std.num.max(used, x.to_u64() + 1) }
+    if weighted { for x in s.weighed { used = std.num.max(used, x.to_u64() + 1) } }
+    let size = if weighted { HALF * 2 } else { HALF }
+    let order: Vec<u16> = [i.to_u16() for i in 0..n]
+    let spare: Vec<u16> = Vec.filled(n, 0u16)
+    let forks: Vec<Fork> = [Fork { property: 0, cut: 99, yes: 0, no: 0, weighted: false }]
+    let first = Leaf { fork: 0, from: 0, to: n, gain: 0.0, property: 0, cut: 0, bits: 0.0, counts: Vec.filled(size, 0u32) }
+    count(s, order, weighted, mut first.counts)
+    forks[0].weighted = best(logs, mut first, used, weighted)
+    let leaves: Vec<Leaf> = []
+    leaves.push(move first)
+    while leaves.len() < most {
+        let at: u64 = 0
+        for i in 1..leaves.len() { if leaves[i].gain > leaves[at].gain { at = i } }
+        let gain = leaves[at].gain
+        if gain < CHANCE || gain * part < WORTH { break }
+        // Its pixels in two parts, each in the order they had.
+        let from = leaves[at].from; let to = leaves[at].to
+        let p = leaves[at].property.to_u64(); let limit = ((p * STEPS + leaves[at].cut.to_u64() + 1) * SYMBOLS).to_u16()
+        let low = from; let high: u64 = 0
+        for i in from..to {
+            let x = order[i]
+            let above = s.cells[x.to_u64() * PROPERTIES + p] >= limit
+            order[low] = x; spare[high] = x
+            if above { high += 1 } else { low += 1 }
+        }
+        for i in 0..high { order[low + i] = spare[i] }
+        // Only the smaller one is counted; the larger one has the rest.
+        let counts: Vec<u32> = Vec.filled(size, 0u32)
+        let small_low = low - from < to - low
+        count(s, if small_low { order[from..low] } else { order[low..to] }, weighted, mut counts)
+        for i in 0..size { leaves[at].counts[i] -= counts[i] }
+        let f = leaves[at].fork
+        forks[f].property = p.to_u32(); forks[f].cut = leaves[at].cut
+        forks[f].no = forks.len().to_u32(); forks[f].yes = forks.len().to_u32() + 1
+        for _ in 0..2 { forks.push(Fork { property: 0, cut: 99, yes: 0, no: 0, weighted: false }) }
+        let new = Leaf { fork: 0, from: 0, to: 0, gain: 0.0, property: 0, cut: 0, bits: 0.0, counts: move counts }
+        if small_low { new.fork = forks.len() - 2; new.from = from; new.to = low; leaves[at].fork = forks.len() - 1; leaves[at].from = low }
+        else { new.fork = forks.len() - 1; new.from = low; new.to = to; leaves[at].fork = forks.len() - 2; leaves[at].to = low }
+        forks[new.fork].weighted = best(logs, mut new, used, weighted)
+        forks[leaves[at].fork].weighted = best(logs, mut leaves[at], used, weighted)
+        leaves.push(move new)
+    }
+    let bits: f32 = 0.0
+    for l in leaves { bits += l.bits }
+    // Numbers the leaves from left to right, so that similar ones are neighbors.
+    let next: u32 = 0
+    let stack: Vec<u32> = [0]
+    while stack.len() > 0 {
+        let i = (stack.pop() ?? 0).to_u64()
+        if forks[i].cut == 99 { forks[i].yes = next; next += 1 }
+        else { stack.push(forks[i].yes); stack.push(forks[i].no) }
+    }
+    Tree { forks: forks, leaves: leaves.len(), bits: bits * part + leaves.len().to_f32() * 60.0 }
+}
+
+/// For each two properties and their steps, 128 bits: which leaves they leave open. The one leaf that all five leave
+/// open is the pixel's. Room to spare lets the reader do without checks.
+pub fn open(t: view Tree) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(1026, 0u64)
+    for i in 0..5 * STEPS * STEPS { for l in 0..t.leaves { out[i * 2 + l / 64] |= 1u64 << (l % 64) } }
+    shut(t.forks, 0, mut out)
+    out
+}
+
+/// Shuts the leaves on the wrong side of every split. Gives the first leaf below `i`, and the one after the last.
+priv fn shut(forks: [Fork], i: u64, mut out: [u64]) -> (u64, u64) {
+    let f = forks[i]
+    if f.cut == 99 { return (f.yes.to_u64(), f.yes.to_u64() + 1) }
+    let (a, b) = shut(forks, f.no.to_u64(), mut out)
+    let (_, c) = shut(forks, f.yes.to_u64(), mut out)
+    let k = f.property.to_u64() / 2
+    for x in 0..STEPS { for y in 0..STEPS {
+        let step = if f.property % 2 == 0 { x } else { y }
+        let at = ((k * STEPS + x) * STEPS + y) * 2
+        let (from, to) = if step > f.cut.to_u64() { (a, b) } else { (b, c) }
+        for l in from..to { out[at + l / 64] &= ~(1u64 << (l % 64)) }
+    } }
+    (a, c)
+}

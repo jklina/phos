@@ -131,3 +131,41 @@ test "a JPEG XL file starts as one" {
         assert codecs.jxl.encode(px, 20, 20, 80, 90, b"II*\x00")[0..12] == b"\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a"
     }
 }
+
+test "A learned tree's table leads every pixel to the leaf that its splits lead to" {
+    let s = codecs.learn.Sample { cells: [], plain: [], weighed: [] }
+    let seed: u32 = 7
+    let steps: Vec<u64> = []
+    for _ in 0..5000u64 {
+        for p in 0..codecs.learn.PROPERTIES {
+            seed = std.u32.wrapping_mul(seed, 1_664_525).wrapping_add(1_013_904_223)
+            let step = (seed >> 16).to_u64() % codecs.learn.STEPS
+            steps.push(step)
+            s.cells.push(((p * codecs.learn.STEPS + step) * codecs.learn.SYMBOLS).to_u16())
+        }
+        // Errors that depend on three of the properties.
+        let at = steps.len() - codecs.learn.PROPERTIES
+        s.plain.push((steps[at] + steps[at + 3] / 2).to_u8())
+        s.weighed.push((steps[at + 9] + (seed >> 30).to_u64()).to_u8())
+    }
+    let t = codecs.learn.grow(s, true, 10.0, codecs.learn.LEAVES)
+    let open = codecs.learn.open(t)
+    assert t.leaves > 8 && t.leaves <= codecs.learn.LEAVES
+    for i in 0..5000u64 {
+        let f = t.forks[0]
+        while f.cut != 99 { f = t.forks[if steps[i * codecs.learn.PROPERTIES + f.property.to_u64()] > f.cut.to_u64() { f.yes } else { f.no }] }
+        let left = [0xffff_ffff_ffff_ffffu64; 2]
+        for k in 0..5u64 {
+            let at = ((k * codecs.learn.STEPS + steps[i * 10 + k * 2]) * codecs.learn.STEPS + steps[i * 10 + k * 2 + 1]) * 2
+            left[0] &= open[at]; left[1] &= open[at + 1]
+        }
+        assert left[f.yes.to_u64() / 64] == 1u64 << (f.yes.to_u64() % 64) && left[1 - f.yes.to_u64() / 64] == 0
+    }
+}
+
+test "Lossless JPEG XL is the same with any number of cores" {
+    let px = picture(600, 530, false)
+    let one = provide { std.tasks.Tasks.Deterministic } { codecs.jxl.encode(px, 600, 530, 2400, codecs.jxl.LOSSLESS, []) }
+    let many = provide { std.tasks.PoolTasks } { codecs.jxl.encode(px, 600, 530, 2400, codecs.jxl.LOSSLESS, []) }
+    assert one == many
+}
