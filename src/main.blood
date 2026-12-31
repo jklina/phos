@@ -58,7 +58,11 @@ priv fn photo_name(key: u32) -> str needs { Native } {
 priv fn key_for(photo: str) -> u32 needs { Native } { if photo.is_empty() { 0 } else { Native.key_of(std.bytes.of_str(photo).view_of()) } }
 
 fn State.found_again(s: State, x: Stake) -> Stake needs { Native } {
-    if s.asset(x.key) is .Some(_) { x.clone() } else { Stake { photo: x.photo.clone(), key: key_for(x.photo), at: x.at } }
+    if s.asset(x.key) is .Some(_) { return x.clone() }
+    // A new one hasn't got its photo's name yet, and without a key nothing else would tell.
+    let photo = if x.photo.is_empty() && x.key != 0 { id_of(x.key) } else { x.photo.clone() }
+    let key = key_for(photo)
+    Stake { photo: move photo, key, at: x.at }
 }
 
 /// Works the events out. The first time, reads the list of towns.

@@ -358,6 +358,31 @@ test "picked photos become an event of exactly those" {
     }
 }
 
+test "a name found from the photos stays with the event, not with those picked out of it" {
+    provide { std.sys.SystemFs } {
+        let s = weekend()?
+        let keys = s.events.list[0].keys.clone()
+        s.events.subjects.insert(keys[0], Subject { n: keys.len(), text: "Fruit market" })
+        s.draw_events()
+        assert s.events.list[0].title() == "Fruit market"
+        make_of(mut s, [keys[i] for i in 0u64..8])
+        assert s.title() != "Fruit market" && s.events.list[s.events.with(keys[9]) ?? 0].title() == "Fruit market"
+        tell_events(mut s, .UndoBatch)
+        assert s.events.list[0].keys == keys && s.events.list[0].title() == "Fruit market"
+        // With its first photo still there, nothing has to be kept.
+        make_of(mut s, [keys[1], keys[2]])
+        assert s.events.ties.holds.all { h => h.name.is_empty() } && s.events.list[s.events.with(keys[0]) ?? 0].title() == "Fruit market"
+    }
+}
+
+test "an event before 1970 is in its own month" {
+    for day in [-1462i32, -1, 0, 30, 31] {
+        let (y, m, _) = date_of(day)
+        assert (Event { id: 1, order: day * 2 + 1 }).when() == (y, m)
+    }
+    assert date_of(-1462).0 == 1965 && (Event { id: 1, order: -2 }).when() == (1969, 12)
+}
+
 test "the last import has a list of its own" {
     provide { std.sys.SystemFs } {
         let s = state_of([at_home()])?
@@ -370,9 +395,11 @@ test "the last import has a list of its own" {
         s.only(5)
         tell_events(mut s, .Archive)
         assert s.latest_n == 1 && s.shown == [2u32].to_vec()
-        // An import that added nothing leaves it.
+        // An import that added nothing leaves it, another shows at once.
         s.imported([])
         assert s.latest.len() == 3
+        s.imported([3])
+        assert s.shown == [3u32].to_vec()
     }
 }
 

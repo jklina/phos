@@ -406,11 +406,11 @@ priv fn Events.set_apart(mut e: Events) -> Vec<Vec<Taken>> {
 }
 
 /// An event of these photos, called after where and when they were taken and, unless `plain`, what they show.
-priv fn State.event_of(s: State, of: [Taken], plain: bool) -> Event {
+priv fn State.event_of(s: State, of: [Taken], pick: u64, plain: bool) -> Event {
     let t = of[0]
     let (dates, dated) = dates_text(t.day, std.num.max(t.day, of[of.len() - 1].day))
-    let ev = Event { id: t.key, place: s.events.atlas.sum_up([x.town for x in of]), dates, dated, year: date_of(t.day).0, order: t.day * 2 + 1, keys: [x.key for x in of] }
-    if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.suits(of.len()) { ev.subject = j.text.clone() }
+    let ev = Event { id: t.key, place: s.events.atlas.sum_up([x.town for x in of]), dates, dated, year: date_of(t.day).0, order: t.day * 2 + 1, pick, keys: [x.key for x in of] }
+    if !plain && s.events.subjects.get_view(t.key) is .Some(j) && j.suits(of.len(), pick != 0) { ev.subject = j.text.clone() }
     let towns: Set<u32> = Set.new()
     for x in of { let _ = towns.insert(x.town) }
     for id in towns.items_view() { if id != 0 { ev.words = "${ev.words} ${s.events.atlas.full(id)}" } }
@@ -444,7 +444,7 @@ pub fn State.draw_events(mut s: State) {
             let h = s.events.ties.holds[x.hold - 1].clone()
             (h.name, h.also, h.plain)
         }
-        let ev = s.event_of(s.events.taken[x.first..x.end], plain)
+        let ev = s.event_of(s.events.taken[x.first..x.end], 0, plain)
         ev.first = x.first
         ev.end = x.end
         ev.hold = x.hold
@@ -454,8 +454,7 @@ pub fn State.draw_events(mut s: State) {
     }
     for p in 0..picked.len() {
         if picked[p].is_empty() { continue }
-        let ev = s.event_of(picked[p], s.events.ties.picks[p].plain)
-        ev.pick = p + 1
+        let ev = s.event_of(picked[p], p + 1, s.events.ties.picks[p].plain)
         ev.name = s.events.ties.picks[p].name.clone()
         list.push(ev)
     }
@@ -567,7 +566,8 @@ fn State.event_tiles(s: State) -> (Vec<u32>, Vec<u64>) {
 
 /// The year and month it began in.
 fn Event.when(e: Event) -> (i32, i32) {
-    let (y, m, _) = date_of(e.order / 2)
+    // Rounded down, also before 1970.
+    let (y, m, _) = date_of((e.order - if e.order % 2 == 0 { 0 } else { 1 }) / 2)
     (y, m)
 }
 
@@ -762,7 +762,12 @@ pub fn State.make_event(mut s: State) {
     let was = s.events.ties.clone()
     let from: Set<u64> = Set.new()
     for k in s.picked.items_view() { if s.events.with(k) is .Some(i) { let _ = from.insert(i) } }
-    for i in from.items_view() { if !s.events.list[i].daily && s.events.list[i].pick == 0 { let _ = s.hold_on(i) } }
+    for i in from.items_view() {
+        if s.events.list[i].daily || s.events.list[i].pick != 0 { continue }
+        let h = s.hold_on(i)
+        // A name found from its photos goes with the first one, so without that it has to be given.
+        if s.events.ties.holds[h].name.is_empty() && s.picked.contains(s.events.list[i].id) { s.events.ties.holds[h].name = s.events.list[i].subject.clone() }
+    }
     let photos: Vec<Stake> = [Stake { key: t.key, at: t.at } for t in s.events.all if s.picked.contains(t.key)]
     let left: Vec<Pick> = []
     for p in s.events.ties.picks {
@@ -847,12 +852,13 @@ priv const SUBJECT_WORDS: u64 = 6
 priv const SUBJECT_PHOTOS: u64 = 3
 priv const SUBJECT_LOOKS: u64 = 4
 
-/// Whether it still goes for the event when that has `n` photos.
-priv fn Subject.suits(j: Subject, n: u64) -> bool { j.n <= n * 2 && n <= j.n * 2 }
+/// Whether it still goes for the event when that has `n` photos. Those the user picked may begin with the first
+/// photo of another event, whose name isn't theirs.
+priv fn Subject.suits(j: Subject, n: u64, picked: bool) -> bool { if picked { j.n == n } else { j.n <= n * 2 && n <= j.n * 2 } }
 
 /// Whether an event could be named after its photos, and whether that was tried.
 priv fn Events.may_name(e: Events, x: Event) -> bool { !x.daily && x.name.is_empty() && x.n >= SUBJECT_PHOTOS && !e.is_plain(x) }
-priv fn Events.looked_at(e: Events, x: Event) -> bool { e.subjects.get_view(x.id) is .Some(j) && j.suits(x.keys.len()) }
+priv fn Events.looked_at(e: Events, x: Event) -> bool { e.subjects.get_view(x.id) is .Some(j) && j.suits(x.keys.len(), x.pick != 0) }
 
 /// Whether the user wants its place and date for a name.
 priv fn Events.is_plain(e: Events, x: Event) -> bool { (x.hold != 0 && e.ties.holds[x.hold - 1].plain) || (x.pick != 0 && e.ties.picks[x.pick - 1].plain) }

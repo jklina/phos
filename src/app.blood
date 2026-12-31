@@ -814,8 +814,7 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         .People | .Pets => Grid.sets(move ratios, w, person_w(w), s.starts)
         _ => Grid.sets(move ratios, w, s.target, s.starts)
     }
-    s.lay_months()
-    s.rail.on = railed
+    s.lay_months(railed)
     s.lay_film()
     let to: f64 = 0.0
     if s.index(hold) is .Some(i) {
@@ -933,6 +932,7 @@ pub fn State.imported(mut s: State, keys: [u32]) {
     s.latest = keys.to_vec()
     s.count_latest()
     s.todo.push(.SaveLatest)
+    if s.source is .Latest { s.refresh() }
 }
 
 fn State.count_latest(mut s: State) {

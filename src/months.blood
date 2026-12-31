@@ -83,13 +83,12 @@ fn State.event_grid(s: State, w: f32) -> (Grid, bool) {
     (Grid.months(s.shown.len(), w - RAIL_ROOM, s.starts, strips), true)
 }
 
-/// Works out the months from the rows.
-fn State.lay_months(mut s: State) {
+/// Works out the months from the rows. `railed`: the right edge is there.
+fn State.lay_months(mut s: State, railed: bool) {
     s.months.clear()
-    if !(s.source is .Events) {
-        s.rail = Rail {}
-        return
-    }
+    // Nothing stays pointed at or shown when it goes, as what would end that no longer comes.
+    s.rail = if railed { Rail { on: true, ..s.rail } } else { Rail { label_n: s.rail.label_n, over_n: s.rail.over_n } }
+    if !(s.source is .Events) { return }
     for k in 0..s.starts.len() {
         let first = s.starts[k]
         let end = if k + 1 < s.starts.len() { s.starts[k + 1] } else { s.shown.len() }

@@ -169,3 +169,16 @@ test "pointing at the right edge doesn't end typing" {
     for do in [RailDo.Over { at: 0.3 }, .Out, .Rest { n: 1 }, .Quiet { n: 1 }] { tell_rail(mut s, do) }
     assert s.desk.typing == .Some(1u64)
 }
+
+test "nothing stays shown when the right edge goes and comes back" {
+    let s = parties(80)
+    tell_rail(mut s, .Over { at: 0.5 })
+    tell_rail(mut s, .Drag { kind: .Start, at: 0.5, inside: true })
+    s.rail.label = true
+    s.query_fold = "no such event"
+    s.refresh()
+    assert !s.rail.on
+    s.query_fold = ""
+    s.refresh()
+    assert s.rail.on && s.peek() is .None && s.rail.grip is .None
+}
