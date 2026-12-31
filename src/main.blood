@@ -616,6 +616,8 @@ priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs 
     } catch { e => {
         log("save dialog: $e")
         s.dialog = .None
+        s.end_proof()
+        s.todo.push(.ExportStop)
         s.to_say = "The dialog for choosing a folder couldn’t be opened. Nothing was exported."
     } }
 }

@@ -1,0 +1,7 @@
+Package {
+    name: "codecs"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    entry: "codecs.tool.main"
+    deps: [Dep { name: "image", source: .Blood, caps: [] }]
+}

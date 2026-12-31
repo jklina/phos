@@ -1,0 +1,63 @@
+/// Writes bits, first one lowest, as Deflate, WebP lossless and JPEG XL want them.
+namespace codecs.bits
+
+pub struct Bits { pub out: Vec<u8>, pub at: u64 = 0, pub acc: u64 = 0, pub have: u64 = 0 }
+
+pub fn Bits.new(room: u64) -> Bits { Bits { out: Vec.filled(room + 16, 0u8) } }
+
+/// Makes sure that `n` more bytes fit; `put` doesn't grow by itself.
+@inline
+pub fn Bits.room(mut b: Bits, n: u64) {
+    if b.at + n + 16 > b.out.len() { b.grow(n) }
+}
+
+@cold
+priv fn Bits.grow(mut b: Bits, n: u64) { b.out.resize_u8((b.at + n + 16) * 3 / 2, 0) }
+
+/// The `n` lowest bits of `x`, at most 56; the others have to be 0.
+@inline(always) @overflow(wrap)
+pub fn Bits.put(mut b: Bits, x: u64, n: u64) {
+    let acc = b.acc | (x << b.have)
+    let have = b.have + n
+    std.bytes.store_u64_le(mut b.out.items, b.at, acc)
+    b.at += have >> 3
+    b.acc = acc >> (have & 56)
+    b.have = have & 7
+}
+
+/// Zeros up to the next whole byte.
+pub fn Bits.align(mut b: Bits) {
+    if b.have != 0 { b.put(0, 8 - b.have) }
+}
+
+/// Whole bytes, where one starts.
+pub fn Bits.bytes(mut b: Bits, x: [u8]) requires b.have == 0 {
+    b.room(x.len())
+    let _ = std.slice.copy_from(mut b.out[b.at..b.at + x.len()], x)
+    b.at += x.len()
+}
+
+pub fn Bits.len(b: Bits) -> u64 { b.at * 8 + b.have }
+
+/// Another writer's bits behind these.
+@overflow(wrap)
+pub fn Bits.join(mut b: Bits, more: view Bits) {
+    b.room(more.at + 8)
+    if b.have == 0 { b.bytes(more.out[0..more.at]) }
+    else {
+        let i: u64 = 0
+        while i + 7 <= more.at {
+            b.put(std.bytes.load_u64_le(more.out, i) & 0xff_ffff_ffff_ffff, 56)
+            i += 7
+        }
+        while i < more.at { b.put(more.out[i].to_u64(), 8); i += 1 }
+    }
+    b.put(more.acc & ((1u64 << more.have) - 1), more.have)
+}
+
+pub fn Bits.done(move b: Bits) -> Vec<u8> {
+    b.align()
+    let out = move b.out
+    out.truncate(b.at)
+    out
+}

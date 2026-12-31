@@ -500,7 +500,11 @@ enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
 - (void)dealloc { free(given); }
 @end
 
+@interface SLHeld : NSObject { @public SLPhoto *img; SLLook *look; }
+@end
 @interface SLPatch : NSObject { @public id<MTLTexture> tex; uint8_t *mask; uint32_t w, h; float at[4]; }
+@end
+@implementation SLHeld
 @end
 @implementation SLPatch
 - (void)dealloc { free(mask); }
@@ -1115,22 +1119,27 @@ static SLDepth *keep_map(SLPhoto *p) {
     return map;
 }
 
-void sl_draw_whole(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
+SLHeld *sl_hold(uint32_t image, const sl_recipe *r) {
+    SLHeld *it = [SLHeld new];
+    it->img = ready() ? held(image, SLPhoto.class) : nil;
+    it->look = it->img ? look_of(r) : nil;
+    return it;
+}
+
+void sl_draw_whole(SLHeld *held, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
                    BOOL (^stopped)(void), void (^done)(CGImageRef, BOOL)) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
     dispatch_once(&once, ^{ q = sl_queue("phos.export", QOS_CLASS_USER_INITIATED); });
-    // Taken now, as the window may let go of either while this one waits.
-    __block SLPhoto *img = ready() ? held(image, SLPhoto.class) : nil;
-    SLLook *l = img ? look_of(r) : nil;
     BOOL fits = curve_len == CURVE_STEPS && w && h && w <= MAX_SIDE && h <= MAX_SIDE;
     sl_recipe recipe = *r;
     NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
     dispatch_async(q, ^{
         @autoreleasepool {
+            SLPhoto *img = held->img;
             SLDepth *map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: keep_map(img) : nil;
-            CGImageRef out = img && fits ? draw_strips(picture_of(img, &recipe), map, l, &recipe, steps.bytes, w, h, stopped) : NULL;
-            img = nil;  // hundreds of megabytes, not needed while the file is made
+            CGImageRef out = img && fits ? draw_strips(picture_of(img, &recipe), map, held->look, &recipe, steps.bytes, w, h, stopped) : NULL;
+            img = held->img = nil;  // hundreds of megabytes, not needed while the file is made
             done(out, !map && wants_depth(&recipe));
             if (out) CGImageRelease(out);
         }

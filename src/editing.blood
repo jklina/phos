@@ -242,7 +242,11 @@ fn State.record(mut s: State, keys: [u32], label: str, edits: [Edit]) -> Vec<u32
 
 /// Thumbnails, counts and rows follow a changed edit.
 priv fn State.edits_changed(mut s: State, keys: [u32]) {
-    for k in keys { s.pool.renew(k) }
+    for k in keys {
+        s.pool.renew(k)
+        // An AI app can edit while the export dialog is open.
+        if k == s.out.proof.key { s.prove() }
+    }
     s.recount()
     s.refresh()
     for k in keys { if k == s.desk.key { s.film_reveal() } }

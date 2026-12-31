@@ -1,0 +1,101 @@
+/// Lengths and codes of Huffman codes, shared by all formats.
+namespace codecs.huffman
+
+/// Code lengths of at most `limit` bits for how often each symbol occurs; 0 for one that never does.
+/// A single symbol gets length 1. At most 4,096 symbols.
+pub fn lengths(freq: [u32], limit: u32, mut out: [u8]) {
+    let n = freq.len()
+    // Sorted by count, then symbol: count in the high bits, so plain numbers sort right.
+    let leaves: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        out[i] = 0
+        if freq[i] != 0 { leaves.push((freq[i].to_u64() << 16) | i) }
+    }
+    let m = leaves.len()
+    if m == 0 { return }
+    if m == 1 { out[leaves[0] & 0xffff] = 1; return }
+    leaves.sort()
+    // Two queues: the leaves, and the joined nodes, which come out in order by themselves.
+    let weight: Vec<u64> = Vec.filled(m, 0u64)
+    let up: Vec<u32> = Vec.filled(2 * m, 0u32)   // the joined node above each leaf, then above each joined node
+    let leaf: u64 = 0
+    let node: u64 = 0
+    for next in 0..m - 1 {
+        let sum: u64 = 0
+        for _ in 0..2 {
+            if leaf < m && (node == next || (leaves[leaf] >> 16) <= weight[node]) {
+                sum += leaves[leaf] >> 16
+                up[leaf] = next.to_u32()
+                leaf += 1
+            } else {
+                sum += weight[node]
+                up[m + node] = next.to_u32()
+                node += 1
+            }
+        }
+        weight[next] = sum
+    }
+    let depth: Vec<u32> = Vec.filled(m, 0u32)
+    let at = m - 2
+    while at > 0 {
+        at -= 1
+        depth[at] = depth[up[m + at].to_u64()] + 1
+    }
+    let count = [0u64; 64]
+    for i in 0..m { count[std.num.min(depth[up[i].to_u64()] + 1, limit)] += 1 }
+    // Codes that were cut short take more room than there is: make room by moving others down.
+    let room = 1u64 << limit
+    let used: u64 = 0
+    for l in 1..=limit { used += count[l] << (limit - l) }
+    while used > room {
+        count[limit] -= 1
+        let l = limit - 1
+        while count[l] == 0 { l -= 1 }
+        count[l] -= 1
+        count[l + 1] += 2
+        used -= 1
+    }
+    // The rarest symbols come first and get the longest codes.
+    let k: u64 = 0
+    let l = limit
+    while l > 0 {
+        for _ in 0..count[l] {
+            out[leaves[k] & 0xffff] = l.to_u8()
+            k += 1
+        }
+        l -= 1
+    }
+}
+
+/// The canonical code of each symbol, first bit highest.
+pub fn codes(length: [u8], mut out: [u32]) {
+    let count = [0u32; 33]
+    for l in length { count[l & 31] += 1 }
+    count[0] = 0
+    let next = [0u32; 33]
+    let code: u32 = 0
+    for l in 1..32u64 {
+        code = (code.wrapping_add(count[l - 1])) << 1
+        next[l] = code
+    }
+    for i in 0..length.len() {
+        let l = length[i] & 31
+        if l != 0 { out[i] = next[l]; next[l] += 1 }
+    }
+}
+
+/// The same codes with the first bit lowest, as Deflate, WebP and JPEG XL want them.
+pub fn codes_reversed(length: [u8], mut out: [u32]) {
+    codes(length, mut out)
+    for i in 0..length.len() {
+        if length[i] != 0 { out[i] = reversed(out[i], length[i].to_u32()) }
+    }
+}
+
+@inline
+pub fn reversed(x: u32, bits: u32) -> u32 {
+    let v = ((x >> 1) & 0x5555_5555) | ((x & 0x5555_5555) << 1)
+    v = ((v >> 2) & 0x3333_3333) | ((v & 0x3333_3333) << 2)
+    v = ((v >> 4) & 0x0f0f_0f0f) | ((v & 0x0f0f_0f0f) << 4)
+    v.swap_bytes() >> (32 - bits)
+}

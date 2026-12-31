@@ -84,9 +84,30 @@ static void give_up(void) {
     if (rid != PHInvalidImageRequestID) [PHImageManager.defaultManager cancelImageRequest:rid];
 }
 
+// What was drawn last, and how large the files made from it are. Only touched on trying().
+static CGImageRef g_drawn;
+static uint32_t g_drawn_of, g_drawn_run;
+static NSData *g_drawn_as;  // its recipe and curve
+static NSMutableDictionary<NSString *, NSNumber *> *g_sizes;
+
+static dispatch_queue_t trying(void) {
+    static dispatch_once_t once;
+    static dispatch_queue_t q;
+    dispatch_once(&once, ^{ q = sl_queue("phos.proof", QOS_CLASS_USER_INITIATED); });
+    return q;
+}
+
+static void forget(void) {
+    CGImageRelease(g_drawn);
+    g_drawn = NULL;
+    g_drawn_as = nil;
+    g_sizes = nil;
+}
+
 uint32_t sl_export_open(uint32_t key, uint32_t awake) {
     @autoreleasepool {
         give_up();
+        dispatch_async(trying(), ^{ forget(); });
         uint32_t run = atomic_load(&g_run);
         if (awake && !g_awake) g_awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Exporting photos"];
         SLItem *it = sl_item(key);
@@ -145,7 +166,7 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
         sl_format f = *format;
         NSString *folder = sl_text_of(dir, dir_len);
         NSString *name = sl_text_of(stem, stem_len);
-        sl_draw_whole(image, r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
+        sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
             if (!live(run)) return;
             pthread_mutex_lock(&g_writing);
             NSDictionary *date = g_taken;
@@ -169,24 +190,6 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
 }
 
 // ---- the preview ----
-
-// What was drawn last, and how large the files made from it are. Only touched on trying().
-static CGImageRef g_drawn;
-static uint32_t g_drawn_of, g_drawn_run;
-static NSMutableDictionary<NSString *, NSNumber *> *g_sizes;
-
-static dispatch_queue_t trying(void) {
-    static dispatch_once_t once;
-    static dispatch_queue_t q;
-    dispatch_once(&once, ^{ q = sl_queue("phos.proof", QOS_CLASS_USER_INITIATED); });
-    return q;
-}
-
-static void forget(void) {
-    CGImageRelease(g_drawn);
-    g_drawn = NULL;
-    g_sizes = nil;
-}
 
 static void tell(uint32_t run, uint32_t turn, uint32_t what, uint32_t image, uint64_t n) {
     sl_push_event((sl_event){.kind = SL_EV_PROOF, .status = run, .count = image, .total = n | (uint64_t)what << 40 | (uint64_t)(turn & 0xffff) << 48});
@@ -224,14 +227,17 @@ void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe 
     sl_format f = *format;
     sl_recipe recipe = *r;
     NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
+    NSMutableData *as = [NSMutableData dataWithBytes:r length:sizeof *r];
+    [as appendData:steps];
+    SLHeld *held = sl_hold(image, r);
     BOOL (^stale)(void) = ^BOOL { return !live(run) || atomic_load(&g_try) != turn; };
     dispatch_async(trying(), ^{
         if (stale()) return;
-        if (g_drawn && g_drawn_run == run && g_drawn_of == image && CGImageGetWidth(g_drawn) == w && CGImageGetHeight(g_drawn) == h) { weigh(run, turn, f); return; }
+        if (g_drawn && g_drawn_run == run && g_drawn_of == image && CGImageGetWidth(g_drawn) == w && CGImageGetHeight(g_drawn) == h && [g_drawn_as isEqual:as]) { weigh(run, turn, f); return; }
         // A size being typed changes with every key.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (g_drawn ? 200 : 0) * NSEC_PER_MSEC), trying(), ^{
             if (stale()) return;
-            sl_draw_whole(image, &recipe, steps.bytes, curve_len, w, h, stale, ^(CGImageRef picture, BOOL flat) {
+            sl_draw_whole(held, &recipe, steps.bytes, curve_len, w, h, stale, ^(CGImageRef picture, BOOL flat) {
                 if (stale()) return;
                 if (!picture) { tell(run, turn, SL_PROOF_FAILED, 0, 0); return; }
                 CGImageRetain(picture);
@@ -241,6 +247,7 @@ void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe 
                     g_drawn = picture;
                     g_drawn_run = run;
                     g_drawn_of = image;
+                    g_drawn_as = as;
                     g_sizes = [NSMutableDictionary new];
                     tell(run, turn, SL_PROOF_DRAWN, sl_image_adopt(picture), w | (uint64_t)h << 16);
                     weigh(run, turn, f);

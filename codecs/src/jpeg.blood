@@ -1,0 +1,443 @@
+/// Baseline JPEG in stripes, one per task, each ending in a restart marker. The Huffman codes fit the photo.
+namespace codecs.jpeg
+
+// ImageIO's tables at its quality 0, in the order they are saved, and what they are multiplied with
+// for each hundredth of quality, in 1/65,536. So a quality means the same as in files macOS saves.
+priv const LUMA: [u8; 64] = [28, 28, 28, 28, 28, 28, 48, 28, 28, 48, 68, 48, 48, 48, 68, 92, 68, 68, 68, 68, 92, 116, 92, 92, 92, 92, 92, 116, 140, 116, 116, 116, 116, 116, 116, 140, 140, 140, 140, 140, 140, 140, 140, 168, 168, 168, 168, 168, 168, 196, 196, 196, 196, 196, 220, 220, 220, 220, 220, 220, 220, 220, 220, 220]
+priv const CHROMA: [u8; 64] = [34, 36, 36, 56, 52, 56, 96, 52, 52, 96, 230, 156, 128, 156, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230, 230]
+priv const SCALE: [u32; 101] = [65465, 65465, 65465, 65465, 65465, 65266, 65072, 64828, 64476, 64048, 63523, 62895, 62068, 61257, 60250, 59150, 57962, 56646, 55225, 53740, 52136, 50541, 48882, 47166, 45437, 43690, 41949, 40219, 38505, 36826, 35167, 33569, 31966, 30498, 29029, 27616, 26307, 25020, 23764, 22609, 21401, 20442, 19441, 18510, 17609, 16733, 15920, 15158, 14427, 13731, 13123, 12497, 11917, 11366, 10797, 10369, 9923, 9462, 9059, 8636, 8289, 7915, 7601, 7282, 6956, 6608, 6424, 6164, 5910, 5737, 5447, 5259, 5053, 4870, 4666, 4532, 4381, 4208, 4058, 3882, 3797, 3621, 3536, 3393, 3296, 3163, 3057, 2958, 2867, 2773, 2640, 2640, 2520, 2457, 2350, 2307, 2269, 2159, 2077, 2012, 214]
+
+/// Where each saved coefficient is in a block whose rows and columns are swapped, as the transform leaves it.
+priv const ZIGZAG: [u8; 64] = [
+    0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34, 41, 48, 56, 49, 42, 35,
+    28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63,
+]
+
+/// Divides by the table with rounding, by multiplying: `(|c| + half) * by >> 16 >> down`.
+@derive(Copy)
+priv struct Divider { half: [i16; 64], by: [u16; 64], down: [i16; 64] }
+
+priv fn divider(table: [u8; 64]) -> Divider {
+    let d = Divider { half: [0; 64], by: [0; 64], down: [0; 64] }
+    for k in 0..64u64 {
+        let at = ZIGZAG[k].to_u64()
+        let q = table[k].to_u32() * 8   // the transform's results are 8 times too large
+        let s = 31 - q.leading_zeros()  // 2^s <= q
+        d.half[at] = (q / 2).to_i16()
+        // A power of 2 would need 65,536; one less, with the sum never a multiple's edge, gives the same.
+        d.by[at] = std.num.min(((1u32 << (16 + s)) + q - 1) / q, 65535).to_u16()
+        d.down[at] = s.to_i16()
+    }
+    d
+}
+
+priv fn table_of(base: [u8; 64], quality: u32) -> [u8; 64] {
+    let out = [0u8; 64]
+    for k in 0..64u64 { out[k] = std.num.clamp((base[k].to_u32() * SCALE[quality] + 32768) >> 16, 1, 255).to_u8() }
+    out
+}
+
+/// What one stripe holds, as symbols: which code, symbol and following bits, in `code << 24 | symbol << 16 | bits`.
+priv struct Stripe { tokens: Vec<u32>, used: u64, counts: [u32; 1024] }
+
+priv struct Shape { w: u64, h: u64, stride: u64, full: bool, unit: u64, across: u64, rows: u64 }
+
+/// Stripes of about this many rows of units.
+priv const TALL: u64 = 4
+
+@inline(always) @overflow(wrap)
+priv fn narrow(a: simd<i32, 8>) -> simd<i16, 8> {
+    let v = a.to_array()
+    std.simd.i16x8.from_array([v[0].to_i16(), v[1].to_i16(), v[2].to_i16(), v[3].to_i16(), v[4].to_i16(), v[5].to_i16(), v[6].to_i16(), v[7].to_i16()])
+}
+
+@inline(always)
+priv fn all(x: i32) -> simd<i32, 8> { std.simd.i32x8.splat(x) }
+
+@inline(always) @overflow(wrap)
+priv fn luma(p: simd<i32, 8>) -> simd<i16, 8> {
+    let m = all(255)
+    narrow((((p & m) * all(19595) + ((p >> all(8)) & m) * all(38470) + ((p >> all(16)) & m) * all(7471) + all(32768)) >> all(16)) - all(128))
+}
+
+@inline(always) @overflow(wrap)
+priv fn cb(r: simd<i32, 8>, g: simd<i32, 8>, b: simd<i32, 8>, n: i32) -> simd<i16, 8> {
+    narrow((b * all(32768) - r * all(11059) - g * all(21709) + all((1 << (n - 1)) - 1)) >> all(n))
+}
+
+@inline(always) @overflow(wrap)
+priv fn cr(r: simd<i32, 8>, g: simd<i32, 8>, b: simd<i32, 8>, n: i32) -> simd<i16, 8> {
+    narrow((r * all(32768) - g * all(27439) - b * all(5329) + all((1 << (n - 1)) - 1)) >> all(n))
+}
+
+/// Adds neighbours: 16 numbers become 8.
+@inline(always) @overflow(wrap)
+priv fn pairs(a: simd<i32, 8>, b: simd<i32, 8>) -> simd<i32, 8> {
+    let x = a.to_array(); let y = b.to_array()
+    std.simd.i32x8.from_array([x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]]) + std.simd.i32x8.from_array([x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]])
+}
+
+/// Colors of one or two rows of pixels, `n` of them, a multiple of 16, into 16-bit planes.
+@overflow(wrap)
+priv fn convert(top: [u8], low: [u8], full: bool, n: u64, mut y: [i16], mut u: [i16], mut v: [i16]) {
+    let i: u64 = 0
+    let m = all(255)
+    let rb = all(0x00ff_00ff)
+    while i < n {
+        let a = std.simd.i32x8.load(top, i * 4); let b = std.simd.i32x8.load(top, i * 4 + 32)
+        std.simd.i16x8.store_slice(luma(a), mut y, i)
+        std.simd.i16x8.store_slice(luma(b), mut y, i + 8)
+        if full {
+            std.simd.i16x8.store_slice(cb(a & m, (a >> all(8)) & m, (a >> all(16)) & m, 16), mut u, i)
+            std.simd.i16x8.store_slice(cb(b & m, (b >> all(8)) & m, (b >> all(16)) & m, 16), mut u, i + 8)
+            std.simd.i16x8.store_slice(cr(a & m, (a >> all(8)) & m, (a >> all(16)) & m, 16), mut v, i)
+            std.simd.i16x8.store_slice(cr(b & m, (b >> all(8)) & m, (b >> all(16)) & m, 16), mut v, i + 8)
+        } else {
+            let c = std.simd.i32x8.load(low, i * 4); let d = std.simd.i32x8.load(low, i * 4 + 32)
+            std.simd.i16x8.store_slice(luma(c), mut y, n + i)
+            std.simd.i16x8.store_slice(luma(d), mut y, n + i + 8)
+            // Red and blue at once, as four of them fit in 16 bits.
+            let two = pairs((a & rb) + (c & rb), (b & rb) + (d & rb))
+            let g = pairs(((a >> all(8)) & m) + ((c >> all(8)) & m), ((b >> all(8)) & m) + ((d >> all(8)) & m))
+            let r = two & all(0xffff); let bl = (two >> all(16)) & all(0xffff)
+            std.simd.i16x8.store_slice(cb(r, g, bl, 18), mut u, i / 2)
+            std.simd.i16x8.store_slice(cr(r, g, bl, 18), mut v, i / 2)
+        }
+        i += 16
+    }
+}
+
+@inline(always)
+priv fn zip(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 16> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+}
+@inline(always)
+priv fn pair(x: i16, y: i16) -> simd<i16, 16> { std.simd.i16x16.from_array([x, y, x, y, x, y, x, y, x, y, x, y, x, y, x, y]) }
+
+@inline(always)
+priv fn halves(v: simd<i16, 16>) -> (simd<i16, 8>, simd<i16, 8>) {
+    let a = v.to_array()
+    (std.simd.i16x8.from_array([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]]), std.simd.i16x8.from_array([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]))
+}
+
+@inline(always)
+priv fn swapped(v: [simd<i16, 8>; 8]) -> [simd<i16, 8>; 8] {
+    // Three rounds of putting two rows together element by element.
+    let (a0, a1) = halves(zip(v[0], v[4])); let (a2, a3) = halves(zip(v[1], v[5]))
+    let (a4, a5) = halves(zip(v[2], v[6])); let (a6, a7) = halves(zip(v[3], v[7]))
+    let (b0, b1) = halves(zip(a0, a4)); let (b2, b3) = halves(zip(a1, a5))
+    let (b4, b5) = halves(zip(a2, a6)); let (b6, b7) = halves(zip(a3, a7))
+    let (c0, c1) = halves(zip(b0, b4)); let (c2, c3) = halves(zip(b1, b5))
+    let (c4, c5) = halves(zip(b2, b6)); let (c6, c7) = halves(zip(b3, b7))
+    [c0, c1, c2, c3, c4, c5, c6, c7]
+}
+
+/// The usual exact integer transform (Loeffler, Ligtenberg and Moschytz) of eight columns at once.
+/// `up`: how far the plain sums are moved, `down`: the others, with 13 bits in their factors.
+@inline(always) @overflow(wrap)
+priv fn transform(v: [simd<i16, 8>; 8], first: bool) -> [simd<i16, 8>; 8] {
+    let s0 = v[0] + v[7]; let s1 = v[1] + v[6]; let s2 = v[2] + v[5]; let s3 = v[3] + v[4]
+    let d0 = v[0] - v[7]; let d1 = v[1] - v[6]; let d2 = v[2] - v[5]; let d3 = v[3] - v[4]
+    let n = if first { 11 } else { 15 }
+    let half = all(1 << (n - 1))
+    let by = all(n)
+    let t0 = s0 + s3; let t1 = s1 + s2
+    let e = zip(s0 - s3, s1 - s2)
+    let o = zip(d0, d1); let p = zip(d2, d3)
+    let two = std.simd.i16x8.splat(2)
+    let r0 = if first { (t0 + t1) << two } else { (t0 + t1 + two) >> two }
+    let r4 = if first { (t0 - t1) << two } else { (t0 - t1 + two) >> two }
+    [
+        r0,
+        narrow((std.simd.i16x16.madd(o, pair(11363, 9633)) + std.simd.i16x16.madd(p, pair(6437, 2260)) + half) >> by),
+        narrow((std.simd.i16x16.madd(e, pair(10703, 4433)) + half) >> by),
+        narrow((std.simd.i16x16.madd(o, pair(9633, -2260)) + std.simd.i16x16.madd(p, pair(-11363, -6437)) + half) >> by),
+        r4,
+        narrow((std.simd.i16x16.madd(o, pair(6437, -11363)) + std.simd.i16x16.madd(p, pair(2260, 9633)) + half) >> by),
+        narrow((std.simd.i16x16.madd(e, pair(4433, -10703)) + half) >> by),
+        narrow((std.simd.i16x16.madd(o, pair(2260, -6437)) + std.simd.i16x16.madd(p, pair(9633, -11363)) + half) >> by),
+    ]
+}
+
+/// Two rows at once: divided, saved, and a bit for each that isn't 0.
+@inline(always) @overflow(wrap)
+priv fn divide(x: simd<i16, 8>, y: simd<i16, 8>, d: view Divider, at: u64, mut out: [i16; 64]) -> u32 {
+    let a = x.to_array(); let b = y.to_array()
+    let c = std.simd.i16x16.from_array([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+    let sign = c >> std.simd.i16x16.splat(15)
+    let up = (((c ^ sign) - sign) + std.simd.i16x16.load_slice(d.half, at)).to_array()
+    let by = std.simd.u16x16.load_slice(d.by, at).to_array()
+    let high = std.simd.i16x16.from_array([
+        ((up[0].to_u16().to_u32() * by[0].to_u32()) >> 16).to_i16(), ((up[1].to_u16().to_u32() * by[1].to_u32()) >> 16).to_i16(),
+        ((up[2].to_u16().to_u32() * by[2].to_u32()) >> 16).to_i16(), ((up[3].to_u16().to_u32() * by[3].to_u32()) >> 16).to_i16(),
+        ((up[4].to_u16().to_u32() * by[4].to_u32()) >> 16).to_i16(), ((up[5].to_u16().to_u32() * by[5].to_u32()) >> 16).to_i16(),
+        ((up[6].to_u16().to_u32() * by[6].to_u32()) >> 16).to_i16(), ((up[7].to_u16().to_u32() * by[7].to_u32()) >> 16).to_i16(),
+        ((up[8].to_u16().to_u32() * by[8].to_u32()) >> 16).to_i16(), ((up[9].to_u16().to_u32() * by[9].to_u32()) >> 16).to_i16(),
+        ((up[10].to_u16().to_u32() * by[10].to_u32()) >> 16).to_i16(), ((up[11].to_u16().to_u32() * by[11].to_u32()) >> 16).to_i16(),
+        ((up[12].to_u16().to_u32() * by[12].to_u32()) >> 16).to_i16(), ((up[13].to_u16().to_u32() * by[13].to_u32()) >> 16).to_i16(),
+        ((up[14].to_u16().to_u32() * by[14].to_u32()) >> 16).to_i16(), ((up[15].to_u16().to_u32() * by[15].to_u32()) >> 16).to_i16(),
+    ]) >> std.simd.i16x16.load_slice(d.down, at)
+    std.simd.i16x16.store_slice((high ^ sign) - sign, mut out, at)
+    std.simd.boolx16.bitmask(high != std.simd.i16x16.splat(0))
+}
+
+/// For each row of a swapped block and each pattern of its eight bits, the same bits in saved order.
+priv fn orders() -> Vec<u64> {
+    let out = Vec.filled(2048u64, 0u64)
+    for k in 0..64u64 {
+        let at = ZIGZAG[k].to_u64()
+        for bits in 0..256u64 {
+            if (bits >> (at & 7)) & 1 == 1 { out[(at >> 3) * 256 + bits] |= 1u64 << k }
+        }
+    }
+    out
+}
+
+/// One block's symbols. Returns the new average, for the next block.
+@inline @overflow(wrap)
+priv fn block(plane: [i16], at: u64, row: u64, d: view Divider, order: [u64], code: u32, before: i32, mut s: Stripe) -> i32 {
+    let v: [simd<i16, 8>; 8] = [
+        std.simd.i16x8.load_slice(plane, at), std.simd.i16x8.load_slice(plane, at + row), std.simd.i16x8.load_slice(plane, at + 2 * row), std.simd.i16x8.load_slice(plane, at + 3 * row),
+        std.simd.i16x8.load_slice(plane, at + 4 * row), std.simd.i16x8.load_slice(plane, at + 5 * row), std.simd.i16x8.load_slice(plane, at + 6 * row), std.simd.i16x8.load_slice(plane, at + 7 * row),
+    ]
+    let c = transform(swapped(transform(v, true)), false)
+    let q = [0i16; 64]
+    let m0 = divide(c[0], c[1], d, 0, mut q).to_u64()
+    let m1 = divide(c[2], c[3], d, 16, mut q).to_u64()
+    let m2 = divide(c[4], c[5], d, 32, mut q).to_u64()
+    let m3 = divide(c[6], c[7], d, 48, mut q).to_u64()
+    let left = order[m0 & 255] | order[256 + (m0 >> 8)] | order[512 + (m1 & 255)] | order[768 + (m1 >> 8)]
+        | order[1024 + (m2 & 255)] | order[1280 + (m2 >> 8)] | order[1536 + (m3 & 255)] | order[1792 + (m3 >> 8)]
+    let used = s.used
+    let dc = q[0].to_i32()
+    put(mut s, mut used, code << 8, dc - before)
+    left &= 0xffff_ffff_ffff_fffeu64
+    let ac = (code + 1) << 8
+    let last: u32 = 0
+    while left != 0 {
+        let k = left.trailing_zeros().to_u32()
+        left &= left - 1
+        let run = k - last - 1
+        last = k
+        while run > 15 {
+            raw(mut s, mut used, (ac | 0xf0) << 16)
+            run -= 16
+        }
+        put(mut s, mut used, ac | (run << 4), q[ZIGZAG[k & 63] & 63].to_i32())
+    }
+    if last != 63 { raw(mut s, mut used, ac << 16) }
+    s.used = used
+    dc
+}
+
+@inline(always) @overflow(wrap)
+priv fn raw(mut s: Stripe, mut used: u64, token: u32) {
+    s.tokens[used] = token
+    s.counts[(token >> 16) & 1023] += 1
+    used += 1
+}
+
+/// A number as its size, which is part of the symbol, and as many bits.
+@inline(always) @overflow(wrap)
+priv fn put(mut s: Stripe, mut used: u64, symbol: u32, x: i32) {
+    let sign = x >> 31
+    let size = 32 - ((x ^ sign) - sign).to_u32().leading_zeros()
+    raw(mut s, mut used, ((symbol | size) << 16) | ((x + sign).to_u32() & ((1u32 << size) - 1)))
+}
+
+/// `n` pixels of row `y`, with the last pixel and row repeated outside the photo.
+priv fn padded(px: [u8], s: view Shape, y: u64, n: u64, mut out: Vec<u8>) {
+    let at = std.num.min(y, s.h - 1) * s.stride
+    let _ = std.slice.copy_from(mut out[0..s.w * 4], px[at..at + s.w * 4])
+    let last = std.bytes.load_u32_le(px, at + (s.w - 1) * 4)
+    for x in s.w..n { std.bytes.store_u32_le_slice(mut out[..], x * 4, last) }
+}
+
+priv fn stripe(px: [u8], s: view Shape, ix: u64, y_by: view Divider, c_by: view Divider, order: [u64]) -> Stripe {
+    let out = Stripe { tokens: Vec.filled(s.across * TALL * 128 + 1024, 0u32), used: 0, counts: [0; 1024] }
+    let n = s.across * s.unit
+    let half = if s.full { n } else { n / 2 }
+    let wide = (n + 15) / 16 * 16
+    let luma: Vec<i16> = Vec.filled(wide * s.unit, 0i16)
+    let u: Vec<i16> = Vec.filled(wide * 8, 0i16)
+    let v: Vec<i16> = Vec.filled(wide * 8, 0i16)
+    let spare0: Vec<u8> = Vec.filled(wide * 4, 0u8)
+    let spare1: Vec<u8> = Vec.filled(wide * 4, 0u8)
+    let y0: i32 = 0; let u0: i32 = 0; let v0: i32 = 0
+    let step = if s.full { 1u64 } else { 2 }
+    for row in ix * TALL..std.num.min((ix + 1) * TALL, s.rows) {
+        for i in 0..8u64 {
+            let y = row * s.unit + i * step
+            let inside = s.w == wide && y + step <= s.h
+            if !inside {
+                padded(px, s, y, wide, mut spare0)
+                if !s.full { padded(px, s, y + 1, wide, mut spare1) }
+            }
+            let a = y * s.stride
+            let top: [u8] = if inside { px[a..a + wide * 4] } else { spare0[..] }
+            let low: [u8] = if !inside { spare1[..] } else if s.full { top } else { px[a + s.stride..a + s.stride + wide * 4] }
+            let at = i * step * wide
+            convert(top, low, s.full, wide, mut luma[at..at + step * wide], mut u[i * wide..(i + 1) * wide], mut v[i * wide..(i + 1) * wide])
+        }
+        for x in 0..s.across {
+            // Six blocks of at most 64 symbols, and one more.
+            if out.used + 400 > out.tokens.len() {
+                let more = out.tokens.len() / 2
+                let bigger: Vec<u32> = Vec.filled(out.tokens.len() + more, 0u32)
+                let _ = std.slice.copy_from(mut bigger[0..out.used], out.tokens[0..out.used])
+                out.tokens = move bigger
+            }
+            if s.full {
+                y0 = block(luma, x * 8, wide, y_by, order, 0, y0, mut out)
+            } else {
+                y0 = block(luma, x * 16, wide, y_by, order, 0, y0, mut out)
+                y0 = block(luma, x * 16 + 8, wide, y_by, order, 0, y0, mut out)
+                y0 = block(luma, x * 16 + 8 * wide, wide, y_by, order, 0, y0, mut out)
+                y0 = block(luma, x * 16 + 8 * wide + 8, wide, y_by, order, 0, y0, mut out)
+            }
+            u0 = block(u, x * 8, wide, c_by, order, 2, u0, mut out)
+            v0 = block(v, x * 8, wide, c_by, order, 2, v0, mut out)
+        }
+    }
+    out
+}
+
+/// A stripe's bytes. `code`: for each token's upper half, the code moved up by the size, and the length of both.
+@overflow(wrap)
+priv fn write(s: view Stripe, code: [u32; 1024]) -> Vec<u8> {
+    let bits: u64 = 0
+    for i in 0..1024u64 { bits += s.counts[i].to_u64() * (code[i] & 31).to_u64() }
+    // Only a byte of all ones grows, to two. Those are rare; the rest of the room is made when needed.
+    let out: Vec<u8> = Vec.filled(bits / 8 + bits / 256 + 64, 0u8)
+    let to: u64 = 0
+    let acc: u64 = 0
+    let have: u64 = 0
+    for token in s.tokens[0..s.used] {
+        let c = code[token >> 16 & 1023]
+        let n = (c & 31).to_u64()
+        let x = ((c >> 5) | (token & 0xffff)).to_u64()
+        if have + n < 64 {
+            acc = (acc << n) | x
+            have += n
+            continue
+        }
+        let rest = have + n - 64
+        let word = (acc << (n - rest)) | (x >> rest)
+        acc = x
+        have = rest
+        if to + 24 > out.len() { out.resize_u8(out.len() * 5 / 4 + 64, 0) }
+        if !has_ones(word) {
+            std.bytes.store_u64_be_slice(mut out[..], to, word)
+            to += 8
+        } else { to = stuffed(mut out, to, word, 8) }
+    }
+    if out.len() < to + 24 { out.resize_u8(to + 24, 0) }
+    if have != 0 {
+        let word = (acc << (64 - have)) | ((1u64 << (64 - have)) - 1)
+        to = stuffed(mut out, to, word, (have + 7) / 8)
+    }
+    out.truncate(to)
+    out
+}
+
+@inline(always) @overflow(wrap)
+priv fn has_ones(x: u64) -> bool {
+    let y = x ^ 0xffff_ffff_ffff_ffffu64
+    ((y - 0x0101_0101_0101_0101u64) & x & 0x8080_8080_8080_8080u64) != 0
+}
+
+@cold @overflow(wrap)
+priv fn stuffed(mut out: Vec<u8>, at: u64, word: u64, n: u64) -> u64 {
+    let to = at
+    for i in 0..n {
+        let b = (word >> (56 - 8 * i)).to_u8()
+        out[to] = b
+        to += 1
+        if b == 0xff { out[to] = 0; to += 1 }
+    }
+    to
+}
+
+/// The code for one table, and its part of the file. The last code of all ones isn't allowed: a symbol that
+/// doesn't exist takes it.
+priv fn table(count: [u32], id: u8, mut code: [u32], mut head: Vec<u8>) {
+    let freq = [0u32; 257]
+    for i in 0..256u64 { freq[i] = count[i] }
+    // 1 is the least a real one can have, and among equals the first symbols are taken as the rarest.
+    for i in 0..256u64 { if freq[i] != 0 { freq[i] = std.num.min(freq[i], 0x7fff_ffff) * 2 } }
+    freq[256] = 1
+    let length = [0u8; 257]
+    codecs.huffman.lengths(freq, 16, mut length)
+    let word = [0u32; 257]
+    codecs.huffman.codes(length, mut word)
+    let n: u64 = 0
+    for i in 0..256u64 { if length[i] != 0 { n += 1 } }
+    head.push_u16_be(0xffc4)
+    head.push_u16_be((19 + n).to_u16())
+    head.push(id)
+    for l in 1..17u8 {
+        let k: u8 = 0
+        for i in 0..256u64 { if length[i] == l { k += 1 } }
+        head.push(k)
+    }
+    for l in 1..17u8 { for i in 0..256u64 { if length[i] == l { head.push(i.to_u8()) } } }
+    for i in 0..256u64 {
+        let size = (i & 15).to_u32()
+        if length[i] != 0 { code[i] = ((word[i] << size) << 5) | (length[i].to_u32() + size) }
+    }
+}
+
+/// A photo as a JPEG file. `px`: rows of `stride` bytes, 4 for each pixel, of which the last isn't used, in sRGB.
+/// `quality`: 0 to 100, with the same results as ImageIO's 0 to 1. `exif`: a TIFF file with the photo's data, or empty.
+pub fn encode(px: [u8], w: u32, h: u32, stride: u64, quality: u32, exif: [u8]) -> Vec<u8>
+    needs { std.tasks.Tasks }
+    requires w > 0 && h > 0 && w <= 65535 && h <= 65535 && quality <= 100
+{
+    let full = quality == 100
+    let unit: u64 = if full { 8 } else { 16 }
+    let s = Shape { w: w.to_u64(), h: h.to_u64(), stride, full, unit, across: (w.to_u64() + unit - 1) / unit, rows: (h.to_u64() + unit - 1) / unit }
+    let y_table = table_of(LUMA, quality)
+    let c_table = table_of(CHROMA, quality)
+    let y_by = divider(y_table)
+    let c_by = divider(c_table)
+    let order = orders()
+    let n = (s.rows + TALL - 1) / TALL
+    let wide = std.tasks.Tasks.width()
+    let stripes = std.tasks.for_n_bounded(n, wide) { ix => stripe(px, s, ix, y_by, c_by, order) }
+
+    let count = [0u32; 1024]
+    for one in stripes { for i in 0..1024u64 { count[i] += one.counts[i] } }
+    let out: Vec<u8> = Vec.with_capacity(s.w * s.h / 2 + 4096)
+    out.push_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x48\x00\x48\x00\x00")
+    if exif.len() > 0 && exif.len() < 65000 {
+        out.push_u16_be(0xffe1)
+        out.push_u16_be((exif.len() + 8).to_u16())
+        out.push_bytes(b"Exif\x00\x00")
+        out.push_bytes(exif)
+    }
+    out.push_bytes(b"\xff\xdb\x00\x84\x00")
+    out.push_bytes(y_table)
+    out.push(1)
+    out.push_bytes(c_table)
+    out.push_bytes(b"\xff\xc0\x00\x11\x08")
+    out.push_u16_be(h.to_u16())
+    out.push_u16_be(w.to_u16())
+    out.push_bytes([3, 1, if full { 0x11u8 } else { 0x22 }, 0, 2, 0x11, 1, 3, 0x11, 1])
+    let code = [0u32; 1024]
+    for i in 0..4u64 {
+        let id: [u8; 4] = [0x00, 0x10, 0x01, 0x11]
+        table(count[i * 256..(i + 1) * 256], id[i], mut code[i * 256..(i + 1) * 256], mut out)
+    }
+    out.push_bytes(b"\xff\xdd\x00\x04")
+    out.push_u16_be((s.across * TALL).to_u16())
+    out.push_bytes([0xff, 0xda, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0])
+
+    let parts = std.tasks.for_n_bounded(n, wide) { ix => write(stripes[ix], code) }
+    for ix in 0..n {
+        out.push_bytes(parts[ix])
+        if ix + 1 < n { out.push(0xff); out.push((0xd0 + (ix & 7)).to_u8()) }
+    }
+    out.push_u16_be(0xffd9)
+    out
+}
