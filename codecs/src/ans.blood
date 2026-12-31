@@ -465,17 +465,14 @@ pub fn Code.write(c: Code, tokens: [u32], mut out: codecs.bits.Bits) {
         let v = t & 0xffff
         let s = symbol(v)
         let y = syms[map[t >> 16].to_u64() * SYMBOLS + s.to_u64()]
-        if v >= 16 {
-            let n = (29 - v.leading_zeros()).to_u64()
-            acc = (acc << n) | (v.to_u64() & ((1u64 << n) - 1))
-            have += n
-        }
+        // Which way these go is hard to foresee, so there are no branches.
+        let n = if v >= 16 { (29 - v.leading_zeros()).to_u64() } else { 0 }
+        acc = (acc << n) | (v.to_u64() & ((1u64 << n) - 1))
         let f = y.freq.to_u64()
-        if (state >> 20) >= f {
-            acc = (acc << 16) | (state & 0xffff)
-            have += 16
-            state = state >> 16
-        }
+        let m: u64 = if (state >> 20) >= f { 16 } else { 0 }
+        acc = (acc << m) | (state & ((1u64 << m) - 1))
+        have += n + m
+        state = state >> m
         let q = (state * y.by) >> 44
         state = (q << 12) + places[y.at.to_u64() + (state - q * f)].to_u64()
         if have >= 32 {

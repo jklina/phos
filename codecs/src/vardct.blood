@@ -785,27 +785,23 @@ priv fn far_group(groups: [Group], per_row: u64, gx0: u64, gy0: u64, across: u64
         while c_ < 33 && i.to_i32() - 512 > CUTS[c_] { c_ += 1 }
         place[i] = c_.to_u8()
     }
-    let up: Vec<i32> = Vec.filled(across + 1, 0i32)
-    let now: Vec<i32> = Vec.filled(across + 1, 0i32)
+    let up: Vec<i32> = Vec.filled(across, 0i32)
+    let now: Vec<i32> = Vec.filled(across, 0i32)
+    let rest: Vec<u32> = Vec.filled(across, 0u32); let near_: Vec<i32> = Vec.filled(across, 0i32)
+    let weights = codecs.modular.Weights.new()
     for c in 0..3u64 {
         let color = [1u64, 0, 2][c]
         let p = codecs.modular.Weighted.new(across)
         for y in 0..down {
-            if y > 0 { p.row(); std.mem.swap(mut up, mut now) }
+            std.mem.swap(mut up, mut now)
             for g in 0..(across + 31) / 32 {
                 let from = groups[(gy0 + y / 32) * per_row + gx0 + g]
                 let at = color * BLOCKS + y % 32 * 32
                 let _ = std.slice.copy_from(mut now[g * 32..g * 32 + from.across], from.averages[at..at + from.across])
             }
+            p.row(weights, now, if y > 0 { up[..] } else { up[0..0] }, mut rest, mut near_)
             for x in 0..across {
-                let left = if x > 0 { now[x - 1] } else if y > 0 { up[x] } else { 0 }
-                let top = if y > 0 { up[x] } else { left }
-                let corner = if x > 0 && y > 0 { up[x - 1] } else { left }
-                let next = if y > 0 && x + 1 < across { up[x + 1] } else { top }
-                let (guess, off) = p.next(x, across, top, left, next, corner)
-                let v = now[x]
-                p.learn(x, v)
-                first.push(context[c * LADDER + place[(std.num.clamp(off, -512, 512) + 512).to_u64()].to_u64()] << 16 | codecs.modular.signed(v - guess))
+                first.push(context[c * LADDER + place[(std.num.clamp(near_[x], -512, 512) + 512).to_u64()].to_u64()] << 16 | rest[x])
             }
         }
     }

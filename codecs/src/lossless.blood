@@ -48,11 +48,11 @@ priv fn steps() -> Vec<u8> {
     out
 }
 
-@inline(always)
-priv fn step_of(v: i32) -> u64 { if v > OTHER[1] { if v > OTHER[2] { if v > OTHER[3] { 4 } else { 3 } } else { 2 } } else if v > OTHER[0] { 1 } else { 0 } }
+@inline(always) @overflow(wrap)
+priv fn far(x: i32) -> i32 { (x ^ (x >> 31)) - (x >> 31) }
 
 @overflow(wrap)
-priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, context: [u32], place: [u8]) -> Group {
+priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, context: [u32], place: [u8], weights: view codecs.modular.Weights) -> Group {
     let n = wide * high
     let planes: Vec<i32> = Vec.filled(n * 3, 0i32)
     for y in 0..high {
@@ -67,41 +67,45 @@ priv fn group(px: [u8], stride: u64, x0: u64, y0: u64, wide: u64, high: u64, con
             planes[2 * n + y * wide + x] = c
         }
     }
-    let tokens: Vec<u32> = Vec.with_capacity(n * 3)
+    let tokens: Vec<u32> = Vec.filled(n * 3, 0u32)
     let counts: Vec<u32> = Vec.filled(LEAVES * codecs.ans.SYMBOLS, 0u32)
     // How far off the plain gradient was in the color before.
     let other: Vec<u8> = Vec.filled(n, 0u8)
-    let zeros: Vec<i32> = Vec.filled(wide, 0i32)
+    let of = others()
+    let rest: Vec<u32> = Vec.filled(wide, 0u32); let near: Vec<i32> = Vec.filled(wide, 0i32)
     for c in 0..3u64 {
         let p = codecs.modular.Weighted.new(wide)
         let first: u64 = if c == 0 { 0 } else { LADDER * (1 + (c - 1) * OTHERS) }
         for y in 0..high {
-            if y > 0 { p.row() }
             let at = c * n + y * wide
             let now: [i32] = planes[at..at + wide]
-            let up: [i32] = if y > 0 { planes[at - wide..at] } else { zeros[..] }
+            let up: [i32] = if y > 0 { planes[at - wide..at] } else { planes[0..0] }
+            p.row(weights, now, up, mut rest, mut near)
+            let line = y * wide
             let left: i32 = if y > 0 { up[0] } else { 0 }
             let corner = left
             for x in 0..wide {
                 let top = if y > 0 { up[x] } else { left }
-                let next = if y > 0 && x + 1 < wide { up[x + 1] } else { top }
-                let (guess, off) = p.next(x, wide, top, left, next, corner)
-                let v = now[x]
-                p.learn(x, v)
-                let k = first + other[y * wide + x].to_u64() * LADDER + place[(std.num.clamp(off, -512, 512) + 512).to_u64()].to_u64()
-                let e = codecs.modular.signed(v - guess)
-                tokens.push(context[k] << 16 | e)
+                let k = first + other[line + x].to_u64() * LADDER + place[(std.num.clamp(near[x], -512, 512) + 512).to_u64()].to_u64()
+                let e = rest[x]
+                tokens[at + x] = context[k] << 16 | e
                 counts[k * codecs.ans.SYMBOLS + codecs.ans.symbol(e).to_u64()] += 1
-                if c < 2 {
-                    let flat = std.num.clamp(top + left - corner, std.num.min(top, left), std.num.max(top, left))
-                    other[y * wide + x] = step_of((v - flat).abs()).to_u8()
-                }
+                let v = now[x]
+                let flat = std.num.clamp(top + left - corner, std.num.min(top, left), std.num.max(top, left))
+                other[line + x] = of[std.num.min(far(v - flat), 15).to_u64() & 15]
                 corner = top
                 left = v
             }
         }
     }
     Group { tokens: tokens, counts: counts }
+}
+
+/// Which of the `OTHERS` an error from 0 to 15 is, or a larger one as 15.
+priv fn others() -> [u8; 16] {
+    let out = [0u8; 16]
+    for i in 0..16u64 { for c in OTHER { if i.to_i32() > c { out[i] += 1 } } }
+    out
 }
 
 /// The frame, without the file's start.
@@ -115,9 +119,10 @@ pub fn frame(px: [u8], w: u64, h: u64, stride: u64, mut out: codecs.bits.Bits) n
     start.put(1, 1)
     let context = tree(mut start)
     let place = steps()
+    let weights = codecs.modular.Weights.new()
     let groups = std.tasks.for_n_bounded(n, cores) { i =>
         let x = i % gw * SIDE; let y = i / gw * SIDE
-        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), context, place)
+        group(px, stride, x, y, std.num.min(w - x, SIDE), std.num.min(h - y, SIDE), context, place, weights)
     }
     let counts: Vec<u32> = Vec.filled(LEAVES * codecs.ans.SYMBOLS, 0u32)
     let from: [Group] = groups[..]; let to: [u32] = context[..]
