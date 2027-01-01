@@ -67,6 +67,8 @@ pub enum ExportMsg {
     Quality { to: f64 }
     Lossless
     Hdr
+    Copyright { text: str }
+    Place
     Size { to: Span }
     /// Typing a width, or the long edge of several photos, or a height; and done with that.
     Type { wide: bool, text: str }
@@ -101,6 +103,12 @@ pub struct Outbox {
     pub lossless: bool = false
     /// JPEGs get what is brighter than white too, for photos that have that. Remembered between runs.
     pub hdr: bool = true
+    /// Written into every file, or empty. Remembered between runs.
+    pub copyright: str = ""
+    /// The files say where the photos were taken. Off again each time the dialog opens, so that it's never on unseen.
+    pub place: bool = false
+    /// How many of the photos have a place.
+    pub placed: u64 = 0
     /// What is being typed for the size, and whether that is the width.
     pub typing: Option<(bool, str)> = .None
     /// The size from before that, which an emptied field goes back to.
@@ -124,6 +132,9 @@ pub struct Outbox {
     pub done: u64 = 0
     pub snags: Vec<Snag> = []
 }
+
+/// The longest copyright, in bytes.
+priv const COPYRIGHT_MAX: u64 = 300
 
 /// Every photo has had its turn; `.End` comes next.
 pub fn Outbox.over(o: Outbox) -> bool { o.running && o.at >= o.keys.len() }
@@ -236,7 +247,7 @@ pub fn export_error(why: u64) -> str {
 pub fn State.begin_export(mut s: State, move dir: str, move stem: str) {
     if s.out.running || !(s.dialog is .Export) || s.out.keys.is_empty() { return }
     s.end_proof()
-    let o = Outbox { format: s.out.format, span: s.out.span, quality: s.out.quality, lossless: s.out.lossless, hdr: s.out.hdr, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
+    let o = Outbox { format: s.out.format, span: s.out.span, quality: s.out.quality, lossless: s.out.lossless, hdr: s.out.hdr, copyright: std.text.trim(s.out.copyright), place: s.out.place, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
     s.out = move o
     s.menu = .None
     s.todo.push(.SavePrefs)
@@ -290,6 +301,8 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
             s.wrap_up()
             s.out.keys = s.exportable()
             s.out.typing = .None
+            s.out.place = false
+            s.out.placed = [k for k in s.out.keys if s.asset(k) is .Some(a) && (a.lat != 0 || a.lon != 0)].len()
             // A width or height means one shape. Several photos have a long edge in common.
             if s.out.keys.len() > 1 && s.out.span is .Wide { .. } | .High { .. } { s.out.span = .Own }
             s.out.proof = Proof { key: s.out.keys[0] }
@@ -312,6 +325,9 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
             s.out.hdr = !s.out.hdr
             s.prove()
         }
+        // Neither changes how the file looks, so the preview stays.
+        .Copyright { text } => if text.len() <= COPYRIGHT_MAX { s.out.copyright = text.clone() }
+        .Place => s.out.place = !s.out.place && s.out.placed > 0
         .Size { to } => {
             s.out.typing = .None
             s.out.span = to
@@ -356,6 +372,7 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
             let was = s.out.running
             s.dialog = .None
             s.stop_export()
+            s.todo.push(.SavePrefs)
             if !was { return }
             s.say(if s.out.done == 0 { "Export cancelled" } else { "Export cancelled after ${s.out.done} of ${photos_text(s.out.keys.len())}" }, mut cmds)
             if s.out.done > 0 { s.toast_show = .Files }

@@ -1,6 +1,6 @@
 // For the benchmark: what the app saved files with before, and ImageIO to open pictures and files.
 //   rivals open PICTURE OUT.raw            writes 32-bit width, height, then RGBX pixels
-//   rivals date FILE                       prints when the photo was taken, from the file's Exif data
+//   rivals about FILE                      prints when and where the photo was taken and its copyright, from the file's Exif data
 //   rivals jpeg|png|webp|jxl IN.raw OUT QUALITY LOSSLESS TIMES   prints each time in ms, then the size
 //   rivals compare A.raw B.raw             prints the PSNR of R, G and B together, and the largest difference
 #import <ImageIO/ImageIO.h>
@@ -31,10 +31,14 @@ int main(int n, char **a) {
             if (!d) { fprintf(stderr, "ImageIO can't open %s\n", a[2]); return 1; }
             return ![d writeToFile:@(a[3]) atomically:NO];
         }
-        if ([what isEqual:@"date"]) {
+        if ([what isEqual:@"about"]) {
             CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@(a[2])], NULL);
             NSDictionary *all = src ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
-            printf("%s\n", [all[(id)kCGImagePropertyExifDictionary][(id)kCGImagePropertyExifDateTimeOriginal] ?: @"none" UTF8String]);
+            NSDictionary *gps = all[(id)kCGImagePropertyGPSDictionary];
+            printf("%s|%s|%.4f%s %.4f%s\n", [all[(id)kCGImagePropertyExifDictionary][(id)kCGImagePropertyExifDateTimeOriginal] ?: @"none" UTF8String],
+                [all[(id)kCGImagePropertyTIFFDictionary][(id)kCGImagePropertyTIFFCopyright] ?: @"none" UTF8String],
+                [gps[(id)kCGImagePropertyGPSLatitude] doubleValue], [gps[(id)kCGImagePropertyGPSLatitudeRef] ?: @"" UTF8String],
+                [gps[(id)kCGImagePropertyGPSLongitude] doubleValue], [gps[(id)kCGImagePropertyGPSLongitudeRef] ?: @"" UTF8String]);
             return 0;
         }
         if ([what isEqual:@"compare"]) {

@@ -12,10 +12,12 @@ fn export_as(s: State, mut v: ui.View<Msg>) {
                     formats(s, mut v)
                     if s.out.format != PNG { quality(s, mut v) }
                     size(s, mut v)
+                    about(s, mut v)
                 }
             }
             v.col("end", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 20.0, right: 20.0, top: 0.0, bottom: 18.0, specified: true } }) { mut v =>
                 v.rect("line", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(RAISE2)) }) })
+                if s.out.place { placed(mut v) }
                 total(s, mut v)
                 v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
                     button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
@@ -139,11 +141,15 @@ priv fn too_large(s: State, own: (u32, u32)) -> Option<str> {
     }
 }
 
+priv fn field_style(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: id })
+}
+
 priv fn side(s: State, mut v: ui.View<Msg>, wide: bool, name: str, value: str) {
     let shown = if s.out.typing is .Some((w, text)) && w == wide { text } else { value }
     v.col(if wide { "w" } else { "h" }, ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
         small(mut v, name, MUTED)
-        let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("field") })
+        let st = field_style(mut v, v.scope_id().child("field"))
         v.field("field", name, shown, ui.FieldSpec { h: pt(30.0), style: st }) { move text => send_out(.Type { wide, text }) }
         v.on_input_masked(ui.InputMask.of(.Blur)) { move ev => if ev.kind is .Blur { .Send(send_out(.Typed)) } else { .Pass } }
         for (key, by) in [(ui.KeyIn.Up, 1i64), (ui.KeyIn.Down, -1i64)] {
@@ -227,6 +233,31 @@ priv fn shapes(s: State, mut v: ui.View<Msg>, well: ui.StyleId) {
             }
             if s.out.keys.len() > n { small(mut v, "And ${grouped(s.out.keys.len() - n)} more.", MUTED) }
         }
+    }
+}
+
+/// What the files say besides the picture and its date.
+priv fn about(s: State, mut v: ui.View<Msg>) {
+    let many = s.out.keys.len() > 1
+    v.col("about", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        name_row(mut v, "label", "Copyright", if s.out.copyright.is_empty() { "None" } else { "" })
+        v.field("copyright", "Copyright", s.out.copyright, ui.FieldSpec { h: pt(30.0), style: field_style(mut v, v.scope_id().child("copyright")) }) { move text => send_out(.Copyright { text }) }
+        v.spacer("gap", .Fill, pt(2.0))
+        if s.out.placed == 0 {
+            small(mut v, if many { "None of these photos has a location." } else { "This photo has no location." }, MUTED)
+            return
+        }
+        tick(mut v, "place", s.out.place, "Include location", .Place)
+        let whose = if s.out.placed < s.out.keys.len() { "${grouped(s.out.placed)} of ${grouped(s.out.keys.len())} photos have one. " } else { "" }
+        small(mut v, "$whose${if s.out.place { "It will be in the file." } else { "It’s left out." }}", MUTED)
+    }
+}
+
+/// Above the buttons, where it's always in view.
+priv fn placed(mut v: ui.View<Msg>) {
+    v.row("placed", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        glyph(mut v, "icon", "location.fill", 14.0, 11.0, 0xffd0a8)
+        small(mut v, "Anyone with the file can see where it was taken.", 0xffd0a8)
     }
 }
 

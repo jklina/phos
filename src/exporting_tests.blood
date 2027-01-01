@@ -391,3 +391,83 @@ test "the preview shows each file as it opens, and says how large all are" {
         Native.export_stop(0)
     }
 }
+
+// ---- what the files say ----
+
+test "the location is off each time, needs a photo that has one, and the copyright stays" {
+    let s = photos_for_edit(3)
+    s.only(3)
+    out(mut s, .Ask)
+    assert s.out.placed == 0
+    out(mut s, .Place)
+    assert !s.out.place
+    out(mut s, .Stop)
+    s.assets[s.at[3].to_u64() - 1].lat = -3385_000
+    tell(mut s, .All)
+    out(mut s, .Ask)
+    assert s.out.placed == 1 && !s.out.place
+    out(mut s, .Place)
+    out(mut s, .Copyright { text: "© 2027 Zoë " })
+    // Too long to keep: the field stays as it was.
+    out(mut s, .Copyright { text: std.text.repeat("x", 301) })
+    assert s.out.copyright == "© 2027 Zoë "
+    s.todo = []
+    s.begin_export("/tmp", "")
+    assert s.out.running && s.out.place && s.out.copyright == "© 2027 Zoë" && s.todo.contains(Todo.SavePrefs)
+    out(mut s, .Stop)
+    s.todo = []
+    out(mut s, .Ask)
+    assert !s.out.place && s.out.copyright == "© 2027 Zoë"
+    out(mut s, .Stop)
+    assert s.todo.contains(Todo.SavePrefs)
+}
+
+/// The test file with a camera, saved in every format, and what each file says about itself.
+priv fn said(run: u32, dir: str, name: str) -> Vec<str> needs { Native, std.sys.Clock } {
+    let e = Edit.new()
+    let out: Vec<str> = []
+    for (kind, lossless) in EVERY_KIND {
+        let image = Native.image_file(std.bytes.of_str("fixtures/camera/shot.png"), 4096, 0)
+        let stem = "$name${out.len()}"
+        Native.export_save(run, image, e.recipe(e.geometry(96, 64, false), 0), curve_table(e.curve, CURVE_STEPS), 96, 64,
+            std.bytes.of_str(dir), std.bytes.of_str(stem), FileFormat { kind, lossless })
+        assert wait_for(run).kind == EV_EXPORT_SAVED
+        out.push(facts_in("$dir/$stem.${Outbox { format: kind.to_u64() }.ext()}"))
+    }
+    out
+}
+
+/// Each format, and the lossless kind of those with both.
+priv const EVERY_KIND: [(u32, u32); 6] = [(0, 0), (1, 0), (2, 0), (2, 1), (3, 0), (3, 1)]
+
+test "files say when a photo was taken, and who owns it and where it was only when asked" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let taken = "taken 2026:11:08 17:20:00\n"
+        // The place is the one Photos gives, here in Valparaíso; the file says Tokyo, and somebody else's copyright.
+        let run = Native.export_file(std.bytes.of_str("fixtures/camera/shot.png"), -3304_720, -7161_270)
+        let ready = wait_for(run)
+        assert ready.kind == EV_EXPORT_READY
+        Native.image_drop(ready.count.to_u32())
+        for text in said(run, dir, "plain") { assert text == taken }
+        let place = "lat 33.047200\nsouth S\nlon 71.612700\nwest W\n"
+        for owner in ["© 2027 Zoë Müller, all rights reserved", "Ann", "Anna", "写真家"] {
+            Native.export_about(std.bytes.of_str(owner), 1)
+            for text in said(run, dir, "$owner-") { assert text == "${taken}copyright $owner\n$place" }
+        }
+        Native.export_about([], 1)
+        for text in said(run, dir, "place") { assert text == "$taken$place" }
+        Native.export_about(std.bytes.of_str("Me"), 0)
+        for text in said(run, dir, "owner") { assert text == "${taken}copyright Me\n" }
+        // Photos knows no place, so the one in the file isn't told either.
+        let bare = Native.export_file(std.bytes.of_str("fixtures/camera/shot.png"), 0, 0)
+        Native.image_drop(wait_for(bare).count.to_u32())
+        Native.export_about([], 1)
+        for text in said(bare, dir, "bare") { assert text == taken }
+        Native.export_about([], 0)
+        Native.export_stop(1)
+    }
+}

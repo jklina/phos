@@ -159,6 +159,8 @@ pub extern service Native {
     fn title_take(mut out: [u8]) -> u64 = "sl_title_take"
     fn render_ms() -> f64 = "sl_render_ms"
     fn export_open(key: u32, awake: u32) -> u32 = "sl_export_open"
+    fn export_file(path: [u8], lat: i32, lon: i32) -> u32 = "sl_export_file"
+    fn export_about(copyright: [u8], place: u32) = "sl_export_about"
     fn export_save(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: [u8], stem: [u8], format: FileFormat) = "sl_export_save"
     fn export_try(run: u32, turn: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, format: FileFormat) = "sl_export_try"
     fn export_path(mut out: [u8]) -> u64 = "sl_export_path"

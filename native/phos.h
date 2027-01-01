@@ -220,6 +220,11 @@ typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_form
 // The size comes as width, plus height * 2^16, plus 2^32 when it was too large and got smaller.
 // awake 1: keeps the Mac from sleeping until sl_export_stop.
 uint32_t sl_export_open(uint32_t key, uint32_t awake);
+// The same for a file, for tests, as if Photos said it was taken there (1/100,000 degree).
+uint32_t sl_export_file(const uint8_t *path, uint64_t len, int32_t lat, int32_t lon);
+// What files saved from now on say besides the date: a copyright, "" for none, and with place 1 where the photo was taken.
+// The preview's files leave it out: it's a few bytes, and needn't be made again while the user types.
+void     sl_export_about(const uint8_t *copyright, uint64_t len, uint32_t place);
 // Draws the image as w by h pixels and saves it as "stem.jpg" in dir, with the ending of its format, or
 // "stem 2.jpg" and so on when that exists. Takes the image.
 void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
