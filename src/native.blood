@@ -188,7 +188,7 @@ pub struct FileFormat { pub kind: u32 = 0, pub lossless: u32 = 0, pub quality: f
 @repr(C)
 pub struct Recipe {
     pub geo: [f32; 6] = [0.0; 6]
-    pub v: [f32; 68] = [0.0; 68]
+    pub v: [f32; 70] = [0.0; 70]
     pub look_amount: f32 = 0.0
     pub look: u32 = 0
     pub mended: u32 = 0

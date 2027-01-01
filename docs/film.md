@@ -4,7 +4,7 @@ A film is a look that is worked out, not looked up: light falls on three layers,
 
 ## What is done to a photo
 
-Steps 1 to 16 of `image-pipeline.md` come first, vignette and the Grain setting after. In between, with lengths in thousandths of a millimeter on a frame 36 mm wide:
+Steps 1 to 16 of `image-pipeline.md` and the Bloom and Halation settings come first, vignette and the Grain setting after. In between, with lengths in thousandths of a millimeter on a frame 36 mm wide:
 
 1. **Light.** A picture ready to look at has had its contrast raised and highlights bent, which film does by itself. `L = (−ln(1 − y) / k)^(1/1.4)`, with `k` so that gray, .184, stays. White ends about three stops above gray. What RAW files and gain maps have above white is added: `· 2^stops`.
 2. **Layers.** `EXPOSE`, 3 by 3: how much of the red, green and blue light each layer catches. Blurred by `SOFT`.

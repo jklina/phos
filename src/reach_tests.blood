@@ -107,7 +107,7 @@ test "Tab reaches the whole Edit panel, scrolling it along" {
     s.desk.folds = [true; 12]
     s.desk.folds[11] = false
     let k = Keys.new(move s)
-    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue brightness, button", "Highlight amount", "Lamp depth, button", "Rays shadows, button", "Grain, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
+    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue brightness, button", "Highlight amount", "Lamp depth, button", "Rays shadows, button", "Grain, button", "Bloom, button", "Halation, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
 }
 
 test "Return on a photo selects it, and E opens it" {

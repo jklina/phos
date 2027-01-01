@@ -37,8 +37,12 @@ typedef struct {
     uint32_t in_x, in_y;  // where this part starts in the pictures of the passes before
 } job;
 
-// A film needs the photo around each spot, so it is drawn in passes: all up to the look, the film's own (film_*), and the rest.
-enum { PASS_ALL, PASS_BEFORE, PASS_AFTER };
+// A film and the glow need the photo around each spot, so those are drawn in passes: all up to the look, the glow's (glow_*)
+// and the film's own (film_*), and the rest, with the film or without one.
+enum { PASS_ALL, PASS_BEFORE, PASS_AFTER, PASS_AFTER_GLOW };
+
+// Settings this file reads by number: edit.blood's order.
+enum { V_BLOOM = 68, V_HALATION = 69 };
 
 // The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS.
 enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS };
@@ -57,6 +61,7 @@ struct Job {
     float cloud, cloud_height;
     float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed, rays_shadows;
     float hdr;
+    float bloom, halation;
     float look_amount;
     uint look;
     uint mended;
@@ -444,7 +449,7 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     float stops = 0, g;
     float3 c;
     uint2 in = gid + uint2(j.in_x, j.in_y);
-    if (j.pass == 2) {
+    if (j.pass >= 2) {
         float4 was = before.read(in);
         c = was.rgb; stops = was.a; g = lum(c);
     } else c = settled(j, img, depth, shape, gain_map, curve, uv, gx, gy, size, stops, g);
@@ -480,6 +485,38 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     if (j.made == 1) out.write(float4(c * (exp2(stops * j.fit / 2.2) - 1), 0), gid);
     else if (j.made == 2) out.write(float4(float3(stops / HDR_STOPS), 1), gid);
     else out.write(float4(c, 1), gid);
+}
+
+// ---- glow: docs/image-pipeline.md ----
+
+struct Glow { float2 from, span; uint x, y; float bloom, halation; };
+
+static float3 linear_of(float3 c) { return pow(clamp(c, 0., 1.), 2.2); }
+
+// The light of bright parts, which is what spreads: its color, and in w how much of it gets through to the back of a film.
+// Above white it counts for more, but not in full: a sun would flood the photo.
+static float4 shine(float4 was) {
+    float3 c = clamp(was.rgb, 0., 1.);
+    float3 L = linear_of(c) * smoothstep(.55, 1., max3(c.r, c.g, c.b)) * exp2(min(was.a, 3.) * .5);
+    return float4(L, dot(L, float3(.6, .35, .05)));
+}
+
+kernel void glow_light(texture2d<float, access::read> in [[texture(0)]], texture2d<float, access::write> out [[texture(1)]], uint2 gid [[thread_position_in_grid]]) {
+    out.write(shine(in.read(gid)), gid);
+}
+
+// Adds the light that spread, near, farther and far, in a way that never reaches white.
+kernel void glow_add(texture2d<float, access::read> in [[texture(0)]], texture2d<float> near [[texture(1)]], texture2d<float> mid [[texture(2)]],
+                     texture2d<float> far [[texture(3)]], texture2d<float, access::write> out [[texture(4)]],
+                     constant Glow &w [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+    float4 was = in.read(gid);
+    float2 at = w.from + (float2(gid + uint2(w.x, w.y)) + .5) * w.span;
+    float4 a = near.sample(smp3, at), b = mid.sample(smp3, at), c = far.sample(smp3, at);
+    float3 add = w.bloom * (a.rgb * .2 + b.rgb * .4 + c.rgb * .4);
+    // Inside a bright part as much light leaves as comes back, so only what is beside one turns red.
+    add += w.halation * 2 * float3(1, .22, .03) * max(a.a * .65 + b.a * .35 - shine(was).a, 0.);
+    float3 L = linear_of(was.rgb), to = L + (1 - L) * (1 - exp(-add));
+    out.write(float4(was.rgb + pow(to, 1 / 2.2) - pow(L, 1 / 2.2), was.a), gid);
 }
 
 // ---- film: docs/film.md ----
@@ -650,7 +687,7 @@ enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
 
 static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_queue;
-static id<MTLComputePipelineState> g_pso, g_shrink, g_mend, g_eclipse, g_film[4];
+static id<MTLComputePipelineState> g_pso, g_shrink, g_mend, g_eclipse, g_film[4], g_glow_light, g_glow_add;
 static id<MTLTexture> g_no_look;
 static id<MTLBuffer> g_no_line;
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
@@ -690,6 +727,10 @@ static BOOL ready(void) {
             if (one) g_film[i] = [g_dev newComputePipelineStateWithFunction:one error:&e];
             if (!g_film[i]) g_pso = nil;
         }
+        id<MTLFunction> shine = [lib newFunctionWithName:@"glow_light"], add = [lib newFunctionWithName:@"glow_add"];
+        if (shine) g_glow_light = [g_dev newComputePipelineStateWithFunction:shine error:&e];
+        if (add) g_glow_add = [g_dev newComputePipelineStateWithFunction:add error:&e];
+        if (!g_glow_light || !g_glow_add) g_pso = nil;
         if (!g_pso) { fprintf(stderr, "image engine: %s\n", e.localizedDescription.UTF8String ?: "no Metal device"); return; }
         g_queue = [g_dev newCommandQueue];
         g_no_look = cube_texture(1);
@@ -1146,8 +1187,9 @@ static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->men
 
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
-// What a part is drawn from.
-typedef struct { uint32_t made; float fit; SLPhoto *p; SLDepth *map; SLLook *l; const sl_recipe *r; const float *curve; uint32_t w, h; } drawing;
+// What a part is drawn from. glow: the light that spreads over the picture, near, farther and far, made for the first part;
+// edge: how far it goes on past the picture's sides, in parts of its own.
+typedef struct { uint32_t made; float fit; SLPhoto *p; SLDepth *map; SLLook *l; const sl_recipe *r; const float *curve; uint32_t w, h; __strong id<MTLTexture> glow[3]; float edge[2]; } drawing;
 
 // One pass of develop. before and film: what the passes before made, for PASS_AFTER, and where the part starts in those.
 static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass, uint32_t x, uint32_t y, id<MTLTexture> to,
@@ -1196,6 +1238,60 @@ static id<MTLTexture> blurred(id<MTLCommandBuffer> cb, id<MTLTexture> t, float s
     return to;
 }
 
+#define GLOW_SIDE 1024  // the long edge of the photo while its light is spread
+static const float GLOW_SIZE[3] = {.0035f, .011f, .035f};  // how far it goes, in long edges
+
+static BOOL glows(const drawing *d) { return d->made != MADE_STOPS && (d->r->v[V_BLOOM] > 0 || d->r->v[V_HALATION] > 0); }
+
+// Spreads the light of the whole picture, and of what a crop left out beside it. Always at the same size, whatever is being
+// drawn: so thumbnails, Edit and exports glow alike, and parts fit together.
+static BOOL spread_glow(id<MTLCommandBuffer> cb, drawing *d) {
+    const float *geo = d->r->geo;
+    id<MTLTexture> img = d->p->tex;
+    float scale = (float)GLOW_SIDE / MAX(img.width, img.height), most = GLOW_SIZE[2] * GLOW_SIDE;
+    uint32_t w = MAX(1, lroundf(scale * hypotf(geo[0] * img.width, geo[1] * img.height))), h = MAX(1, lroundf(scale * hypotf(geo[2] * img.width, geo[3] * img.height)));
+    uint32_t more = ceilf(3 * most);
+    float ex = (float)more / w, ey = (float)more / h;
+    sl_recipe r = *d->r;
+    for (int i = 0; i < 2; i++) {
+        r.geo[4 + i] -= geo[i] * ex + geo[2 + i] * ey;
+        r.geo[i] *= 1 + 2 * ex;
+        r.geo[2 + i] *= 1 + 2 * ey;
+    }
+    drawing all = *d;
+    all.r = &r; all.w = w + 2 * more; all.h = h + 2 * more;
+    id<MTLTexture> before = between(all.w, all.h), light = between(all.w, all.h);
+    if (!before || !light) return NO;
+    encode_pass(cb, &all, PASS_BEFORE, 0, 0, before, nil, nil, 0, 0);
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e setComputePipelineState:g_glow_light];
+    [e setTexture:before atIndex:0];
+    [e setTexture:light atIndex:1];
+    go(e, g_glow_light, all.w, all.h);
+    for (int i = 0; i < 3; i++) if (!(d->glow[i] = blurred(cb, light, GLOW_SIZE[i] * GLOW_SIDE))) return NO;
+    d->edge[0] = ex; d->edge[1] = ey;
+    return YES;
+}
+
+// `before`, which starts at x, y in the picture, with the light that falls on it from around; `before` itself without a glow.
+static id<MTLTexture> with_glow(id<MTLCommandBuffer> cb, drawing *d, id<MTLTexture> before, uint32_t x, uint32_t y) {
+    if (!glows(d)) return before;
+    if (!d->glow[2] && !spread_glow(cb, d)) return nil;
+    id<MTLTexture> to = between(before.width, before.height);
+    if (!to) return nil;
+    float sx = 1 + 2 * d->edge[0], sy = 1 + 2 * d->edge[1];
+    struct { float from[2], span[2]; uint32_t x, y; float bloom, halation; } how = {
+        {d->edge[0] / sx, d->edge[1] / sy}, {1 / (sx * d->w), 1 / (sy * d->h)}, x, y, d->r->v[V_BLOOM], d->r->v[V_HALATION]};
+    id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+    [e setComputePipelineState:g_glow_add];
+    [e setTexture:before atIndex:0];
+    for (int i = 0; i < 3; i++) [e setTexture:d->glow[i] atIndex:1 + i];
+    [e setTexture:to atIndex:4];
+    [e setBytes:&how length:sizeof how atIndex:0];
+    go(e, g_glow_add, to.width, to.height);
+    return to;
+}
+
 // What film pass n makes of `from`: the last of them. more: what it needs besides the numbers of the film.
 static void film_pass(id<MTLCommandBuffer> cb, int n, NSArray<id<MTLTexture>> *from, id<MTLBuffer> film, const void *more, size_t len) {
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
@@ -1207,7 +1303,7 @@ static void film_pass(id<MTLCommandBuffer> cb, int n, NSArray<id<MTLTexture>> *f
 }
 
 // Adds the drawing of a part with a film to cb: on a larger part, as light spreads, of which the rest is cut away at the end.
-static BOOL encode_film(id<MTLCommandBuffer> cb, const drawing *d, uint32_t x, uint32_t y, id<MTLTexture> to) {
+static BOOL encode_film(id<MTLCommandBuffer> cb, drawing *d, uint32_t x, uint32_t y, id<MTLTexture> to) {
     const float *f = d->l->line.contents, *geo = d->r->geo;
     id<MTLTexture> img = d->p->tex;
     // Thousandths of a millimeter to a pixel: the longer side of the photo, without its crop, is that of the film.
@@ -1219,6 +1315,7 @@ static BOOL encode_film(id<MTLCommandBuffer> cb, const drawing *d, uint32_t x, u
     id<MTLTexture> before = between(w, h), light = between(w, h), log = between(w, h), held = between(w, h), dots = between(w, h), film = between(w, h);
     if (!before || !light || !log || !held || !dots || !film) return NO;
     encode_pass(cb, d, PASS_BEFORE, x0, y0, before, nil, nil, 0, 0);
+    if (!(before = with_glow(cb, d, before, x0, y0))) return NO;
     id<MTLBuffer> all = d->l->line;
     film_pass(cb, 0, @[before, light], all, NULL, 0);
     light = blurred(cb, light, soft);
@@ -1237,12 +1334,20 @@ static BOOL encode_film(id<MTLCommandBuffer> cb, const drawing *d, uint32_t x, u
 }
 
 // Adds the drawing of one part of the picture to cb. `to` is the size of the part.
-static BOOL encode(id<MTLCommandBuffer> cb, drawing d, uint32_t x, uint32_t y, id<MTLTexture> to) {
-    if (d.l && d.l->film) {
-        if (d.r->look_amount > 0) return encode_film(cb, &d, x, y, to);
-        d.l = nil;
+static BOOL encode(id<MTLCommandBuffer> cb, drawing *d, uint32_t x, uint32_t y, id<MTLTexture> to) {
+    if (d->l && d->l->film) {
+        if (d->r->look_amount > 0) return encode_film(cb, d, x, y, to);
+        d->l = nil;
     }
-    encode_pass(cb, &d, PASS_ALL, x, y, to, nil, nil, 0, 0);
+    if (glows(d)) {
+        id<MTLTexture> before = between(to.width, to.height);
+        if (!before) return NO;
+        encode_pass(cb, d, PASS_BEFORE, x, y, before, nil, nil, 0, 0);
+        if (!(before = with_glow(cb, d, before, x, y))) return NO;
+        encode_pass(cb, d, PASS_AFTER_GLOW, x, y, to, before, nil, 0, 0);
+        return YES;
+    }
+    encode_pass(cb, d, PASS_ALL, x, y, to, nil, nil, 0, 0);
     return YES;
 }
 
@@ -1266,7 +1371,8 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA8Unorm, part->w, part->h, MTLTextureUsageShaderWrite)] : nil;
         if (!to) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        if (!encode(cb, drawing_of(MADE_PICTURE, img, r, curve, w, h), part->x, part->y, to) || !ran(cb)) return 0;
+        drawing d = drawing_of(MADE_PICTURE, img, r, curve, w, h);
+        if (!encode(cb, &d, part->x, part->y, to) || !ran(cb)) return 0;
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
         [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
         return 1;
@@ -1315,7 +1421,7 @@ static IOSurfaceRef draw_slot(uint32_t slot, drawing d, const sl_part *part) {
     int ix = size_set(s, part->w, part->h, slot == SLOT_LIGHT) ? free_one(s) : -1;
     if (ix < 0) return NULL;
     id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-    if (!encode(cb, d, part->x, part->y, s->tex[ix]) || !ran(cb)) return NULL;  // done before the window reads it from another queue
+    if (!encode(cb, &d, part->x, part->y, s->tex[ix]) || !ran(cb)) return NULL;  // done before the window reads it from another queue
     if (d.made == MADE_PICTURE) g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
     s->last = ix;
     return s->surf[ix];
@@ -1415,7 +1521,7 @@ static CGImageRef draw_strips(drawing d, BOOL (^stopped)(void)) {
     BOOL ok = to != nil;
     for (uint32_t y = 0; ok && y < h; y += STRIP) @autoreleasepool {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        ok = encode(cb, d, 0, y, to) && ran(cb) && !stopped();
+        ok = encode(cb, &d, 0, y, to) && ran(cb) && !stopped();
         if (ok) [to getBytes:px + row * y bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, MIN(h - y, STRIP)) mipmapLevel:0];
     }
     if (!ok) { free(px); return NULL; }

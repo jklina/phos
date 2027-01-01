@@ -56,7 +56,10 @@ pub const RAYS_PLACED: u64 = 65
 pub const RAYS_SHADOWS: u64 = 66
 /// How much of what is brighter than white shows, on screens and in files that can have it.
 pub const HDR: u64 = 67
-pub const SETTINGS: u64 = 68
+/// Light that bright parts spread around them, and the red one that comes back from behind a film.
+pub const BLOOM: u64 = 68
+pub const HALATION: u64 = 69
+pub const SETTINGS: u64 = 70
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -71,6 +74,7 @@ pub fn setting_key(ix: u64) -> str {
         50 => "fog", 51 => "fogStart", 52 => "lamp", 53 => "lampWarm", 54 => "lampSpread", 55 => "lampDepth", 56 => "lampX", 57 => "lampY"
         58 => "cloud", 59 => "cloudHeight"
         60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows", 67 => "hdr"
+        68 => "bloom", 69 => "halation"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -89,7 +93,7 @@ pub fn setting_named(key: str) -> Option<u64> {
 pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE }
 
 /// Settings that say where or which, not how much: a preset's strength leaves them alone.
-pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix != CLOUD && ix != RAYS) }
+pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix != CLOUD && ix != RAYS && ix != BLOOM && ix != HALATION) }
 
 pub fn setting_default(ix: u64) -> f64 {
     match ix {
@@ -301,6 +305,7 @@ pub fn setting_label(ix: u64) -> str {
         50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
         58 => "Low clouds", 59 => "Cloud height"
         60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows", 67 => "HDR"
+        68 => "Bloom", 69 => "Halation"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }
