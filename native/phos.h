@@ -38,6 +38,7 @@ enum {
     SL_EV_WIPED = 31,    // status: the camera; count of total photos were deleted from it
     SL_EV_EJECTED = 32,  // status 1: the camera couldn't be ejected
     SL_EV_PROOF = 33,    // of sl_export_try. count: an image, yours to drop, or 0; total: a number, plus what * 2^40, plus the turn's last 16 bits * 2^48
+    SL_EV_SCREEN = 34,   // the window is on another screen, or its screen's brightness changed
     SL_EV_TITLE = 28,    // status: 0 when names can't be found on this Mac now; sl_title_take has the name
 };
 enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCESS = 3, SL_ADD_FAILED = 4,
@@ -142,7 +143,7 @@ uint32_t sl_text_take(uint32_t ask, float *out, uint64_t cap);  // 0 when it cou
 
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
-    float v[67];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float v[68];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
     uint32_t mended;     // 1: with the patches of sl_image_mend
@@ -153,6 +154,14 @@ uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h)
 // A photo file, for tests: as sl_photo_open loads it, or of a RAW file the camera's own picture. 0 when it can't be read.
 uint32_t sl_image_file(const uint8_t *path, uint64_t len, uint32_t edge, uint32_t camera);
 void     sl_image_drop(uint32_t image);
+uint32_t sl_image_hdr(uint32_t image);  // 1 when it has something brighter than white
+// Draws the light the picture has above white and lays it over the window, for screens that can show it: w, h and part as
+// for sl_render_surface, and the place in points from the top left. room: of sl_glow_room, stops above white the screen has
+// now, 0 for none; SL_EV_SCREEN says it may have changed. 0: nothing was drawn, try again.
+uint32_t sl_glow(uint64_t host, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                 uint32_t w, uint32_t h, const sl_part *part, float room, float left, float top, float wide, float high);
+void     sl_glow_off(void);
+float    sl_glow_room(uint64_t host);
 // dims 3: n*n*n rows of red, green, blue with red changing fastest. dims 1: n rows, a curve per
 // channel. range: 3 minimums, 3 maximums.
 uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, const float *range, uint64_t range_len);
@@ -201,7 +210,7 @@ void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees
 
 enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_FORMATS = 4, SL_PROOF_DRAWN = 4, SL_PROOF_DONE = 5, SL_PROOF_FAILED = 6 };
 // quality: 0-1, not for PNG. lossless: only for WebP and JPEG XL.
-typedef struct { uint32_t kind, lossless; float quality; } sl_format;
+typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_format;  // hdr 1: with what is brighter than white, in a JPEG
 
 // Loads the original at full size, from iCloud if need be, and returns a number for this export.
 // The size comes as width, plus height * 2^16, plus 2^32 when it was too large and got smaller.

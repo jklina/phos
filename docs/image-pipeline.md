@@ -22,6 +22,8 @@ An edit is a small record. The photo itself is never changed.
 
 A RAW file comes in with values up to about 1.2, where other photos end at 1. Step 11 bends .8 to 1.2 into .8 to 1 for those, so what is brighter than white is still there for the steps before it.
 
+`hdr`, 0 to 100 and 100 unless changed, doesn't change the picture. It is how much of the light above white is added to it: the steps, in stops, come from the file's gain map, or for a RAW file from what step 11 took away. The light is the finished color times `2^(stops · hdr)`, so darkening a part darkens its light too.
+
 | Setting | Range | Default |
 |---|---|---|
 | `exposure` | −4 to 4, step 0.05 | 0 |

@@ -54,7 +54,9 @@ pub const RAYS_Y: u64 = 64
 pub const RAYS_PLACED: u64 = 65
 /// How dark the shadows are that things cast in that light.
 pub const RAYS_SHADOWS: u64 = 66
-pub const SETTINGS: u64 = 67
+/// How much of what is brighter than white shows, on screens and in files that can have it.
+pub const HDR: u64 = 67
+pub const SETTINGS: u64 = 68
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -68,7 +70,7 @@ pub fn setting_key(ix: u64) -> str {
         44 => "nearLight", 45 => "farLight", 46 => "nearWarm", 47 => "farWarm", 48 => "reach", 49 => "softness"
         50 => "fog", 51 => "fogStart", 52 => "lamp", 53 => "lampWarm", 54 => "lampSpread", 55 => "lampDepth", 56 => "lampX", 57 => "lampY"
         58 => "cloud", 59 => "cloudHeight"
-        60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows"
+        60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows", 67 => "hdr"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -92,7 +94,7 @@ pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS 
 pub fn setting_default(ix: u64) -> f64 {
     match ix {
         48 | 49 | 54 | 56 | 59 | 62 | 63 => return 50.0  // Reach, Softness, Spread, Across, Cloud height, Rays length, Rays across
-        51 => return 20.0, 53 => return 40.0, 55 => return 70.0, 57 => return 35.0, 64 => return 10.0
+        51 => return 20.0, 53 => return 40.0, 55 => return 70.0, 57 => return 35.0, 64 => return 10.0, 67 => return 100.0
         _ => {}
     }
     if ix == SHADOW_HUE { 220.0 } else if ix == HIGHLIGHT_HUE { 45.0 } else { 0.0 }
@@ -298,7 +300,7 @@ pub fn setting_label(ix: u64) -> str {
         44 => "Near brightness", 45 => "Far brightness", 46 => "Near warmth", 47 => "Far warmth", 48 => "Reach", 49 => "Softness"
         50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
         58 => "Low clouds", 59 => "Cloud height"
-        60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows"
+        60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows", 67 => "HDR"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }

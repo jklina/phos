@@ -74,7 +74,11 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - PhotoKit gives a JPEG for a RAW photo unless asked for the original version, also when there is no JPEG next to it. Of a photo edited in Photos, Phos uses the picture Photos made, as only that has those edits. Also the JPEG, when its RAW file has another shape. The grid's RAW badge comes from Photos' own list and is on all of these.
 - The original of a RAW photo is often only in iCloud, and large. Opening one in Edit downloads it, and so does exporting it, without edits too.
 - The grid and the pictures AI apps see come from Photos, so a RAW photo can look a little different there than in Edit.
-- Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, controls only RAW files have (white balance in kelvin, their own noise reduction), and HDR: everything is shown and exported up to normal white.
+- HDR: photos with a gain map (phones), in PQ or HLG, and RAW files show what is brighter than white in Edit, on screens that can. Blood draws windows in normal brightness, so `native/hdr.m` lays a layer over the photo that only adds the light above white. The edited picture itself never changes, and settings, presets and looks work on that. The HDR setting, 100 unless changed, says how much is added; presets leave it alone.
+- That layer lies over everything in the window, so it is off while cropping, repairing, comparing, or with a dialog or menu open. The grid, Presets and the export preview show normal brightness.
+- JPEG exports get a gain map of half the size (`codecs/src/gain.blood`), for ISO 21496-1 and Ultra HDR; other programs show the normal picture. PNG, WebP and JPEG XL exports have none. macOS reads ours back with the brightness put in.
+- What a repair takes out takes its light along, judged by how dark the patch is.
+- Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, controls only RAW files have (white balance in kelvin, their own noise reduction).
 
 ## Defaults the user can still change
 

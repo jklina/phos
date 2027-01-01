@@ -297,6 +297,7 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
+    s.out.hdr = st.pref("export_hdr")? != "off"
     let w = std.num.parse_u32(st.pref("window_w")?) ?? WINDOW_W.to_u32()
     let h = std.num.parse_u32(st.pref("window_h")?) ?? WINDOW_H.to_u32()
     s.win = ui.Size { w: std.num.max(w.to_f32(), WINDOW_MIN_W), h: std.num.max(h.to_f32(), WINDOW_MIN_H) }
@@ -373,6 +374,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pref("thumb", "${s.target.to_u32()}")?
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
             st.set_pref("export_dir", s.out.dir)?
+            st.set_pref("export_hdr", if s.out.hdr { "" } else { "off" })?
             st.set_pref("search", if s.sight.off { "paused" } else { "" })?
             st.set_pref("repair", if s.quick { "quick" } else { "" })?
             st.set_pref("updates", if s.update.off { "off" } else { "" })?
@@ -1013,7 +1015,7 @@ fn Looks.ready(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) -> u3
 /// The three pictures of the Edit screen, and what each last showed.
 priv struct Easel {
     after: ui.ExternalSlot, before: ui.ExternalSlot, histogram: ui.ExternalSlot
-    after_of: Option<Shot> = .None, before_of: Option<Shot> = .None, counted: Option<(u32, Edit, bool)> = .None
+    after_of: Option<Shot> = .None, before_of: Option<Shot> = .None, counted: Option<(u32, Edit, bool)> = .None, glow_of: Option<Glow> = .None
 }
 
 /// Draws one side of the stage when it changed. True when it has to be tried again.
@@ -1041,8 +1043,42 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
     false
 }
 
+/// What the light above white was last drawn for: the picture, how far the screen goes, and its place in the window.
+@derive(Eq)
+priv struct Glow { shot: Shot, room: f32, x: f32, y: f32, w: f32, h: f32 }
+
+/// Lays the light above white over the photo, which Blood can't draw. It lies over everything, so it is only there while
+/// nothing but the lamp's and rays' handles is drawn on the photo. True when it has to be tried again.
+priv fn paint_glow(host: u64, s: State, want: Option<Shot>, mut have: Option<Glow>, a: Asset, look: u32) -> bool needs { Native } {
+    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && s.dialog is .None && s.menu is .None
+    let room = if free { Native.glow_room(host) } else { 0.0 }
+    let .Some(shot) = want else {
+        if !(have is .None) { Native.glow_off() }
+        have = .None
+        return false
+    }
+    if room <= 0.0 || shot.edit.p[HDR] == 0.0 {
+        if !(have is .None) { Native.glow_off() }
+        have = .None
+        return false
+    }
+    let at = s.stage_size()
+    let see = s.stage().see
+    let now = Glow { shot: shot.clone(), room, x: (s.film_w() - see.w) / 2.0, y: TOP_H + (at.h - see.h) / 2.0, w: see.w, h: see.h }
+    if have is .Some(h) && h == now { return false }
+    let g = shot.edit.geometry(a.w, a.h, shot.whole)
+    if Native.glow(host, shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), shot.w, shot.h, shot.part, room, now.x, now.y, now.w, now.h) == 0 { return true }
+    have = .Some(move now)
+    false
+}
+
 /// Brings the Edit screen's pictures up to date.
 priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: Easel, mut l: Looks, mut d: Disk, scale: f32) needs { Native, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
+    let has = s.desk.image != 0 && Native.image_hdr(s.desk.image) == 1
+    if has != s.desk.hdr {
+        s.desk.hdr = has
+        r.invalidate(ui.app.MAIN)
+    }
     let a = s.asset(s.desk.key) ?? Asset {}
     let shot = s.shot(scale, false)
     let left = s.shot(scale, true)
@@ -1072,6 +1108,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     let again = paint(mut r, e.after, 0, shot, mut e.after_of, mut s.desk.after, a, look)
     // The left side of Compare has no adjustments, so no look either.
     if paint(mut r, e.before, 1, left, mut e.before_of, mut s.desk.before, a, 0) { again = true }
+    if paint_glow(r.window_handle(ui.app.MAIN), s, shot, mut e.glow_of, a, look) { again = true }
     if again { r.wake_now() }
     let .Some(now) = shot else {
         if !(e.counted is .None) || !s.desk.histogram.is_none() {

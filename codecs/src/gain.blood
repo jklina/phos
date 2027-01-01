@@ -1,0 +1,69 @@
+/// JPEG files with light brighter than white: an ordinary picture, and behind it a smaller one that says how much brighter
+/// each part is on a screen that can show it. Other programs only see the first. Described twice, as programs read either:
+/// by ISO 21496-1 and by Adobe's gain map XMP, which Android calls Ultra HDR.
+namespace codecs.gain
+
+priv const XMP: [u8] = b"http://ns.adobe.com/xap/1.0/\x00"
+priv const ISO: [u8] = b"urn:iso:std:iso:ts:21496:-1\x00"
+/// Of the segment that says where the second picture is, without its marker and length.
+priv const INDEX: u64 = 86
+
+/// `base` and `map` are JPEG files. Black in the map is as bright as the base, white `stops` doublings brighter; `most` is
+/// the highest in it, which a screen needs to show all of it. Without a place for the parts `base` comes back as it is.
+pub fn join(base: [u8], map: [u8], stops: f64, most: f64) -> Vec<u8> {
+    if base.len() < 4 || map.len() < 4 { return base.to_vec() }
+    let small = described(map, stops, most)
+    // After the parts that have to come first: JFIF and Exif.
+    let at: u64 = 2
+    while at + 4 <= base.len() && base[at] == 0xff && (base[at + 1] == 0xe0 || base[at + 1] == 0xe1) {
+        at += 2 + (base[at + 2].to_u64() << 8) + base[at + 3].to_u64()
+    }
+    if at > base.len() { return base.to_vec() }
+    let out: Vec<u8> = Vec.with_capacity(base.len() + small.len() + 2048)
+    out.push_bytes(base[0..at])
+    segment(mut out, 0xe1, XMP, std.bytes.of_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\" xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" hdrgm:Version=\"1.0\"><Container:Directory><rdf:Seq><rdf:li rdf:parseType=\"Resource\"><Container:Item Item:Semantic=\"Primary\" Item:Mime=\"image/jpeg\"/></rdf:li><rdf:li rdf:parseType=\"Resource\"><Container:Item Item:Semantic=\"GainMap\" Item:Mime=\"image/jpeg\" Item:Length=\"${small.len()}\"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>"))
+    segment(mut out, 0xe2, ISO, [0, 0, 0, 0])
+    // Places are counted from the byte after "MPF\0".
+    let from = out.len() + 8
+    let whole = out.len() + 4 + INDEX + (base.len() - at)
+    let index: Vec<u8> = Vec.with_capacity(INDEX)
+    index.push_bytes(b"II*\x00\x08\x00\x00\x00\x03\x00")
+    index.push_bytes(b"\x00\xb0\x07\x00\x04\x00\x00\x000100")
+    index.push_bytes(b"\x01\xb0\x04\x00\x01\x00\x00\x00\x02\x00\x00\x00")
+    index.push_bytes(b"\x02\xb0\x07\x00\x20\x00\x00\x00\x32\x00\x00\x00")
+    index.push_u32_le(0)
+    for (kind, size, place) in [(0x030000u32, whole, 0u64), (0u32, small.len(), whole - from)] {
+        index.push_u32_le(kind)
+        index.push_u32_le(size.to_u32())
+        index.push_u32_le(place.to_u32())
+        index.push_u32_le(0)
+    }
+    segment(mut out, 0xe2, b"MPF\x00", index)
+    out.push_bytes(base[at..])
+    out.push_bytes(small)
+    out
+}
+
+/// The second picture with what its shades mean.
+priv fn described(map: [u8], stops: f64, most: f64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(map.len() + 1024)
+    out.push_bytes(map[0..2])
+    segment(mut out, 0xe1, XMP, std.bytes.of_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\" hdrgm:Version=\"1.0\" hdrgm:GainMapMin=\"0\" hdrgm:GainMapMax=\"$stops\" hdrgm:Gamma=\"1\" hdrgm:OffsetSDR=\"0\" hdrgm:OffsetHDR=\"0\" hdrgm:HDRCapacityMin=\"0\" hdrgm:HDRCapacityMax=\"$most\" hdrgm:BaseRenditionIsHDR=\"False\"/></rdf:RDF></x:xmpmeta>"))
+    let about: Vec<u8> = [0, 0, 0, 0, 0x40]  // one map for all colors, which are those of the base
+    // Fractions: the screens both pictures are for, then lowest, highest, gamma, and two offsets.
+    for x in [0.0f64, most, 0.0, stops, 1.0, 0.0, 0.0] {
+        about.push_u32_be(std.f64.round(x * 10000.0).to_u32())
+        about.push_u32_be(10000)
+    }
+    segment(mut out, 0xe2, ISO, about)
+    out.push_bytes(map[2..])
+    out
+}
+
+priv fn segment(mut out: Vec<u8>, marker: u8, name: [u8], data: [u8]) {
+    out.push(0xff)
+    out.push(marker)
+    out.push_u16_be((2 + name.len() + data.len()).to_u16())
+    out.push_bytes(name)
+    out.push_bytes(data)
+}

@@ -86,16 +86,19 @@ priv fn quality(s: State, mut v: ui.View<Msg>) {
     v.col("quality", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         name_row(mut v, "label", "Quality", if s.out.exact() { "Exact" } else { "${number(s.out.quality)}%" })
         slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: INSIDE, zero: 50.0, unit: "%", off: s.out.exact() }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
-        if s.out.format >= WEBP {
-            let st = ring(mut v, v.scope_id().child("lossless"))
-            v.row("lossless", ui.Box { h: pt(26.0), gap: 8.0, align: .Center, style: st }) { mut v =>
-                v.on_click(send_out(.Lossless))
-                tick_box(mut v, s.out.lossless)
-                words(mut v, "Lossless, keeps every pixel exactly", 13.0, ui.FACE_REGULAR, TEXT)
-            }
-            v.describe(if s.out.lossless { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-        }
+        if s.out.format >= WEBP { tick(mut v, "lossless", s.out.lossless, "Lossless, keeps every pixel exactly", .Lossless) }
+        if s.out.format == JPEG { tick(mut v, "hdr", s.out.hdr, "HDR, for photos that have it", .Hdr) }
     }
+}
+
+priv fn tick(mut v: ui.View<Msg>, key: str, on: bool, label: str, msg: ExportMsg) {
+    let st = ring(mut v, v.scope_id().child(key))
+    v.row(key, ui.Box { h: pt(26.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.on_click(send_out(msg.clone()))
+        tick_box(mut v, on)
+        words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT)
+    }
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
 /// Tenths of a percent that `a` is of `b`, "51.2%".

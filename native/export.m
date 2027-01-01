@@ -93,7 +93,7 @@ static void give_up(void) {
 }
 
 // What was drawn last, and how large the files made from it are. Only touched on trying().
-static CGImageRef g_drawn;
+static CGImageRef g_drawn, g_stops;
 static NSData *g_drawn_as;  // its size, recipe and curve; both are gone when a run ends, and each has one photo
 // The last file of each format, so that going back and forth is quick. Of a large one only its size.
 static const uint64_t FILE_KEPT = 64 << 20;
@@ -108,7 +108,8 @@ static dispatch_queue_t trying(void) {
 
 static void forget(void) {
     CGImageRelease(g_drawn);
-    g_drawn = NULL;
+    CGImageRelease(g_stops);
+    g_drawn = g_stops = NULL;
     g_drawn_as = nil;
     for (int i = 0; i < SL_FORMATS; i++) { g_made[i].name = nil; g_made[i].file = nil; }
 }
@@ -158,9 +159,9 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
         sl_format f = *format;
         NSString *folder = sl_text_of(dir, dir_len);
         NSString *name = sl_text_of(stem, stem_len);
-        sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
+        sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
             if (!live(run)) return;
-            NSData *data = picture ? sl_file_of(picture, date_now()[(id)kCGImagePropertyExifDictionary], f) : nil;
+            NSData *data = picture ? sl_file_of(picture, stops, date_now()[(id)kCGImagePropertyExifDictionary], f) : nil;
             if (!data) { failed(run, SL_NO_PICTURE); return; }
             pthread_mutex_lock(&g_writing);
             BOOL go = live(run);
@@ -191,12 +192,12 @@ static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void))
     for (uint32_t i = 0; i <= SL_FORMATS && !stale(); i++) @autoreleasepool {
         uint32_t kind = i ? ORDER[i - 1] : f.kind;
         if (i && kind == f.kind) continue;
-        sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality};
-        NSString *name = [NSString stringWithFormat:@"%u %.2f", one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
+        sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality, f.hdr};
+        NSString *name = [NSString stringWithFormat:@"%u %u %.2f", one.hdr, one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
         BOOL known = [g_made[kind].name isEqual:name];
         NSData *file = known ? g_made[kind].file : nil;
         if (!known || (!i && !file)) {
-            file = sl_file_of(g_drawn, date, one);
+            file = sl_file_of(g_drawn, g_stops, date, one);
             if (!file) { if (!stale()) tell(run, turn, kind, 0, 0); continue; }
             g_made[kind].name = name;
             g_made[kind].size = file.length;
@@ -229,14 +230,16 @@ void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe 
         // A size being typed changes with every key.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (g_drawn ? 200 : 0) * NSEC_PER_MSEC), trying(), ^{
             if (stale()) return;
-            sl_draw_whole(held, &recipe, steps.bytes, curve_len, w, h, stale, ^(CGImageRef picture, BOOL flat) {
+            sl_draw_whole(held, &recipe, steps.bytes, curve_len, w, h, stale, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
                 if (stale()) return;
                 if (!picture) { tell(run, turn, SL_PROOF_FAILED, 0, 0); return; }
                 CGImageRetain(picture);
+                CGImageRetain(stops);
                 dispatch_async(trying(), ^{
-                    if (stale()) { CGImageRelease(picture); return; }
+                    if (stale()) { CGImageRelease(picture); CGImageRelease(stops); return; }
                     forget();
                     g_drawn = picture;
+                    g_stops = stops;
                     g_drawn_as = as;
                     tell(run, turn, SL_PROOF_DRAWN, sl_image_adopt(picture), w | (uint64_t)h << 16);
                     weigh(run, turn, f, stale);

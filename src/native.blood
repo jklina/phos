@@ -45,6 +45,7 @@ pub const EV_TAKEN: u32 = 30
 pub const EV_WIPED: u32 = 31
 pub const EV_EJECTED: u32 = 32
 pub const EV_PROOF: u32 = 33
+pub const EV_SCREEN: u32 = 34
 
 /// How looking at a photo went, `SL_SEEN_*` in C; 0 when there is no picture of it.
 pub const SEEN_OK: u32 = 1
@@ -107,6 +108,10 @@ pub extern service Native {
     fn image_put(rgba: [u8], w: u32, h: u32) -> u32 = "sl_image_put"
     fn image_file(path: [u8], edge: u32, camera: u32) -> u32 = "sl_image_file"
     fn image_drop(image: u32) = "sl_image_drop"
+    fn image_hdr(image: u32) -> u32 = "sl_image_hdr"
+    fn glow(host: u64, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, room: f32, left: f32, top: f32, wide: f32, high: f32) -> u32 = "sl_glow"
+    fn glow_off() = "sl_glow_off"
+    fn glow_room(host: u64) -> f32 = "sl_glow_room"
     fn look_put(rgb: [f32], dims: u32, n: u32, range: [f32]) -> u32 = "sl_look_put"
     fn look_drop(look: u32) = "sl_look_drop"
     fn render_pixels(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, mut out: [u8]) -> u32 = "sl_render_pixels"
@@ -177,13 +182,13 @@ pub extern service Native {
 
 /// How a file is to be saved, `sl_format` in C: which of `FORMATS`, and 0 to 1 for quality.
 @repr(C) @derive(Copy, Eq)
-pub struct FileFormat { pub kind: u32 = 0, pub lossless: u32 = 0, pub quality: f32 = 0.9 }
+pub struct FileFormat { pub kind: u32 = 0, pub lossless: u32 = 0, pub quality: f32 = 0.9, pub hdr: u32 = 0 }
 
 /// One edit as the shader reads it, `sl_recipe` in C. Made by `Edit.recipe`.
 @repr(C)
 pub struct Recipe {
     pub geo: [f32; 6] = [0.0; 6]
-    pub v: [f32; 67] = [0.0; 67]
+    pub v: [f32; 68] = [0.0; 68]
     pub look_amount: f32 = 0.0
     pub look: u32 = 0
     pub mended: u32 = 0

@@ -369,12 +369,14 @@ test "every setting is one step, one undo, and saved exactly" {
         // Placing the rays, just before, has set this one.
         if ix == RAYS_PLACED { edit(mut s, .ResetOne { ix }) }
         let _ = saves(mut s)
+        // HDR starts at its highest.
+        let to = if ix == HDR { 40.0 } else { setting_max(ix) }
         let at = s.step_at()
-        edit(mut s, .Slide { ix, to: setting_max(ix) / 2.0 })
-        edit(mut s, .Settle { ix, to: setting_max(ix) })
+        edit(mut s, .Slide { ix, to: to / 2.0 })
+        edit(mut s, .Settle { ix, to })
         let rows = saves(mut s)
         assert rows.len() == 1 && s.step_at() == at + 1
-        assert Edit.from_text(rows[0].text)?.p[ix] == setting_max(ix)
+        assert Edit.from_text(rows[0].text)?.p[ix] == to
         edit(mut s, .Undo)
         assert s.desk.edit.p[ix] == setting_default(ix) && s.step_at() == at
         edit(mut s, .Redo)

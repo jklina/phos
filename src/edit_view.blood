@@ -468,7 +468,10 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
         if open {
             v.col("in$i", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0, specified: true } }) { mut v =>
                 match i {
-                    0 => for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
+                    0 => {
+                        for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
+                        if s.desk.hdr { adjust(s, mut v, HDR, w) }
+                    }
                     1 => for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }
                     2 => look(s, mut v, w)
                     3 => curve(s, mut v, w)

@@ -25,4 +25,4 @@ uint32_t sl_patch_hold(const uint8_t *rgba, uint32_t w, uint32_t h, const float 
 @class SLHeld;
 SLHeld *sl_hold(uint32_t image, const sl_recipe *r);
 void sl_draw_whole(SLHeld *held, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
-                   BOOL (^stopped)(void), void (^done)(CGImageRef picture, BOOL flat));
+                   BOOL (^stopped)(void), void (^done)(CGImageRef picture, CGImageRef stops, BOOL flat));

@@ -45,6 +45,8 @@ pub struct Desk {
     /// The picture for the image engine, 0 until it's loaded; `rough` while a sharper one is coming.
     pub image: u32 = 0
     pub rough: bool = false
+    /// It has something brighter than white.
+    pub hdr: bool = false
     /// Percent of the original downloaded from iCloud.
     pub percent: Option<u64> = .None
     pub failed: bool = false

@@ -181,7 +181,7 @@ try:
     m.bad("organize_album", "no Phos album", album="Nothing", remove=ids[:1])
 
     opts = json.loads(m.good("editing_options"))
-    ok("67 settings and presets", len(opts["settings_as_min_max_default"]) == 67 and opts["presets"], list(opts["presets"]))
+    ok("68 settings and presets", len(opts["settings_as_min_max_default"]) == 68 and opts["presets"], list(opts["presets"]))
     m.bad("edit_photos", "no setting called", ids=ids[:1], settings={"sparkle": 3})
     m.bad("edit_photos", "from -100 to 100", ids=ids[:1], settings={"contrast": 300})
     m.bad("edit_photos", "past the edge", ids=ids[:1], crop={"x": 0.5, "width": 0.8})

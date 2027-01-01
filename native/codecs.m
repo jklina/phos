@@ -35,9 +35,9 @@ static NSData *exif_block(NSDictionary *exif) {
 }
 
 extern void phos_encode(uint64_t to, const uint8_t *px, size_t len, uint32_t w, uint32_t h, uint64_t stride, const sl_format *f,
-                        const uint8_t *exif, size_t exif_len);
+                        const uint8_t *exif, size_t exif_len, const uint8_t *stops, size_t stops_len, uint32_t stops_w, uint32_t stops_h);
 
-struct job { CGImageRef picture; NSData *exif; sl_format format; NSData *file; };
+struct job { CGImageRef picture, stops; NSData *exif; sl_format format; NSData *file; };
 
 // Blood hands over the file, which is gone when this returns.
 void sl_file_made(uint64_t to, const uint8_t *file, uint64_t len) {
@@ -49,16 +49,19 @@ static void *work(void *arg) {
     @autoreleasepool {
         struct job *j = arg;
         CFDataRef px = CGDataProviderCopyData(CGImageGetDataProvider(j->picture));
+        CFDataRef map = j->stops && j->format.kind == SL_JPEG && j->format.hdr ? CGDataProviderCopyData(CGImageGetDataProvider(j->stops)) : NULL;
         size_t w = CGImageGetWidth(j->picture), h = CGImageGetHeight(j->picture), row = CGImageGetBytesPerRow(j->picture);
         if (px && w && h && (size_t)CFDataGetLength(px) >= row * (h - 1) + w * 4)
-            phos_encode((uintptr_t)j, CFDataGetBytePtr(px), CFDataGetLength(px), (uint32_t)w, (uint32_t)h, row, &j->format, j->exif.bytes, j->exif.length);
+            phos_encode((uintptr_t)j, CFDataGetBytePtr(px), CFDataGetLength(px), (uint32_t)w, (uint32_t)h, row, &j->format, j->exif.bytes, j->exif.length,
+                        map ? CFDataGetBytePtr(map) : NULL, map ? CFDataGetLength(map) : 0, map ? (uint32_t)CGImageGetWidth(j->stops) : 0, map ? (uint32_t)CGImageGetHeight(j->stops) : 0);
+        if (map) CFRelease(map);
         if (px) CFRelease(px);
     }
     return NULL;
 }
 
-NSData *sl_file_of(CGImageRef picture, NSDictionary *exif, sl_format format) {
-    struct job j = {.picture = picture, .exif = exif_block(exif), .format = format};
+NSData *sl_file_of(CGImageRef picture, CGImageRef stops, NSDictionary *exif, sl_format format) {
+    struct job j = {.picture = picture, .stops = stops, .exif = exif_block(exif), .format = format};
     // A thread of its own: those of dispatch queues have too little stack for the encoders.
     pthread_attr_t how;
     pthread_attr_init(&how);

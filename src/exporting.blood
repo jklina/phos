@@ -66,6 +66,7 @@ pub enum ExportMsg {
     Format { ix: u64 }
     Quality { to: f64 }
     Lossless
+    Hdr
     Size { to: Span }
     /// Typing a width, or the long edge of several photos, or a height; and done with that.
     Type { wide: bool, text: str }
@@ -98,6 +99,8 @@ pub struct Outbox {
     pub quality: f64 = 90.0
     /// Only for WebP and JPEG XL.
     pub lossless: bool = false
+    /// JPEGs get what is brighter than white too, for photos that have that. Remembered between runs.
+    pub hdr: bool = true
     /// What is being typed for the size, and whether that is the width.
     pub typing: Option<(bool, str)> = .None
     /// The size from before that, which an emptied field goes back to.
@@ -129,7 +132,7 @@ pub fn Outbox.ext(o: Outbox) -> str { ENDINGS[o.format] }
 pub fn Outbox.exact(o: Outbox) -> bool { o.format == PNG || (o.lossless && o.format >= WEBP) }
 pub fn Outbox.file_format(o: Outbox) -> FileFormat {
     // Also for JPEG and PNG, which take no notice: the preview measures the others with it.
-    FileFormat { kind: o.format.to_u32(), lossless: if o.lossless { 1 } else { 0 }, quality: (o.quality / 100.0).to_f32() }
+    FileFormat { kind: o.format.to_u32(), lossless: if o.lossless { 1 } else { 0 }, quality: (o.quality / 100.0).to_f32(), hdr: if o.hdr { 1 } else { 0 } }
 }
 
 /// A picture's size in pixels as this export makes it.
@@ -233,7 +236,7 @@ pub fn export_error(why: u64) -> str {
 pub fn State.begin_export(mut s: State, move dir: str, move stem: str) {
     if s.out.running || !(s.dialog is .Export) || s.out.keys.is_empty() { return }
     s.end_proof()
-    let o = Outbox { format: s.out.format, span: s.out.span, quality: s.out.quality, lossless: s.out.lossless, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
+    let o = Outbox { format: s.out.format, span: s.out.span, quality: s.out.quality, lossless: s.out.lossless, hdr: s.out.hdr, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
     s.out = move o
     s.menu = .None
     s.todo.push(.SavePrefs)
@@ -303,6 +306,10 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Lossless => {
             s.out.lossless = !s.out.lossless
+            s.prove()
+        }
+        .Hdr => {
+            s.out.hdr = !s.out.hdr
             s.prove()
         }
         .Size { to } => {

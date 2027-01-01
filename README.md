@@ -20,6 +20,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
 - **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
 - **RAW files.** Edits start from what the sensor saw, so blown-out highlights can come back. They have a badge in the library.
+- **HDR.** Photos from phones and RAW files show what is brighter than white, on screens that can. JPEG exports keep that, and look normal everywhere else.
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
 - **Presets.** 16 are built in, and you can import Lightroom `.xmp` presets and `.cube` looks.

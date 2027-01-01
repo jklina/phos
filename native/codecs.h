@@ -6,4 +6,5 @@
 
 // A picture of sl_draw_whole as a file, nil when the format can't hold it. exif: ImageIO's properties of that name,
 // of which the capture date is kept. Takes well under a second even for the largest, so it can't be stopped.
-NSData *sl_file_of(CGImageRef picture, NSDictionary *exif, sl_format format);
+// stops: what sl_draw_whole gives with the picture, for formats that can hold light above white, or NULL.
+NSData *sl_file_of(CGImageRef picture, CGImageRef stops, NSDictionary *exif, sl_format format);

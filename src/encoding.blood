@@ -2,22 +2,32 @@
 namespace phos
 
 /// `px`: rows of `stride` bytes, 4 for each pixel, sRGB. `exif`: a small TIFF file, or empty. The file goes to
-/// `Files.made` with `to`; it is empty if the format can't hold the picture. Needs a stack as large as the main thread's.
+/// `Files.made` with `to`. `stops`, or nothing: a gray picture of how much brighter than white it is, black for not at all and
+/// white for `HDR_STOPS` doublings. It is empty if the format can't hold the picture. Needs a stack as large as the main thread's.
 @export("phos_encode")
-pub fn encode_picture(to: u64, px: [u8], w: u32, h: u32, stride: u64, f: FileFormat, exif: [u8]) {
-    provide { Files } { Files.made(to, provide { std.tasks.PoolTasks } { encoded(px, w, h, stride, f, exif) }) }
+pub fn encode_picture(to: u64, px: [u8], w: u32, h: u32, stride: u64, f: FileFormat, exif: [u8], stops: [u8], stops_w: u32, stops_h: u32) {
+    provide { Files } { Files.made(to, provide { std.tasks.PoolTasks } { encoded(px, w, h, stride, f, exif, stops, stops_w, stops_h) }) }
 }
+
+pub const HDR_STOPS: f64 = 4.0
 
 /// What the encoders hand a file to.
 extern service Files { fn made(to: u64, file: [u8]) = "sl_file_made" }
 
-pub fn encoded(px: [u8], w: u32, h: u32, stride: u64, f: FileFormat, exif: [u8]) -> Vec<u8> needs { std.tasks.Tasks } {
+pub fn encoded(px: [u8], w: u32, h: u32, stride: u64, f: FileFormat, exif: [u8], stops: [u8], stops_w: u32, stops_h: u32) -> Vec<u8> needs { std.tasks.Tasks } {
     let kind = f.kind.to_u64()
     let longest = std.num.max(w, h)
     if w == 0 || h == 0 || longest > most_pixels(kind) { return [] }
     let quality = std.f64.clamp(std.f64.round(f.quality.to_f64() * 100.0), 0.0, 100.0).to_u32()
     let lossless = f.lossless != 0
-    if kind == JPEG { return codecs.jpeg.encode(px, w, h, stride, quality, exif) }
+    if kind == JPEG {
+        let file = codecs.jpeg.encode(px, w, h, stride, quality, exif)
+        let most: u8 = 0
+        for i in 0..stops_w.to_u64() * stops_h.to_u64() { most = std.num.max(most, stops[i * 4]) }
+        // Less than a tenth of a stop can't be seen.
+        if most < 7 { return file }
+        return codecs.gain.join(file, codecs.jpeg.encode(stops, stops_w, stops_h, stops_w.to_u64() * 4, std.num.max(quality, 85), []), HDR_STOPS, most.to_f64() / 255.0 * HDR_STOPS)
+    }
     if kind == PNG { return codecs.png.encode(px, w, h, stride, exif) }
     if kind == WEBP && lossless { return codecs.vp8l.encode(px, w, h, stride, exif) }
     if kind == WEBP { return codecs.vp8.encode(px, w, h, stride, quality, exif) }

@@ -11,6 +11,7 @@
 #include "phos.h"
 #import "render.h"
 #import "depth.h"
+#import "hdr.h"
 #import "shared.h"
 
 #define CURVE_STEPS 1024
@@ -25,7 +26,13 @@ typedef struct {
     float air[3];
     float sun[6];    // the photo's own light, from sl_light_find
     uint32_t raw;    // 1 for a photo with more than white in it
+    uint32_t made;   // what to draw: MADE_*
+    uint32_t gain;   // 1 when there is a map of what is brighter than white
+    float fit;       // how much of that the screen can show, 0-1
 } job;
+
+// The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS.
+enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS };
 
 static NSString *const SHADER = @R"MSL(
 #include <metal_stdlib>
@@ -40,6 +47,7 @@ struct Job {
     float fog, fog_start, lamp, lamp_warm, spread, lamp_depth, lamp_x, lamp_y;
     float cloud, cloud_height;
     float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed, rays_shadows;
+    float hdr;
     float look_amount;
     uint look;
     uint mended;
@@ -49,7 +57,8 @@ struct Job {
     uint depth;
     float air[3];
     float sun[6];
-    uint raw;
+    uint raw, made, gain;
+    float fit;
 };
 
 constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
@@ -237,6 +246,7 @@ kernel void develop(texture2d<float> img [[texture(0)]],
                     texture2d<float, access::write> out [[texture(2)]],
                     texture2d<float> depth [[texture(3)]],
                     texture2d<float> shape [[texture(4)]],
+                    texture2d<float> gain_map [[texture(5)]],
                     constant Job &j [[buffer(0)]],
                     constant float *curve [[buffer(1)]],
                     device const packed_float3 *line [[buffer(2)]],
@@ -370,11 +380,22 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     float3 inv = 1 - clamp(c, 0., 1.);
     c += j.blacks * .18 * inv * inv * inv;
     // 11. Soft highlight edge
-    float3 soft = 1 - exp(-(c - .8) * 5) * .2, high = step(.8, c);
+    float3 soft = 1 - exp(-(c - .8) * 5) * .2, high = step(.8, c), full = c;
     // A RAW photo goes up to 1.2: it ends there, about as macOS would have ended it.
     if (j.raw) c = mix(c, min(.8 + (soft - .8) / (1 - exp(-2.)), 1.), high);
     c = mix(c, soft, high * clamp(j.exposure, 0., 1.));
     c = clamp(c, 0., 1.);
+    // 11b. What a screen for normal brightness has to leave out, in stops
+    float stops = 0;
+    if (j.made > 0) {
+        if (j.raw) stops = clamp(2.2 * log2(max3(full.r, full.g, full.b) / max(max3(c.r, c.g, c.b), .01)), 0., 3.);
+        else if (j.gain) {
+            stops = gain_map.sample(smp, uv).r;
+            // Where a lamp was taken out of the photo its light goes too.
+            if (j.mended) stops *= smoothstep(.45, .8, max3(source.r, source.g, source.b));
+        }
+        stops *= j.hdr;
+    }
     // 12. Contrast
     c = j.contrast > 0 ? mix(c, c * c * (3 - 2 * c), j.contrast) : mix(c, .5 + (c - .5) * .55, -j.contrast);
     // 13. Curve
@@ -422,7 +443,10 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         float cells = longest / 1300, step = max(length(gx * size) / j.w, length(gy * size) / j.h) / cells;
         c += (grain_at(uv * size / cells - .5) - .5) * j.grain * .24 / max(step, 1.) * (1 - abs(g * 2 - 1) * .6);
     }
-    out.write(float4(clamp(c, 0., 1.), 1), gid);
+    c = clamp(c, 0., 1.);
+    if (j.made == 1) out.write(float4(c * (exp2(stops * j.fit / 2.2) - 1), 0), gid);
+    else if (j.made == 2) out.write(float4(float3(stops / 4), 1), gid);  // HDR_STOPS
+    else out.write(float4(c, 1), gid);
 }
 
 // The part of the photo at `at` (x, y, w, h, 0-1) at the size of out, whatever its shape.
@@ -500,11 +524,12 @@ kernel void mend(texture2d<float> patch [[texture(0)]],
 // A photo, the depth its file came with, and what was made of it once something needed it.
 enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
 // fixed: with its patches, or nil when there are none or they are in tex itself. turn: counts the changes of those.
-@interface SLPhoto : NSObject { @public id<MTLTexture> tex, fixed; NSArray<NSNumber *> *patches; int turn; float *given; SLDepth *map; int depth; BOOL raw; }
+@interface SLPhoto : NSObject { @public id<MTLTexture> tex, fixed; NSArray<NSNumber *> *patches; int turn; float *given; SLDepth *map; int depth; BOOL raw; id<MTLTexture> gain; float stops; }
 @end
 @implementation SLPhoto
 - (void)dealloc { free(given); }
 @end
+// raw and gain: what it has above white, see hdr.h; stops: how far that goes, 0 for nothing.
 
 @interface SLHeld : NSObject { @public SLPhoto *img; SLLook *look; }
 @end
@@ -687,12 +712,24 @@ static uint32_t load_raw(NSData *file, CGImageSourceRef src, uint32_t edge, sl_l
     SLPhoto *p = image ? held(image, SLPhoto.class) : nil;
     if (!p) return 0;
     p->raw = YES;
+    p->stops = 2;  // few reach the 3 the shader allows
     p->given = sl_depth_given(src, CGImageSourceGetPrimaryImageIndex(src), (double)w / h);
     if (out) *out = (sl_loaded){w, h, smaller};
     return image;
 }
 
-static uint32_t load_plain(CGImageSourceRef src, uint32_t edge, sl_loaded *out) {
+static void add_gain(SLPhoto *p, NSData *file, CGImageSourceRef src, size_t ix, CGImageRef img) {
+    uint32_t w, h;
+    float most;
+    __fp16 *stops = sl_hdr_read(file, src, ix, img, &w, &h, &most);
+    id<MTLTexture> t = stops ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatR16Float, w, h, MTLTextureUsageShaderRead)] : nil;
+    [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:stops bytesPerRow:(NSUInteger)w * 2];
+    free(stops);
+    if (t) { p->gain = t; p->stops = most; }
+}
+
+// hdr: also what it has above white.
+static uint32_t load_plain(NSData *file, CGImageSourceRef src, uint32_t edge, BOOL hdr, sl_loaded *out) {
     size_t ix = CGImageSourceGetPrimaryImageIndex(src);
     // Also at full size: this turns the photo upright.
     CGImageRef img = CGImageSourceCreateThumbnailAtIndex(src, ix, (__bridge CFDictionaryRef)@{
@@ -709,6 +746,7 @@ static uint32_t load_plain(CGImageSourceRef src, uint32_t edge, sl_loaded *out) 
     uint32_t image = sl_image_adopt(img);
     SLPhoto *p = image ? held(image, SLPhoto.class) : nil;
     if (p) p->given = sl_depth_given(src, ix, (double)CGImageGetWidth(img) / CGImageGetHeight(img));
+    if (p && hdr) add_gain(p, file, src, ix, img);
     CGImageRelease(img);
     return image;
 }
@@ -717,13 +755,18 @@ uint32_t sl_image_load(NSData *file, uint32_t edge, BOOL camera, sl_loaded *out)
     CGImageSourceRef src = file ? CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL) : NULL;
     if (!src) return 0;
     uint32_t image = !camera && sl_raw_is(src) ? load_raw(file, src, edge, out) : 0;
-    if (!image) image = load_plain(src, edge, out);  // also for a camera macOS doesn't know
+    if (!image) image = load_plain(file, src, edge, !camera, out);  // also for a camera macOS doesn't know
     CFRelease(src);
     return image;
 }
 
 uint32_t sl_image_file(const uint8_t *path, uint64_t len, uint32_t edge, uint32_t camera) {
     @autoreleasepool { return sl_image_load([NSData dataWithContentsOfFile:sl_text_of(path, len)], edge, camera, NULL); }
+}
+
+uint32_t sl_image_hdr(uint32_t image) {
+    SLPhoto *p = g_held ? held(image, SLPhoto.class) : nil;
+    return p && p->stops > 0;
 }
 
 void sl_image_drop(uint32_t image) { if (g_held) drop(image); }
@@ -974,10 +1017,11 @@ static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->men
 
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
-// Adds the drawing of one part of a w by h picture to cb. `to` is the size of the part.
-static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, BOOL raw, SLDepth *map, SLLook *l, const sl_recipe *r, const float *curve,
+// Adds the drawing of one part of a w by h picture to cb. `to` is the size of the part. made: MADE_*; fit: see job.
+static void encode(id<MTLCommandBuffer> cb, uint32_t made, float fit, SLPhoto *p, SLDepth *map, SLLook *l, const sl_recipe *r, const float *curve,
                    uint32_t w, uint32_t h, uint32_t x, uint32_t y, id<MTLTexture> to) {
-    job j = { .r = *r, .w = w, .h = h, .x = x, .y = y, .raw = raw };
+    job j = { .r = *r, .w = w, .h = h, .x = x, .y = y, .raw = p->raw, .made = made, .gain = p->gain != nil, .fit = fit };
+    id<MTLTexture> img = picture_of(p, r);
     if (l) {
         memcpy(j.look_min, l->range, sizeof j.look_min);
         memcpy(j.look_max, l->range + 3, sizeof j.look_max);
@@ -994,6 +1038,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> img, BOOL raw, SLDept
     [e setTexture:to atIndex:2];
     [e setTexture:map ? map->map : img atIndex:3];
     [e setTexture:map ? map->shape : img atIndex:4];
+    [e setTexture:p->gain ?: img atIndex:5];
     [e setBytes:&j length:sizeof j atIndex:0];
     [e setBytes:curve length:CURVE_STEPS * sizeof(float) atIndex:1];
     [e setBuffer:l && l->line ? l->line : g_no_line offset:0 atIndex:2];
@@ -1010,7 +1055,7 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA8Unorm, part->w, part->h, MTLTextureUsageShaderWrite)] : nil;
         if (!to) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, picture_of(img, r), img->raw, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, to);
+        encode(cb, MADE_PICTURE, 0, img, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, to);
         if (!ran(cb)) return 0;
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
         [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
@@ -1020,20 +1065,28 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
 
 // Three surfaces take turns in each slot, so none is drawn into while the window shows it.
 typedef struct { IOSurfaceRef surf[3]; __strong id<MTLTexture> tex[3]; int last; } swap_set;
-static swap_set g_swaps[6];  // 2 is for the first screen, the last three for the export dialog
+static swap_set g_swaps[7];  // 2 is for the first screen, 3 to 5 for the export dialog, 6 for light above white
 
 static BOOL size_set(swap_set *s, uint32_t w, uint32_t h) {
+    BOOL half = s == &g_swaps[6];
+    uint32_t each = half ? 8 : 4;
     if (s->tex[0].width == w && s->tex[0].height == h) return YES;
     for (int i = 0; i < 3; i++) {
         s->tex[i] = nil;
         if (s->surf[i]) CFRelease(s->surf[i]);  // the window keeps its own hold on the one it shows
         s->surf[i] = IOSurfaceCreate((__bridge CFDictionaryRef)@{
-            (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4,
-            (id)kIOSurfaceBytesPerRow: @(IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)w * 4)),
-            (id)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA),
+            (id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @(each),
+            (id)kIOSurfaceBytesPerRow: @(IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)w * each)),
+            (id)kIOSurfacePixelFormat: @(half ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA),
         });
         if (!s->surf[i]) { s->tex[0] = nil; return NO; }  // the next call starts over
-        s->tex[i] = [g_dev newTextureWithDescriptor:flat(MTLPixelFormatBGRA8Unorm, w, h, MTLTextureUsageShaderWrite) iosurface:s->surf[i] plane:0];
+        if (half) {
+            CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+            CFPropertyListRef as = CGColorSpaceCopyPropertyList(space);
+            if (as) { IOSurfaceSetValue(s->surf[i], kIOSurfaceColorSpace, as); CFRelease(as); }
+            CGColorSpaceRelease(space);
+        }
+        s->tex[i] = [g_dev newTextureWithDescriptor:flat(half ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm, w, h, MTLTextureUsageShaderWrite) iosurface:s->surf[i] plane:0];
         if (!s->tex[i]) { s->tex[0] = nil; return NO; }
     }
     return YES;
@@ -1056,13 +1109,38 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
         int ix = free_one(s);
         if (ix < 0) return 0;
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, picture_of(img, r), img->raw, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
+        encode(cb, MADE_PICTURE, 0, img, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
         if (!ran(cb)) return 0;  // done before the window reads it from another queue
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
         s->last = ix;
         return (uint64_t)(uintptr_t)s->surf[ix];
     }
 }
+
+uint32_t sl_glow(uint64_t host, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
+                 uint32_t w, uint32_t h, const sl_part *part, float room, float left, float top, float wide, float high) {
+    if (curve_len != CURVE_STEPS || !w || !h || !part->w || !part->h || part->w > MAX_SIDE || part->h > MAX_SIDE || !ready()) return 0;
+    @autoreleasepool {
+        SLPhoto *img = held(image, SLPhoto.class);
+        swap_set *s = &g_swaps[6];
+        if (!img || !(img->stops > 0) || !size_set(s, part->w, part->h)) return 0;
+        int ix = free_one(s);
+        if (ix < 0) return 0;
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        encode(cb, MADE_LIGHT, MIN(1, room / img->stops), img, map_of(img), look_of(r), r, curve, w, h, part->x, part->y, s->tex[ix]);
+        if (!ran(cb)) return 0;
+        s->last = ix;
+        sl_hdr_lay(host, s->surf[ix], CGRectMake(left, top, wide, high));
+        return 1;
+    }
+}
+
+void sl_glow_off(void) {
+    sl_hdr_lay(0, NULL, CGRectZero);
+    sl_surface_drop(6);
+}
+
+float sl_glow_room(uint64_t host) { return sl_hdr_room(host); }
 
 #define WAVES 21
 
@@ -1108,7 +1186,7 @@ uint64_t sl_eclipse(uint32_t w, uint32_t h, float turn) {
 }
 
 void sl_surface_drop(uint32_t slot) {
-    if (slot > 5) return;
+    if (slot > 6) return;
     swap_set *s = &g_swaps[slot];
     for (int i = 0; i < 3; i++) {
         s->tex[i] = nil;
@@ -1121,7 +1199,7 @@ void sl_surface_drop(uint32_t slot) {
 
 static void free_pixels(void *info, const void *data, size_t size) { free((void *)data); }
 
-static CGImageRef draw_strips(id<MTLTexture> img, BOOL raw, SLDepth *map, SLLook *l, const sl_recipe *r, const float *curve,
+static CGImageRef draw_strips(uint32_t made, SLPhoto *img, SLDepth *map, SLLook *l, const sl_recipe *r, const float *curve,
                               uint32_t w, uint32_t h, BOOL (^stopped)(void)) {
     size_t row = (size_t)w * 4;
     uint8_t *px = malloc(row * h);
@@ -1129,7 +1207,7 @@ static CGImageRef draw_strips(id<MTLTexture> img, BOOL raw, SLDepth *map, SLLook
     BOOL ok = to != nil;
     for (uint32_t y = 0; ok && y < h; y += STRIP) {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode(cb, img, raw, map, l, r, curve, w, h, 0, y, to);
+        encode(cb, made, 0, img, map, l, r, curve, w, h, 0, y, to);
         ok = ran(cb) && !stopped();
         if (ok) [to getBytes:px + row * y bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, MIN(h - y, STRIP)) mipmapLevel:0];
     }
@@ -1163,7 +1241,7 @@ SLHeld *sl_hold(uint32_t image, const sl_recipe *r) {
 }
 
 void sl_draw_whole(SLHeld *held, const sl_recipe *r, const float *curve, uint64_t curve_len, uint32_t w, uint32_t h,
-                   BOOL (^stopped)(void), void (^done)(CGImageRef, BOOL)) {
+                   BOOL (^stopped)(void), void (^done)(CGImageRef, CGImageRef, BOOL)) {
     static dispatch_once_t once;
     static dispatch_queue_t q;
     dispatch_once(&once, ^{ q = sl_queue("phos.export", QOS_CLASS_USER_INITIATED); });
@@ -1174,10 +1252,13 @@ void sl_draw_whole(SLHeld *held, const sl_recipe *r, const float *curve, uint64_
         @autoreleasepool {
             SLPhoto *img = held->img;
             SLDepth *map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: keep_map(img) : nil;
-            CGImageRef out = img && fits ? draw_strips(picture_of(img, &recipe), img->raw, map, held->look, &recipe, steps.bytes, w, h, stopped) : NULL;
+            CGImageRef out = img && fits ? draw_strips(MADE_PICTURE, img, map, held->look, &recipe, steps.bytes, w, h, stopped) : NULL;
+            // Half the size is enough, as in the files of phones.
+            CGImageRef stops = out && img->stops > 0 && recipe.v[67] > 0 ? draw_strips(MADE_STOPS, img, map, held->look, &recipe, steps.bytes, (w + 1) / 2, (h + 1) / 2, stopped) : NULL;
             img = held->img = nil;  // hundreds of megabytes, not needed while the file is made
-            done(out, !map && wants_depth(&recipe));
+            done(out, stops, !map && wants_depth(&recipe));
             if (out) CGImageRelease(out);
+            if (stops) CGImageRelease(stops);
         }
     });
 }

@@ -274,7 +274,7 @@ test "an edit made while the export dialog is open is in the preview" {
 // ---- the files ----
 
 /// Waits for the next export result of `run`.
-priv fn wait_for(run: u32) -> NativeEvent needs { Native, std.sys.Clock } {
+fn wait_for(run: u32) -> NativeEvent needs { Native, std.sys.Clock } {
     let ev = NativeEvent {}
     for _ in 0u32..2000u32 {
         while Native.next_event(mut ev) == 1 { if ev.status == run && ev.kind >= EV_EXPORT_READY { return ev } }

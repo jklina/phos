@@ -2,7 +2,7 @@ namespace phos
 
 priv fn made(kind: u64, lossless: u32, w: u32, h: u32) -> Vec<u8> needs { std.tasks.Tasks } {
     let px: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 200u8)
-    encoded(px, w, h, w.to_u64() * 4, FileFormat { kind: kind.to_u32(), lossless, quality: 0.9 }, [])
+    encoded(px, w, h, w.to_u64() * 4, FileFormat { kind: kind.to_u32(), lossless, quality: 0.9 }, [], [], 0, 0)
 }
 
 test "each format gets its own kind of file" {

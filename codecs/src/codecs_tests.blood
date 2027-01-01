@@ -183,3 +183,19 @@ test "Lossless JPEG XL is the same with any number of cores" {
     let many = provide { std.tasks.PoolTasks } { codecs.jxl.encode(px, 600, 530, 2400, codecs.jxl.LOSSLESS, []) }
     assert one == many
 }
+
+test "a gain map goes behind the picture, which stays as it was" {
+    provide { std.tasks.PoolTasks } {
+        let px: Vec<u8> = []
+        for i in 0..64u64 * 64 * 4 { px.push((i % 251).to_u8()) }
+        let base = codecs.jpeg.encode(px, 64, 64, 256, 90, b"II*\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+        let map = codecs.jpeg.encode(px, 32, 32, 256, 90, [])
+        let file = codecs.gain.join(base, map, 4.0, 1.5)
+        // JFIF is 18 bytes after the first two, Exif 24 here.
+        assert file[0..44] == base[0..44] && file[file.len() - map.len() + 2..] == map[2..]
+        let rest = base.len() - 44
+        let found = false
+        for at in 44..file.len() - rest { if file[at] == 0xff && file[at + 1] == 0xdb && file[at..at + rest] == base[44..] { found = true } }
+        assert found
+    }
+}
