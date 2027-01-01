@@ -281,6 +281,8 @@ pub enum Msg {
     AiUndoAll
     /// Makes a file of the open photo, for the share sheet of iOS.
     Share
+    /// What only the touch screens have.
+    Hand { do: HandMsg }
     Ask { dialog: Dialog }
     AlbumName { text: str }
     AlbumCreate
@@ -326,6 +328,7 @@ pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: st
 pub struct State {
     /// Runs on an iPhone or iPad: another layout, and only what `touch_view.blood` offers.
     pub touch: bool = false
+    pub hand: Hand = Hand {}
     pub access: Access = .NotAsked
     pub todo: Vec<Todo> = []
     /// Photos read so far; above 0 only when reading takes long enough to show.
@@ -488,7 +491,7 @@ pub fn State.main_w(s: State) -> f32 {
 }
 pub fn State.grid_w(s: State) -> f32 { std.num.max(0.0, s.main_w() - 2.0 * PAD) }
 pub fn State.grid_h(s: State) -> f32 {
-    if s.touch { return std.num.max(0.0, s.win.h - TOP_H - SHELF_H) }
+    if s.touch { return std.num.max(0.0, s.win.h - TOP_H - SHELF_H - s.sift_h()) }
     let note = if s.note().is_empty() { 0.0 } else { NOTE_H }
     std.num.max(0.0, s.win.h - TOP_H - HEAD_H - note)
 }
@@ -1389,6 +1392,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AiUndo { n } => s.undo_act(n)
         .AiUndoAll => s.undo_acts()
         .Share => s.share()
+        .Hand { do } => s.on_hand(do, mut cmds)
         .Ask { dialog } => s.open_dialog(dialog, mut cmds)
         .AlbumName { text } => {
             s.album_name = move text
@@ -1412,6 +1416,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Go { to } => s.go(to)
         .OpenIn { key } => if !is_shot(key) {
             s.only(key)
+            s.hand.tool = .View
             s.go(.Edit)
         }
         .Edit { do } => s.on_edit(move do, mut cmds)
@@ -1484,8 +1489,10 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
         let (a, b) = s.film_seen(0.0)
         let (first, end) = s.film_seen(s.film_w().to_f64())
         if s.touch {
-            // No filmstrip there, but a swipe shows the photos next to it.
+            // A swipe shows the photos next to it, so these are larger than in the filmstrip.
             if s.index(s.active) is .Some(i) { for k in std.num.max(i, 1) - 1..std.num.min(i + 2, s.shown.len()) { if k != i { out.push(want(s, s.shown[k], 248.0, 220.0, scale)) } } }
+            if !s.film_shown() { return out }
+            for i in first..end { if !(out.any { x => x.key == s.shown[i] }) { out.push(want(s, s.shown[i], s.grid.ratios[i] * FILM_THUMB, FILM_THUMB, scale)) } }
             return out
         }
         for (from, to) in [(a, b), (b, end), (first, a)] {

@@ -67,7 +67,7 @@ pub fn phos_ios_event(phone: u64, kind: u32, mods: u32, a: i32, b: i32, now: u64
 @export("phos_ios_holds")
 pub fn phos_ios_holds(phone: u64, x: f32, y: f32) -> u32 {
     let .Some(p) = std.hot.try_box_take<Phone>(phone) else { return 0 }
-    let out: u32 = if p.s.holds(x, y) { 1 } else if p.s.screen is .Edit { 2 } else { 0 }
+    let out = p.s.finger(x, y)
     provide { std.sys.SystemFs } { put_back(phone, move p) }
     out
 }

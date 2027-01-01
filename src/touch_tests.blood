@@ -30,6 +30,8 @@ test "the adjustments are beside the photo where there is room, and under it els
     let tall = photo_open(402.0, 778.0)
     assert tall.stage_size().w == 402.0 && tall.stage_size().h == 778.0 - TOP_H - tall.sheet_h()
     let wide = photo_open(834.0, 1150.0)
+    assert !wide.beside() && wide.stage_size().w == 834.0
+    tell(mut wide, .Hand { do: .Use { tool: .Adjust } })
     assert wide.beside() && wide.stage_size().w == 834.0 - SHEET_W && wide.stage_size().h == 1150.0 - TOP_H
 }
 
@@ -53,21 +55,131 @@ test "a swipe shows the next photo, but not while the lamp can be dragged" {
     swipe(mut s, 120.0, 100.0)
     assert s.desk.key == was
     s.desk.image = 1
+    tell(mut s, .Hand { do: .Use { tool: .Adjust } })
     edit(mut s, .Only { ix: 8 })
     assert s.lamp_spot(LAMP_X) is .Some(_)
     swipe(mut s, 390.0, 250.0)
     assert s.desk.key == was
 }
 
-test "a finger takes hold at once only where nothing scrolls" {
+/// The photo is open, with `tool` under it.
+priv fn at_work(tool: Tool) -> State {
     let s = photo_open(402.0, 778.0)
-    let below = TOP_H + s.stage_size().h + SHEET_TABS_H + 20.0
-    assert !s.holds(200.0, 200.0) && !s.holds(200.0, below)
+    s.presets = built_in()
+    tell(mut s, .Hand { do: .Use { tool } })
+    s
+}
+
+priv fn turn(mut s: State, by: f32) { for (kind, dx) in [(ui.DragKind.Start, 0.0f32), (ui.DragKind.Move, by / 2.0), (ui.DragKind.End, by)] { tell(mut s, .Hand { do: .Turn { kind, dx } }) } }
+
+test "a finger takes hold at once only where nothing scrolls" {
+    let s = at_work(.Adjust)
+    let below = TOP_H + s.stage_size().h
+    assert s.finger(200.0, 200.0) == 2 && s.finger(200.0, below + DIAL_TOP + 20.0) == 1
+    // The buttons of the dial are tapped, and the strips under it scroll.
+    assert s.finger(20.0, below + DIAL_TOP + 20.0) == 0 && s.finger(200.0, below + DIAL_TOP + DIAL_H + 20.0) == 0
     edit(mut s, .Only { ix: 3 })
-    assert s.tab() == 3 && s.holds(200.0, below) && !s.holds(200.0, 200.0)
+    assert s.tab() == 3 && s.finger(200.0, TOP_H + s.stage_size().h + 40.0) == 1 && s.finger(200.0, 200.0) != 1
     edit(mut s, .Crop)
-    assert s.holds(200.0, 200.0) && !s.holds(200.0, below)
-    assert !on_phone(402.0, 778.0).holds(200.0, 200.0)
+    assert s.finger(200.0, 200.0) == 1 && s.finger(200.0, TOP_H + s.stage_size().h + DIAL_TOP + 20.0) == 1
+    assert on_phone(402.0, 778.0).finger(200.0, 200.0) == 0
+    let looking = photo_open(402.0, 778.0)
+    assert looking.finger(200.0, 200.0) == 2 && looking.finger(200.0, TOP_H + looking.stage_size().h + RATE_H + 30.0) == 0
+}
+
+test "the dial turns the chosen setting, and one turn is one step to undo" {
+    let s = at_work(.Adjust)
+    tell(mut s, .Hand { do: .Take { ix: SHADOWS } })
+    let steps = s.desk.steps.len()
+    // To the left is more.
+    turn(mut s, -DIAL_SPAN / 4.0)
+    assert s.desk.edit.p[SHADOWS] == 50.0 && !s.hand.turning && s.desk.steps.len() == steps + 1
+    tell(mut s, .Hand { do: .Step { up: true } })
+    assert s.desk.edit.p[SHADOWS] == 51.0
+    turn(mut s, DIAL_SPAN * 3.0)
+    assert s.desk.edit.p[SHADOWS] == setting_min(SHADOWS)
+    tell(mut s, .Hand { do: .Reset })
+    assert s.desk.edit.p[SHADOWS] == 0.0
+}
+
+test "another section puts its first setting on the dial" {
+    let s = at_work(.Adjust)
+    tell(mut s, .Hand { do: .Take { ix: SHADOWS } })
+    tell(mut s, .Hand { do: .Section { ix: 1 } })
+    assert s.knob() == Knob.Setting { ix: TEMP }
+    tell(mut s, .Hand { do: .Section { ix: 4 } })
+    let before = s.sheet_h()
+    edit(mut s, .Mix { ix: 2 })
+    assert s.knob() == Knob.Setting { ix: MIXER + 6 } && s.sheet_h() == before
+    tell(mut s, .Hand { do: .Section { ix: 3 } })
+    assert s.knob() is .None
+    for (_, ix) in PARTS {
+        tell(mut s, .Hand { do: .Section { ix } })
+        assert s.tab() == ix && (ix == 3 || !s.settings().is_empty()) && s.stage_size().h > 300.0
+    }
+}
+
+test "a preset goes on with a tap, the dial has its strength, and none takes it off" {
+    let s = at_work(.Presets)
+    edit(mut s, .Crop)
+    edit(mut s, .Turn)
+    edit(mut s, .CropEnd { keep: true })
+    assert s.knob() is .None
+    tell(mut s, .Hand { do: .Wear { id: GOLDEN_HOUR } })
+    assert s.worn() is .Some(i) && s.presets[i].name == "Golden Hour" && s.knob() is .Strength && s.desk.edit.p[TEMP] == 32.0
+    turn(mut s, DIAL_SPAN / 2.0)
+    assert s.desk.edit.strength == 50.0 && s.desk.edit.p[TEMP] == 16.0 && s.worn() is .Some(_)
+    tell(mut s, .Hand { do: .Wear { id: GOLDEN_HOUR } })
+    assert s.desk.edit.strength == 50.0
+    // What was changed by hand isn't lost to the dial.
+    edit(mut s, .Settle { ix: TEMP, to: 5.0 })
+    assert s.worn() is .None && s.knob() is .None
+    tell(mut s, .Hand { do: .Wear { id: 0 } })
+    assert s.desk.edit.p[TEMP] == 0.0 && s.desk.edit.preset.is_empty() && s.desk.edit.rot != 0
+}
+
+test "every preset is known again after it was saved" {
+    let s = at_work(.Presets)
+    for p in built_in() {
+        tell(mut s, .Hand { do: .Wear { id: p.id } })
+        turn(mut s, DIAL_SPAN * 0.37)
+        try { s.desk.edit = Edit.from_text(s.desk.edit.to_text())? } catch { _ => assert false }
+        assert s.worn() is .Some(i) && s.presets[i].id == p.id
+    }
+}
+
+test "a strip stops at its ends and shows what was chosen" {
+    let s = at_work(.Adjust)
+    tell(mut s, .Hand { do: .Strip { which: .Sections, dx: -50.0 } })
+    assert s.hand.at[1] == 0.0
+    tell(mut s, .Hand { do: .Strip { which: .Sections, dx: 5000.0 } })
+    let (first, end, x) = s.strip_seen(.Sections)
+    assert first > 0 && end == PARTS.len() && x <= 0.0
+    tell(mut s, .Hand { do: .Section { ix: 0 } })
+    assert s.hand.at[1] == 0.0
+}
+
+test "stars and flags go to the open photo" {
+    let s = photo_open(402.0, 778.0)
+    tell(mut s, .Star { key: 10, n: 4 })
+    tell(mut s, .FlipFlag { flag: .Pick })
+    assert s.mark(10).rating == 4 && s.mark(10).flag is .Pick && s.mark(9).rating == 0
+}
+
+test "a narrow photo shows the marks that fit, stars and flag first" {
+    let m = Mark { rating: 4, flag: .Pick }
+    assert marks_shown(200.0, m, true, true) == (true, true, true, true)
+    assert marks_shown(89.0, m, true, true) == (true, true, true, false)
+    assert marks_shown(50.0, Mark {}, false, true) == (false, false, false, true)
+}
+
+test "the filters take room from the photos, but not on the pages of events and albums" {
+    let s = on_phone(402.0, 778.0)
+    let h = s.grid_h()
+    tell(mut s, .Hand { do: .Sift })
+    assert s.grid_h() == h - SIFT_H
+    tell(mut s, .Show { source: .Albums })
+    assert s.grid_h() == h
 }
 
 test "sharing makes one file without a dialog, and says when it couldn't" {

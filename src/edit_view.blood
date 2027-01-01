@@ -106,7 +106,7 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             if s.screen is .Presets { tag(mut v, "l", if s.shelf.original { "Original" } else if s.preset_ix(s.shelf.chosen) is .Some(i) { s.presets[i].name } else { "" }) } else if s.comparing() { tag(mut v, "l", "Before") } else if s.desk.original && !s.cropping() { tag(mut v, "l", "Original") } else { v.space() }
             if s.comparing() { tag(mut v, "r", "After") }
         }
-        if s.shown_percent() is .Some(n) {
+        if s.shown_percent() is .Some(n) && (!s.touch || s.zoomed()) {
             v.row("percent", ui.Box { justify: .End, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", "$n%")
                 v.describe_label("Shown at $n% of actual size")

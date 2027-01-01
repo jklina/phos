@@ -1144,7 +1144,7 @@ const TILES_NS: u64 = 6_000_000
 
 /// Draws the tiles in view that are out of date. True when some are left.
 priv fn paint_tiles(mut win: ui.Window, mut next: Turn, mut s: State, mut slots: Vec<TileSlot>, mut l: Looks, mut d: Disk, scale: f32) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
-    if !(s.screen is .Presets) || s.desk.image == 0 { return false }
+    if !(s.screen is .Presets || s.trying()) || s.desk.image == 0 { return false }
     let .Some(a) = s.asset(s.desk.key) else { return false }
     let start = std.perf.now_ns()
     let seen = s.tiles_seen()
@@ -1164,7 +1164,7 @@ priv fn paint_tiles(mut win: ui.Window, mut next: Turn, mut s: State, mut slots:
             slots[at].of = .None
         }
         let w = (s.tile_w() * scale).to_u32()
-        let h = std.num.max((s.shelf.tile_h * scale).to_u32(), 1)
+        let h = std.num.max((s.tile_h() * scale).to_u32(), 1)
         let edit = s.tile_edit(ix)
         let look = l.ready(mut d, s.desk.image, edit, true)
         let depth = edit.wants_depth() && Native.depth_want(s.desk.image, 1) == DEPTH_READY

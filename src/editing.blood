@@ -204,7 +204,7 @@ priv fn State.has_step(s: State, at: u64, later: bool) -> bool {
 
 /// Records the open photo's edit as a new step when it changed. While cropping, everything waits
 /// for Done and becomes one step.
-priv fn State.commit(mut s: State, label: str) {
+fn State.commit(mut s: State, label: str) {
     if s.cropping() || s.desk.key == 0 { return }
     let edit = s.desk.edit.clone()
     let _ = s.record([s.desk.key], label, [edit])
@@ -628,7 +628,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
 /// Where the handle of the lamp (`LAMP_X`) or of the rays (`RAYS_X`) is on the visible part of the photo,
 /// in points. Shown while its section is open. One outside the photo is shown at its edge.
 pub fn State.lamp_spot(s: State, ix: u64) -> Option<(f32, f32)> {
-    if !(s.screen is .Edit) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.desk.original || s.desk.image == 0 { return .None }
+    if !(s.screen is .Edit) || (s.touch && !(s.hand.tool is .Adjust)) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.desk.original || s.desk.image == 0 { return .None }
     let .Some(a) = s.asset(s.desk.key) else { return .None }
     if ix == RAYS_X && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .None { return .None }
     let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.value_of(ix) / 100.0, s.value_of(ix + 1) / 100.0)

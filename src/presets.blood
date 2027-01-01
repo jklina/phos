@@ -135,7 +135,12 @@ pub fn State.folders(s: State) -> Vec<Folder> {
     out
 }
 
-pub fn State.tile_w(s: State) -> f32 { std.f32.floor((s.panel_w() - 32.0 - TILE_GAP) / 2.0) }
+pub fn State.tile_w(s: State) -> f32 {
+    if s.touch { return s.preset_size().w }
+    std.f32.floor((s.panel_w() - 32.0 - TILE_GAP) / 2.0)
+}
+/// How high the picture of a preset is.
+pub fn State.tile_h(s: State) -> f32 { if s.touch { s.preset_size().h } else { s.shelf.tile_h } }
 pub fn State.shelf_h(s: State) -> f32 { std.num.max(0.0, s.win.h - TOP_H - SHELF_TOP) }
 /// Above the list: its title, Import and the menu.
 pub const SHELF_TOP: f32 = 112.0
@@ -191,6 +196,7 @@ pub fn State.shelf_seen(s: State) -> (u64, u64) {
 
 /// The presets whose tiles are in view.
 pub fn State.tiles_seen(s: State) -> Vec<u64> {
+    if s.touch { return s.presets_seen() }
     let out: Vec<u64> = []
     if !(s.screen is .Presets) { return out }
     let (first, end) = s.shelf_seen()
