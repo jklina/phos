@@ -51,7 +51,7 @@ if [ -z "$id" ]; then
 fi
 xcrun simctl bootstatus "$id" -b >/dev/null
 # Xcode 27 shows simulators in Device Hub, earlier ones in Simulator.
-apps=$(xcode-select -p)/Applications
-if [ -d "$apps/Simulator.app" ]; then open "$apps/Simulator.app" --args -CurrentDeviceUDID "$id"; else open "$apps/DeviceHub.app"; fi
+xcode=$(xcode-select -p)
+if [ -d "$xcode/Applications/Simulator.app" ]; then open "$xcode/Applications/Simulator.app" --args -CurrentDeviceUDID "$id"; else open "$xcode/../Applications/DeviceHub.app"; fi
 xcrun simctl install "$id" "$app"
 xcrun simctl launch --terminate-running-process "$id" local.phos.ios "$@"
