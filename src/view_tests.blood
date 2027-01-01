@@ -303,7 +303,7 @@ test "the Presets screen works with the mouse" {
     let r = Rig.new(s)
     // Looks come first: a title, then the tile.
     r.click(60.0, TOP_H + SHELF_TOP + 60.0)
-    assert r.s.shelf.chosen == r.s.presets[16].id
+    assert r.s.shelf.chosen == r.s.presets[built_in().len()].id
     r.send(.Wheel { x: 100.0, y: 500.0, dy: 200.0 })
     assert r.s.shelf.scroll == 200.0
     r.click(60.0, 400.0)

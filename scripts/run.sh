@@ -35,6 +35,7 @@ cp -R native/face-model/ "$app/Contents/Resources/"
 cp -R native/pet-model/ "$app/Contents/Resources/"
 cp -R native/places/ "$app/Contents/Resources/"
 cp codecs/LICENSES.txt "$app/Contents/Resources/Codecs-LICENSES.txt"
+cp -R films "$app/Contents/Resources/films"   # with their licenses, which have to stay with them
 mkdir "$app/Contents/Frameworks"
 scripts/build-title.sh "$app/Contents/Frameworks/libPhosTitle.dylib" || { rmdir "$app/Contents/Frameworks"; echo "run.sh: events are named after place and date only; naming them by what is in their photos needs the macOS 27 SDK" >&2; }
 if [ -f build/fill/Resources/Fill-LICENSES.txt ]; then   # written last

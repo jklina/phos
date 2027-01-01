@@ -545,7 +545,7 @@ priv fn stops_of(ix: u64) -> Vec<u32> {
 priv fn look(s: State, mut v: ui.View<Msg>, w: f32) {
     let names: Vec<str> = ["None"]
     for l in s.looks() { names.push(l.name.clone()) }
-    let state: MenuState = if names.len() == 1 || s.cropping() { .Off } else if s.menu is .Look { .Open } else { .Closed }
+    let state: MenuState = if s.cropping() { .Off } else if s.menu is .Look { .Open } else { .Closed }
     v.col("look", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
         v.col("menu", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
             words(mut v, "Film or LUT", 13.0, ui.FACE_REGULAR, MUTED)
@@ -561,7 +561,9 @@ priv fn look(s: State, mut v: ui.View<Msg>, w: f32) {
                 slider(mut v, "slider", "Look amount", l.amount.to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w, zero: 0.0, unit: "%" }) { x, last => act(.LookAmount { to: x.to_f64(), last }) }
             }
         }
-        if names.len() == 1 { words(mut v, "Import a .phosfilm or .cube file to use it here.", 13.0, ui.FACE_REGULAR, MUTED) }
+        if s.desk.edit.look is .Some(l) && stock_of(l.id) is .Some(i) {
+            v.text("credit", STOCKS[i].credit, v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
+        }
         button(mut v, "import", "Import", ButtonLook { fill: true, off: s.cropping() }, .Import)
     }
 }

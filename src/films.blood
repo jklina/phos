@@ -14,6 +14,19 @@ priv const FILM_PARTS: [(str, u64, f64); 11] = [
     ("SOFT", 1, 50.0), ("REACH", 1, 100.0), ("FRAME", 1, 300000.0), ("MONO", 1, 1.0), ("TOP", 3, 10.0)
 ]
 
+/// A film inside the app, as `films/` and its name. Looks in the database have numbers for ids, so these never meet those.
+pub struct Stock { pub id: str, pub name: str, pub credit: str }
+
+priv const SPEKTRAFILM: str = "Film data from spektrafilm by Andrea Volpato, CC BY-SA 4.0, modified for Phos."
+pub const STOCKS: [Stock; 3] = [
+    Stock { id: "film-portra-400", name: "Portra 400", credit: SPEKTRAFILM }
+    Stock { id: "film-velvia-100", name: "Velvia 100", credit: SPEKTRAFILM }
+    Stock { id: "film-tri-x-400", name: "Tri-X 400", credit: "Made from Kodak’s and Ilford’s data sheets." }
+]
+
+/// The film inside the app that a look stands for.
+pub fn stock_of(look: str) -> Option<u64> { STOCKS.find_index { f => f.id == look } }
+
 pub struct FoundFilm { pub name: str, pub table: Table }
 
 pub fn read_film(file: [u8]) -> FoundFilm fails { Refused } {

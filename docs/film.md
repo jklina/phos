@@ -30,4 +30,10 @@ Text. Lines with `#` are notes, where the source and license are. `PHOS_FILM 1`,
 
 `src/films_tests.blood` compares the shader with colors worked out by a separate Python program from the same files.
 
-In the database a film is a row of `look` with `dims` 4.
+## Adding one
+
+**To the app:** a line in `make` in `scripts/make-films.py`, which writes the file, and one in `STOCKS` in `src/films.blood`. Never change the `id` of one: photos are saved with it. Say what was changed in `films/CHANGELOG.txt`.
+
+**Of your own:** write a file as above and import it.
+
+In the database an imported film is a row of `look` with `dims` 4.

@@ -1,6 +1,6 @@
 # Films for Phos
 
-Drop one of these on Phos's window, or choose it with Import, to put a photo on that film.
+These are in Phos: under Film stocks in Presets, and under Look in Edit. You can make films of your own and import them: [`docs/film.md`](../docs/film.md) explains the file.
 
 | File | Film and print | License |
 |---|---|---|
@@ -12,4 +12,4 @@ Drop one of these on Phos's window, or choose it with Import, to put a photo on 
 
 **Tri-X 400** is made from figures in Kodak's and Ilford's data sheets.
 
-The rest of Phos is under the MIT license. The names say which film was measured; Phos has nothing to do with Kodak, Fujifilm or Ilford. How they work: `docs/film.md`.
+The rest of Phos is under the MIT license. The names say which film was measured; Phos has nothing to do with Kodak, Fujifilm or Ilford.

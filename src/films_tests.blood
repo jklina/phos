@@ -200,3 +200,33 @@ test "film uses up what a RAW file has above white" {
         Native.look_drop(look)
     }
 }
+
+test "every film in the app has its file, and putting it on keeps the settings" {
+    provide { std.sys.SystemFs } {
+        let stocks: Vec<Preset> = [p.clone() for p in built_in() if p.folder is .Stocks]
+        assert stocks.len() == STOCKS.len()
+        let e = Edit.new()
+        e.set(EXPOSURE, 1.0)
+        for p in stocks {
+            assert p.edit.look is .Some(l) && stock_of(l.id) is .Some(i) && STOCKS[i].name == p.name
+            assert read_film(std.sys.Fs.read("films/${p.name}.phosfilm")?)?.name == p.name
+            let on = e.applied(p, 50.0)
+            assert on.p[EXPOSURE] == 1.0 && on.look is .Some(x) && x.amount == 50.0
+        }
+        assert stock_of("1") is .None
+    }
+}
+
+test "a film of the user's own joins the others, and can be renamed and deleted" {
+    let s = State {}
+    let all = s.presets.len()
+    s.add_import("Mine 200", "mine 200", Edit.new(), [], .Some(Table { dims: FILM, n: 2, range: [], rgb: [] }))
+    let p = s.presets[all].clone()
+    assert p.folder is .Stocks && !p.is_built_in() && Folder.from_kind(p.folder.kind()) is .Stocks
+    assert s.looks().len() == STOCKS.len() + 1
+    s.rename_preset(p.id, "Mine 400", "mine 400")
+    assert s.presets[all].edit.look is .Some(l) && l.name == "Mine 400" && stock_of(l.id) is .None
+    // The name of one in the app is taken.
+    s.add_import("Portra 400", "portra 400", Edit.new(), [], .Some(Table { dims: FILM, n: 2, range: [], rgb: [] }))
+    assert s.presets[all + 1].name == "Portra 400 2"
+}

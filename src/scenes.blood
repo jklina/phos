@@ -142,7 +142,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     }
     if scene == "editlook" || scene == "editlut" || scene.starts_with("editfilm") {
         s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false, false]
-        for (name, file) in [("editfilm", "Portra 400"), ("editfilmslide", "Velvia 100"), ("editfilmsilver", "Tri-X 400")] { if scene == name { s.take_files(["films/$file.phosfilm"]) } }
+        for (name, ix) in [("editfilm", 1u64), ("editfilmslide", 2u64), ("editfilmsilver", 3u64)] { if scene == name { step(mut s, .PickLook { ix }) } }
         if scene == "editlut" { s.take_files(["fixtures/luts/channel-rotate-33.cube"]) }
         return
     }

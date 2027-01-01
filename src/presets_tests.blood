@@ -33,7 +33,7 @@ test "the built-in presets are the ones in the fixture" {
             assert ours[n].edit == want
             n += 1
         }
-        assert n == 16 && ours.len() == 16 && ours[1].id == GOLDEN_HOUR && ours[1].name == "Golden Hour"
+        assert n == 16 && ours.len() == 16 + STOCKS.len() && ours[1].id == GOLDEN_HOUR && ours[1].name == "Golden Hour"
     }
 }
 
@@ -81,7 +81,7 @@ test "only what is in view gets a tile, and the list ends where it should" {
     pre(mut s, .Scroll { dy: 1.0e7 })
     let seen = s.tiles_seen()
     assert seen[seen.len() - 1] == 15 && !seen.contains(0)
-    pre(mut s, .Only { ix: 3 })
+    pre(mut s, .Only { ix: 4 })
     assert s.shelf.only == .Some(Folder.Mono) && s.shelf.scroll == 0.0
     for ix in s.tiles_seen() { assert s.presets[ix].folder is .Mono }
     tell(mut s, .Go { to: .Library })
@@ -102,7 +102,7 @@ test "imports get free names, new numbers, and are chosen" {
     assert s.dialog is .Imported && s.shelf.chosen == s.presets[n - 3].id && !s.can_import()
     // The newest look is first among the looks.
     let looks = s.looks()
-    assert looks.len() == 2 && looks[0].name == "Teal"
+    assert looks.len() == STOCKS.len() + 2 && looks[STOCKS.len()].name == "Teal"
 }
 
 test "one LUT brought into Edit goes on the photo, and can be undone and removed" {
@@ -116,10 +116,10 @@ test "one LUT brought into Edit goes on the photo, and can be undone and removed
     edit(mut s, .LookAmount { to: 60.0, last: true })
     assert s.desk.steps.len() == 3 && s.desk.steps[2].label == "Teal 60%"
     // Deleting the look leaves it on this photo, still in its menu.
-    pre(mut s, .Delete { id: s.presets[16].id })
-    assert s.presets.len() == 16 && s.look_ix() == 1 && s.looks().len() == 1
+    pre(mut s, .Delete { id: s.presets[16 + STOCKS.len()].id })
+    assert s.presets.len() == 16 + STOCKS.len() && s.look_ix() == STOCKS.len() + 1 && s.looks().len() == STOCKS.len() + 1
     edit(mut s, .PickLook { ix: 0 })
-    assert s.desk.edit.look is .None && s.desk.steps[3].label == "Remove look" && s.looks().is_empty()
+    assert s.desk.edit.look is .None && s.desk.steps[3].label == "Remove look" && s.looks().len() == STOCKS.len()
     edit(mut s, .Undo)
     assert s.desk.edit.look is .Some(l) && l.amount == 60.0
 }
@@ -134,13 +134,13 @@ test "renaming checks names, built-in presets stay, and deleting the chosen one 
     s.rename_preset(id, "Film", "matinee")
     assert s.dialog is .None
     s.rename_preset(id, "Golden Hour", "golden hour")
-    assert !s.album_error.is_empty() && s.presets[16].name == "Film"
-    assert s.presets[16].edit.look is .Some(l) && l.name == "Film"
+    assert !s.album_error.is_empty() && s.presets[16 + STOCKS.len()].name == "Film"
+    assert s.presets[16 + STOCKS.len()].edit.look is .Some(l) && l.name == "Film"
     pre(mut s, .Rename { id: GOLDEN_HOUR })
     pre(mut s, .Delete { id: GOLDEN_HOUR })
-    assert s.presets.len() == 17
+    assert s.presets.len() == 17 + STOCKS.len()
     pre(mut s, .Delete { id })
-    assert s.presets.len() == 16 && s.shelf.chosen == GOLDEN_HOUR
+    assert s.presets.len() == 16 + STOCKS.len() && s.shelf.chosen == GOLDEN_HOUR
 }
 
 /// Hands the photos of a drop over to macOS.

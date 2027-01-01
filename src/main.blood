@@ -160,7 +160,7 @@ priv fn recall_presets(mut s: State, mut st: Store) needs { Native, std.sys.Fs }
             let folded = fold(p.name)
             let folder = Folder.from_kind(p.kind)
             // A look goes by its preset's name, which may have changed.
-            if folder is .Looks && edit.look is .Some(l) { edit.look = .Some(Look { id: l.id.clone(), name: p.name.clone(), amount: l.amount }) }
+            if folder.only_looks() && edit.look is .Some(l) { edit.look = .Some(Look { id: l.id.clone(), name: p.name.clone(), amount: l.amount }) }
             s.presets.push(Preset { id: p.id, name: p.name.clone(), fold: folded, folder, edit })
         } catch { _ => log("unreadable preset") }
     }
@@ -944,12 +944,21 @@ fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, std.sys
     }
     let handle: u32 = 0
     let bytes: u64 = 0
-    d.with { mut st => try {
+    if stock_of(look.id) is .Some(i) {
+        try {
+            let t = read_film(std.sys.Fs.read("${app_path()}/Contents/Resources/films/${STOCKS[i].name}.phosfilm")?)?.table.clone()
+            handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
+            bytes = t.rgb.len() * 8 / 3
+        } catch {
+            Refused.Because { why } => log("film: $why")
+            std.sys.IoError { .. } => log("film: it isn't in the app")
+        }
+    } else { d.with { mut st => try {
         if st.look(std.num.parse_u32(look.id) ?? 0)? is .Some(t) {
             handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
             bytes = t.rgb.len() * 8 / 3
         }
-    } catch { why => log("look: $why") } }
+    } catch { why => log("look: $why") } } }
     if handle == 0 { log("no table for a look") }
     l.slots.push(LookSlot { id: look.id.clone(), handle, bytes, turn: l.turn })
     let sum: u64 = 0

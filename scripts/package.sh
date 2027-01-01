@@ -27,6 +27,7 @@ cp native/Phos.icns "$app/Contents/Resources/"
 for m in depth search repair face pet; do cp -R "native/$m-model/" "$app/Contents/Resources/"; done
 cp -R native/places/ "$app/Contents/Resources/"
 cp codecs/LICENSES.txt "$app/Contents/Resources/Codecs-LICENSES.txt"
+cp -R films "$app/Contents/Resources/films"   # with their licenses, which have to stay with them
 cp native/share-note.txt "$to/Phos/Read me first.txt"
 cp LICENSE "$to/Phos/License.txt"
 xattr -cr "$app"

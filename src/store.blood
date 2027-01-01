@@ -18,7 +18,7 @@ pub struct SavedName { pub photo: str, pub name: str }
 /// going back or forward leaves it empty.
 pub struct SavedEdit { pub photo: str, pub at: u64, pub label: str = "", pub edit: str }
 pub struct SavedStep { pub at: u64, pub label: str, pub edit: str }
-/// `kind` is 0 for a preset made here, 1 for an imported one, 2 for a look.
+/// `kind` is 0 for a preset made here, 1 for an imported one, 2 for a look, 3 for a film.
 pub struct SavedPreset { pub id: u32, pub name: str, pub kind: u32 = 0, pub edit: str }
 
 /// Something an AI app did, and what it changed; see `Act` and `Change`.

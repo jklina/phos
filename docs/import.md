@@ -34,7 +34,7 @@ A `.cube` file doesn't say which color space it expects. Phos assumes ordinary s
 
 ## `.phosfilm`
 
-Becomes a **look** too, named after its `TITLE`. The format is in `film.md`.
+Becomes a **look** too, in the group "Film stocks", named after its `TITLE`. The format is in `film.md`.
 
 | Problem | Message |
 |---|---|

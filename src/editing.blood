@@ -1005,7 +1005,7 @@ pub fn State.looks(s: State) -> Vec<Look> {
     let out: Vec<Look> = []
     let own = false
     for p in s.presets {
-        if !(p.folder is .Looks) { continue }
+        if !p.folder.only_looks() { continue }
         let .Some(l) = p.edit.look.clone() else { continue }
         if s.desk.edit.look is .Some(mine) && mine.id == l.id { own = true }
         out.push(l)
