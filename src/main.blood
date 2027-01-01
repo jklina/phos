@@ -919,6 +919,24 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 d.save(mut s, t.clone())
             }
             .DropImage { image } => Native.image_drop(image)
+            .Measure { of, x, y } => {
+                let (w, h, part) = s.spot_part(x, y)
+                let ev: f64 = 0.0
+                let edit = s.desk.edit.before_mixer()
+                if of is .Neutral {
+                    // Once to see how dark it is, then so that it uses the 8 bits.
+                    ev = closer_ev(l.measured(mut d, s, s.desk.edit.before_balance(MEASURE_EV), w, h, part))
+                    edit = s.desk.edit.before_balance(ev)
+                }
+                s.spot_found(of, l.measured(mut d, s, edit, w, h, part), ev)
+            }
+            .Balance => {
+                // All of the photo: what was cropped away was in the same light.
+                let edit = Edit { crop: Crop {}, angle: 0.0, ..s.desk.edit.before_balance(MEASURE_EV) }
+                let a = s.asset(s.desk.key) ?? Asset {}
+                let (w, h) = edit.geometry(a.w, a.h, false).fit(300)
+                s.auto_found(l.measured(mut d, s, edit, w, h, Tile { w, h }))
+            }
             _ => d.save(mut s, t.clone())
         }
     }
@@ -1024,6 +1042,14 @@ fn Looks.ready(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) -> u3
     l.find(mut d, e)
 }
 
+/// Part of the open photo with `e`, to measure colors in. Empty when it can't be drawn.
+priv fn Looks.measured(mut l: Looks, mut d: Disk, s: State, e: Edit, w: u32, h: u32, part: Tile) -> Vec<u8> needs { Native, std.sys.Fs } {
+    let .Some(a) = s.asset(s.desk.key) else { return [] }
+    if s.desk.image == 0 { return [] }
+    let look = l.ready(mut d, s.desk.image, e, true)
+    develop(s.desk.image, e.recipe(e.geometry(a.w, a.h, false), look), curve_table(e.curve, CURVE_STEPS), w, h, part)
+}
+
 /// The three pictures of the Edit screen, and what each last showed.
 priv struct Easel {
     after: ui.ExternalSlot, before: ui.ExternalSlot, histogram: ui.ExternalSlot
@@ -1044,7 +1070,7 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
     }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
     let table = curve_table(shot.edit.curve, CURVE_STEPS)
-    let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part)
+    let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part, if shot.marks { 1 } else { 0 })
     if surface == 0 { return true }
     let bound = false
     let _ = r.with_window(ui.app.MAIN) { mut w => bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false) }
@@ -1062,7 +1088,7 @@ priv struct Glow { shot: Shot, room: f32, x: f32, y: f32, w: f32, h: f32 }
 /// Lays the light above white over the photo, which Blood can't draw. It lies over everything, so it is only there while
 /// nothing but the lamp's and rays' handles is drawn on the photo. True when it has to be tried again.
 priv fn paint_glow(host: u64, s: State, want: Option<Shot>, mut have: Option<Glow>, a: Asset, look: u32) -> bool needs { Native } {
-    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && s.dialog is .None && s.menu is .None && !s.intake.over
+    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && !s.marking() && !s.picking() && s.dialog is .None && s.menu is .None && !s.intake.over
     let room = if free { Native.glow_room(host) } else { 0.0 }
     let show: Option<Shot> = if want is .Some(x) && room > 0.0 && x.edit.p[HDR] != 0.0 { .Some(x.clone()) } else { .None }
     let .Some(shot) = show else {
@@ -1135,6 +1161,9 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     let hw = (s.panel_w() * 2.0).to_u64()
     let hh = (HIST_H * 2.0).to_u64()
     let picture = histogram(small, hw, hh)
+    let (dark, light) = clipped(small)
+    s.desk.clip_dark = dark
+    s.desk.clip_light = light
     let ok = false
     let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.upload_external(e.histogram, picture, hw, hh, .Rgba8) }
     if ok { s.desk.histogram = ui.ImageId.external(e.histogram) }
@@ -1660,6 +1689,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == 100 && scene.starts_with("camera") { stage_camera(mut s, scene) }
             if settled == 300 && scene == "camerawiped" { let _ = r.send(mut s, ui.app.MAIN, .Camera { do: .Delete }, on) }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
+            if settled == 200 && scene.starts_with("editspot") { stage_spot(mut s, scene) }
             if scene == "updateall" {
                 stage_update(mut s)
                 // Done when there is nothing newer, or something is wrong.

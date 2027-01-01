@@ -40,8 +40,9 @@ typedef struct {
 // A film needs the photo around each spot, so it is drawn in passes: all up to the look, the film's own (film_*), and the rest.
 enum { PASS_ALL, PASS_BEFORE, PASS_AFTER };
 
-// The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS.
-enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS };
+// The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS;
+// the picture with what is clipped marked, for the window only.
+enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS, MADE_MARKED };
 
 static NSString *const SHADER = @R"MSL(
 #include <metal_stdlib>
@@ -479,7 +480,12 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     stops *= j.hdr;
     if (j.made == 1) out.write(float4(c * (exp2(stops * j.fit / 2.2) - 1), 0), gid);
     else if (j.made == 2) out.write(float4(float3(stops / HDR_STOPS), 1), gid);
-    else out.write(float4(c, 1), gid);
+    else {
+        // Clipped as it ends up in 8 bits: a color at its end, or nothing left of any. The colors are MARK_LIGHT and MARK_DARK in src/edit_view.blood.
+        float top = max3(c.r, c.g, c.b) * 255;
+        if (j.made == 3) c = top >= 254.5 ? float3(1, .251, .188) : top < .5 ? float3(.251, .478, 1) : c;
+        out.write(float4(c, 1), gid);
+    }
 }
 
 // ---- film: docs/film.md ----
@@ -1322,11 +1328,11 @@ static IOSurfaceRef draw_slot(uint32_t slot, drawing d, const sl_part *part) {
 }
 
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
-                           uint32_t w, uint32_t h, const sl_part *part) {
+                           uint32_t w, uint32_t h, const sl_part *part, uint32_t marks) {
     if (slot == SLOT_FIRST || slot >= SLOT_LIGHT || !can_draw(curve_len, w, h, part)) return 0;
     @autoreleasepool {
         SLPhoto *img = held(image, SLPhoto.class);
-        return img ? (uint64_t)(uintptr_t)draw_slot(slot, drawing_of(MADE_PICTURE, img, r, curve, w, h), part) : 0;
+        return img ? (uint64_t)(uintptr_t)draw_slot(slot, drawing_of(marks ? MADE_MARKED : MADE_PICTURE, img, r, curve, w, h), part) : 0;
     }
 }
 

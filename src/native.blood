@@ -115,7 +115,7 @@ pub extern service Native {
     fn look_put(rgb: [f32], dims: u32, n: u32, range: [f32]) -> u32 = "sl_look_put"
     fn look_drop(look: u32) = "sl_look_drop"
     fn render_pixels(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, mut out: [u8]) -> u32 = "sl_render_pixels"
-    fn render_surface(slot: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile) -> u64 = "sl_render_surface"
+    fn render_surface(slot: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, marks: u32) -> u64 = "sl_render_surface"
     fn eclipse(w: u32, h: u32, turn: f32) -> u64 = "sl_eclipse"
     fn surface_drop(slot: u32) = "sl_surface_drop"
     fn image_mend(image: u32, patches: [u32], keep: u32) -> u32 = "sl_image_mend"

@@ -27,6 +27,7 @@ Dark and quiet so the photo is the brightest, most colorful thing on screen. All
 Use the accent for nothing else. Pressed toggles (Pick, Compare) are `raise-2` with a 1.5-point `#d0d0d0` outline and white semibold text, so that they don’t look like the main button.
 
 - Histogram: `#b23a3a`, `#3a9a3a`, `#3a5cc4`, added together where they overlap.
+- Clipping: shadows `#407aff`, highlights `#ff4030`, on the photo and in the histogram's corners: triangles in 22 × 22, outlined in `#707070` while nothing is clipped.
 - Mixer buttons: `#e25454 #e58a3c #dcc63f #55b95a #45bcc0 #4f7fe6 #8f62dc #d256b8`.
 - Slider tracks: Temperature `#4f86d8 → #8a8a8a → #e0b040`. Tint `#54a854 → #8a8a8a → #c45ec0`. Hue `#e05050 #d8c840 #4cc060 #44b8c8 #5068e0 #c850c8 #e05050`.
 

@@ -1,0 +1,263 @@
+namespace phos
+
+/// A picture of one color.
+priv fn plain_image(c: [u8; 3]) -> u32 needs { Native } {
+    let px: Vec<u8> = []
+    for _ in 0..32 * 32 { for v in [c[0], c[1], c[2], 255u8] { px.push(v) } }
+    Native.image_put(px.view_of(), 32, 32)
+}
+
+/// The middle of it with `e`.
+priv fn spot_px(image: u32, e: Edit) -> Vec<u8> needs { Native } {
+    develop(image, e.recipe(e.geometry(32, 32, false), 0), curve_table(e.curve.view_of(), CURVE_STEPS).view_of(), 32, 32, Tile { x: 14, y: 14, w: 5, h: 5 })
+}
+
+/// As `Measure` does for white balance.
+priv fn solved(image: u32, e: Edit) -> (f64, f64) needs { Native } {
+    balance_for(mean_light(spot_px(image, e.before_balance(closer_ev(spot_px(image, e.before_balance(MEASURE_EV)))))))
+}
+
+priv fn uneven(px: [u8]) -> f64 {
+    let hi = std.num.max(px[0], std.num.max(px[1], px[2]))
+    let lo = std.num.min(px[0], std.num.min(px[1], px[2]))
+    (hi - lo).to_f64()
+}
+
+/// A full color of this hue, somewhat pale.
+priv fn of_hue(deg: f64) -> [u8; 3] {
+    let out: [u8; 3] = [0; 3]
+    let n: [f64; 3] = [5.0, 3.0, 1.0]
+    for i in 0u64..3 {
+        let k = n[i] + deg / 60.0
+        if k >= 6.0 { k -= 6.0 }
+        let part = std.f64.clamp(std.f64.min(k, 4.0 - k), 0.0, 1.0)
+        out[i] = std.f64.round(200.0 * (1.0 - 0.6 * part)).to_u8()
+    }
+    out
+}
+
+test "the picked mixer color is the one that changes the spot most in the picture itself" {
+    provide { Native } {
+        let checked: u64 = 0
+        for step in 0..72 {
+            let c = of_hue(step.to_f64() * 5.0)
+            let image = plain_image(c)
+            let plain = spot_px(image, Edit.new())
+            let most: f64 = 0.0
+            let next: f64 = 0.0
+            let best: u64 = 9
+            for i in 0u64..8 {
+                let e = Edit.new()
+                e.set(MIXER + i * 3 + 2, -100.0)
+                let px = spot_px(image, e)
+                let off: f64 = 0.0
+                for k in 0u64..3 { off += std.f64.abs(px[k].to_f64() - plain[k].to_f64()) }
+                if off > most { next = most
+                    most = off
+                    best = i } else { next = std.f64.max(next, off) }
+            }
+            Native.image_drop(image)
+            // Right between two of them either is right.
+            if most - next < 6.0 { continue }
+            assert mixer_for(mean_light(plain)) == .Some(best)
+            checked += 1
+        }
+        assert checked > 50
+    }
+}
+
+test "grays and near blacks have no mixer color" {
+    for c in [[128u8, 128, 128, 255], [200u8, 190, 188, 255], [4u8, 0, 0, 255], [0u8, 0, 0, 255], [255u8, 255, 255, 255]] { assert mixer_for(mean_light(c)) is .None }
+    assert mixer_for(mean_light([180u8, 90, 80, 255])) is .Some(0)
+}
+
+test "the mixer's color is seen as it gets there, whatever comes after" {
+    provide { Native } {
+        let image = plain_image([90, 130, 200])
+        let e = Edit.new()
+        e.set(TEMP, 20.0)
+        e.set(CONTRAST, 30.0)
+        let want = spot_px(image, e)
+        // The mixer turns this blue to purple, and the rest makes it gray, pink and dark at the edge.
+        for ix in MIXER..NEAR_LIGHT { e.set(ix, 90.0) }
+        for (ix, to) in [(SATURATION, -100.0f64), (VIBRANCE, 50.0f64), (SHADOW_AMOUNT, 100.0f64), (HIGHLIGHT_AMOUNT, 100.0f64), (VIGNETTE, -100.0f64), (GRAIN, 100.0f64)] { e.set(ix, to) }
+        let got = spot_px(image, e.before_mixer())
+        for i in 0..got.len() { assert off_by(got[i], want[i].to_f64()) <= 1.0 }
+        assert mixer_for(mean_light(got)) == .Some(5)
+        Native.image_drop(image)
+    }
+}
+
+test "a gray with a color cast is gray again after one pick" {
+    provide { Native } {
+        let worst: f64 = 0.0
+        let checked: u64 = 0
+        for v in [24u8, 60, 128, 200] {
+            let gray = plain_image([v, v, v])
+            for t in [-60.0f64, -25.0, 0.0, 25.0, 60.0] { for u in [-60.0f64, -25.0, 0.0, 25.0, 60.0] {
+                let e = Edit.new()
+                e.set(TEMP, t)
+                e.set(TINT, u)
+                let cast = spot_px(gray, e)
+                let image = plain_image([cast[0], cast[1], cast[2]])
+                // What is set already must not matter, nor what only makes it brighter or darker.
+                let was = Edit.new()
+                was.set(TEMP, 35.0)
+                was.set(TINT, -80.0)
+                was.set(SHADOWS, 20.0)
+                was.set(CONTRAST, 15.0)
+                let (temp, tint) = solved(image, was)
+                was.set(TEMP, temp)
+                was.set(TINT, tint)
+                let fits = std.f64.abs(temp) < 100.0 && std.f64.abs(tint) < 100.0
+                if fits && std.num.max(cast[0], std.num.max(cast[1], cast[2])) < 252 {
+                    worst = std.f64.max(worst, uneven(spot_px(image, was)))
+                    checked += 1
+                }
+                Native.image_drop(image)
+            } }
+            Native.image_drop(gray)
+        }
+        dbg("$checked casts, at most $worst of 255 between the channels after")
+        assert checked > 60 && worst <= 3.0
+    }
+}
+
+test "white balance stays in its range and comes as close as it can" {
+    for c in [[1.0f64, 0.01, 0.01], [0.01f64, 0.01, 1.0], [0.01f64, 1.0, 0.01], [1.0f64, 0.0, 1.0], [0.0f64, 0.0, 0.0]] {
+        let (t, u) = balance_for(c)
+        assert std.f64.abs(t) <= 100.0 && std.f64.abs(u) <= 100.0
+    }
+    assert balance_for([1.0, 0.01, 0.01]).0 == -100.0 && balance_for([0.01, 1.0, 0.01]).1 == 100.0
+    assert balance_for([0.3, 0.3, 0.3]) == (0.0, 0.0)
+}
+
+/// Light of this color at many strengths, as `Balance` measures it.
+priv fn lit_by(r: f64, g: f64, b: f64) -> Vec<u8> {
+    let k = std.f64.pow(2.0, MEASURE_EV)
+    let out: Vec<u8> = []
+    for i in 1..40 {
+        for x in [r, g, b] { out.push(std.f64.round(255.0 * std.f64.pow(x * k * i.to_f64() / 45.0, 1.0 / 2.2)).to_u8()) }
+        out.push(255)
+    }
+    out
+}
+
+test "Auto leaves a gray picture alone, takes back part of a cast, and gives up on black and white" {
+    assert auto_balance(lit_by(0.9, 0.9, 0.9)) == .Some((0.0, 0.0))
+    let .Some((cool, _)) = auto_balance(lit_by(1.0, 0.9, 0.75)) else { assert false; return }
+    let .Some((warm, _)) = auto_balance(lit_by(0.75, 0.9, 1.0)) else { assert false; return }
+    assert cool < -10.0 && warm > 10.0
+    assert auto_balance([0u8; 400]) is .None && auto_balance([255u8; 400]) is .None
+}
+
+test "clipped counts blacks, and whites with any color at its end" {
+    let (dark, light) = clipped([0u8, 0, 0, 255, 0, 0, 9, 255, 255, 40, 40, 255, 254, 254, 254, 255])
+    assert dark == 0.25 && light == 0.25
+    assert clip_text("Shadows", 0.0) == "Shadows: nothing clipped" && clip_text("Shadows", 0.25) == "Shadows: 25% clipped" && clip_text("Shadows", 0.002) == "Shadows: less than 1% clipped"
+}
+
+// ---- the mode ----
+
+priv fn spot_desk() -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..3], [])
+    tell(mut s, .Go { to: .Edit })
+    s.set_steps([])
+    let _ = s.set_image(3, 9, false)
+    s.todo.clear()
+    s
+}
+
+priv fn act_on(mut s: State, move m: EditMsg) { tell(mut s, .Edit { do: move m }) }
+
+priv fn drag_over(mut s: State, x: f32, y: f32, to_x: f32, to_y: f32) {
+    let see = s.stage().see
+    act_on(mut s, .Drag { kind: .Start, x, y, from_x: x, from_y: y, w: see.w, h: see.h })
+    act_on(mut s, .Drag { kind: .Move, x: to_x, y: to_y, from_x: x, from_y: y, w: see.w, h: see.h })
+    act_on(mut s, .Drag { kind: .End, x: to_x, y: to_y, from_x: x, from_y: y, w: see.w, h: see.h })
+}
+
+test "a click measures the spot, a drag still pans, and lights stay where they are" {
+    let s = spot_desk()
+    s.desk.folds = [true; 12]
+    assert s.lamp_spot(LAMP_X) is .Some(_)
+    act_on(mut s, .Spot { of: .Mixer })
+    assert s.picking() && s.lamp_spot(LAMP_X) is .None
+    let see = s.stage().see
+    // Where the lamp's ring was.
+    drag_over(mut s, see.w * 0.5, see.h * 0.35, see.w * 0.5 + 1.0, see.h * 0.35)
+    let found = false
+    for t in s.todo { if t is .Measure { of, x, y } { found = of is .Mixer && std.f64.abs(x - 0.5) < 0.001 && std.f64.abs(y - 0.35) < 0.001 } }
+    assert found && s.desk.edit.is_plain() && s.picking()
+    s.todo.clear()
+    drag_over(mut s, 100.0, 100.0, 180.0, 100.0)
+    assert s.todo.is_empty()
+    act_on(mut s, .Zoom { to: 2.0 })
+    let was = s.desk.pan_x
+    drag_over(mut s, 300.0, 100.0, 200.0, 100.0)
+    assert s.desk.pan_x > was && s.todo.is_empty() && s.picking()
+    let (w, h, part) = s.spot_part(1.0, 1.0)
+    assert part.x + part.w <= w && part.y + part.h <= h && part.w > 0 && part.h > 0
+}
+
+test "choosing a spot ends by its button, and when another tool opens" {
+    let s = spot_desk()
+    act_on(mut s, .Spot { of: .Mixer })
+    act_on(mut s, .Spot { of: .Neutral })
+    assert s.desk.spot is .Neutral
+    act_on(mut s, .Spot { of: .Neutral })
+    assert !s.picking()
+    for m in [EditMsg.Crop, EditMsg.Mend, EditMsg.Original] {
+        act_on(mut s, .Spot { of: .Neutral })
+        assert s.picking()
+        act_on(mut s, m.clone())
+        assert !s.picking()
+        if s.cropping() { act_on(mut s, .CropEnd { keep: false }) }
+    }
+    act_on(mut s, .Mend)
+    act_on(mut s, .Spot { of: .Neutral })
+    assert s.picking() && !s.desk.mending
+    tell(mut s, .Move { way: .Right, extend: false })
+    assert !s.picking()
+    act_on(mut s, .Crop)
+    act_on(mut s, .Spot { of: .Neutral })
+    assert !s.picking()
+}
+
+test "a picked gray is one step, and a spot that won't do says why" {
+    let s = spot_desk()
+    act_on(mut s, .Spot { of: .Neutral })
+    s.spot_found(.Neutral, [0u8, 0, 0, 255], 4.0)
+    assert s.picking() && s.spot_text().contains("too dark")
+    s.spot_found(.Neutral, [255u8, 255, 255, 255], 0.0)
+    assert s.picking() && s.spot_text().contains("burnt out") && s.desk.steps.len() == 1
+    s.spot_found(.Neutral, [120u8, 128, 140, 255], 0.0)
+    assert !s.picking() && s.desk.steps.len() == 2 && s.desk.edit.p[TEMP] > 0.0 && s.desk.edit.p[TINT] != 0.0 && s.to_say.is_empty()
+    act_on(mut s, .Undo)
+    assert s.desk.edit.is_plain()
+    act_on(mut s, .Spot { of: .Mixer })
+    let mix = s.desk.mix
+    s.spot_found(.Mixer, [120u8, 120, 121, 255], 0.0)
+    assert s.picking() && s.desk.mix == mix && s.spot_text().contains("gray")
+    s.spot_found(.Mixer, [60u8, 150, 60, 255], 0.0)
+    assert !s.picking() && s.desk.mix == 3 && s.desk.edit.is_plain()
+    // A red wall can't become gray.
+    act_on(mut s, .Spot { of: .Neutral })
+    s.spot_found(.Neutral, [180u8, 30, 30, 255], 0.0)
+    assert s.to_say.starts_with("As gray as")
+}
+
+test "marks change no edit, and only the edited side of the window has them" {
+    let s = spot_desk()
+    act_on(mut s, .Marks)
+    assert s.todo.is_empty() && s.desk.edit.is_plain() && s.desk.steps.len() == 1
+    act_on(mut s, .Compare)
+    assert s.shot(1.0, false) is .Some(a) && a.marks && s.shot(1.0, true) is .Some(b) && !b.marks
+    act_on(mut s, .Spot { of: .Mixer })
+    assert s.shot(1.0, false) is .Some(c) && !c.marks
+    act_on(mut s, .Crop)
+    assert s.shot(1.0, false) is .Some(d) && !d.marks
+    tell(mut s, .Go { to: .Presets })
+    assert s.shot(1.0, false) is .Some(e) && !e.marks
+}

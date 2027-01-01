@@ -263,6 +263,29 @@ test "the zoom keys work in Edit and while repairing" {
     assert r.s.desk.mending && r.s.desk.zoom == ZOOM_STEP * ZOOM_STEP
 }
 
+test "W chooses a spot by clicking the photo, Esc and the button end it, and J marks clipping" {
+    let r = edit_rig()
+    let _ = r.s.set_image(r.s.desk.key, 9, false)
+    let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
+    r.show()
+    r.key(.Char { ch: 'w' }, ui.Mods {})
+    assert r.s.desk.spot is .Neutral
+    let key = r.s.desk.key
+    r.key(.Escape, ui.Mods {})
+    assert !r.s.picking() && r.s.desk.key == key
+    r.key(.Char { ch: 'w' }, ui.Mods {})
+    r.s.todo.clear()
+    r.click(x, y)
+    let hit = false
+    for t in r.s.todo { if t is .Measure { of, x: u, y: w } { hit = of is .Neutral && std.f64.abs(u - 0.5) < 0.01 && std.f64.abs(w - 0.5) < 0.01 } }
+    assert hit
+    // White balance is the first row of Color, right under the six of Light; its picker is at the right.
+    r.click(WINDOW_W - 50.0, TOP_H + HIST_H + 40.0 + 6.0 * 52.0 + 17.0 + 40.0 + 16.0)
+    assert !r.s.picking()
+    r.key(.Char { ch: 'j' }, ui.Mods {})
+    assert r.s.desk.marks && r.s.marking()
+}
+
 test "typing in a number field, then clicking elsewhere, is one step" {
     let r = edit_rig()
     let y = TOP_H + HIST_H + 40.0 + 52.0 + 16.0

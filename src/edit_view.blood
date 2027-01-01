@@ -48,6 +48,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, act(.Redo))
         return
     }
+    if s.picking() && s.menu is .None { v.key(.Escape, ui.Mods {}, act(.Spot { of: s.desk.spot })) }
     if s.desk.point is .Some(_) {
         v.key(.Left, ui.Mods {}, act(.PointMove { dx: -0.02, dy: 0.0 }))
         v.key(.Right, ui.Mods {}, act(.PointMove { dx: 0.02, dy: 0.0 }))
@@ -70,6 +71,8 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'r' }, ui.Mods {}, act(.Crop))
     v.key(.Char { ch: 'q' }, ui.Mods {}, act(.Mend))
     v.key(.Char { ch: 92 }, ui.Mods {}, act(.Original))
+    v.key(.Char { ch: 'w' }, ui.Mods {}, act(.Spot { of: .Neutral }))
+    v.key(.Char { ch: 'j' }, ui.Mods {}, act(.Marks))
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, act(.Undo))
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, act(.Redo))
     v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, act(.Copy))
@@ -90,11 +93,11 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
                 v.on_drag { ev => .Some(act(.Drag { kind: ev.kind, x: ev.x - ev.rect.x, y: ev.y - ev.rect.y, from_x: ev.start_x - ev.rect.x, from_y: ev.start_y - ev.rect.y, w: ev.rect.w, h: ev.rect.h })) }
                 // Zoomed in, the photo fills its place, so nothing next to it needs the wheel.
                 let mask = ui.InputMask.of(.Wheel)
-                if s.desk.mending { mask = mask.with(.Move).with(.Leave) }
+                if s.desk.mending || s.picking() { mask = mask.with(.Move).with(.Leave) }
                 v.on_input_masked(mask) { move ev =>
                     match ev.kind {
-                        .Move if s.desk.mending => .Send(act(.Hover { at: .Some((ev.x, ev.y)) }))
-                        .Leave if s.desk.mending => .Send(act(.Hover { at: .None }))
+                        .Move if s.desk.mending || s.picking() => .Send(act(.Hover { at: .Some((ev.x, ev.y)) }))
+                        .Leave if s.desk.mending || s.picking() => .Send(act(.Hover { at: .None }))
                         .Wheel { dx, dy, .. } if s.zoomed() => .Send(act(.Pan { dx, dy }))
                         _ => .Pass
                     }
@@ -116,6 +119,7 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
         let news = if s.desk.percent is .Some(n) { cloud_text(n) }
             else if s.desk.failed && s.desk.image != 0 && !busy { "The original couldn’t be downloaded. This is a smaller version." }
             else if busy { mending_text(s) }
+            else if s.picking() { s.spot_text() }
             else if s.desk.mending && s.desk.mend_failed { "That couldn’t be repaired. Try again." }
             else if s.desk.mending && s.desk.rough && !s.desk.failed { "Opening the full photo…" }
             else if s.desk.depth == DEPTH_FIRST { "Measuring depth. This can take a few seconds." }
@@ -124,6 +128,7 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             v.row("loading", ui.Box { justify: .Center, align: .End, gap: 8.0, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", news)
                 if busy { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.MendStop)) }
+                if s.picking() && news == s.spot_text() { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.Spot { of: s.desk.spot })) }
             }
         }
     }
@@ -169,6 +174,7 @@ priv fn photo_view(s: State, mut v: ui.View<Msg>, st: Stage) {
     }
     if s.cropping() { crop_box(s.desk.edit.crop, mut v, w, h) }
     if s.desk.mending { brush_marks(s, mut v, st) }
+    if s.picking() && s.desk.hover is .Some((x, y)) { pointer_ring(mut v, w, h, x, y, 14.0) }
     for ix in [LAMP_X, RAYS_X] {
         let .Some((x, y)) = s.lamp_spot(ix) else { continue }
         let on = s.desk.edit.p[if ix == LAMP_X { LAMP } else { RAYS }] > 0.0
@@ -224,11 +230,7 @@ priv fn brush_marks(s: State, mut v: ui.View<Msg>, st: Stage) {
     }
     if s.desk.hover is .Some((x, y)) {
         if s.desk.fixing == 0 {
-            v.canvas("brush", ui.Size { w, h }) { mut g, _now =>
-                g.arc(at(x, y), s.desk.brush / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.5, ink: ui.Color.from_rgb(DIM, 0.5) })
-                g.arc(at(x, y), s.desk.brush / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.5, ink: rgb(0xffffff) })
-            }
-            v.decorative()
+            pointer_ring(mut v, w, h, x, y, s.desk.brush)
         }
         return
     }
@@ -238,6 +240,15 @@ priv fn brush_marks(s: State, mut v: ui.View<Msg>, st: Stage) {
         if x < 0.0 || y < 0.0 || x > w || y > h { continue }
         v.row("n$i", ui.Box { pad: ui.Insets { left: std.num.clamp(x - 12.0, 0.0, std.num.max(w - 28.0, 0.0)), top: std.num.clamp(y - 11.0, 0.0, std.num.max(h - 22.0, 0.0)), specified: true }, ..ui.Box.fill() }) { mut v => tag(mut v, "t", "${i + 1}") }
     }
+}
+
+/// A ring `across` wide around the pointer: the brush, or the spot to choose.
+priv fn pointer_ring(mut v: ui.View<Msg>, w: f32, h: f32, x: f32, y: f32, across: f32) {
+    v.canvas("brush", ui.Size { w, h }) { mut g, _now =>
+        g.arc(at(x, y), across / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.5, ink: ui.Color.from_rgb(DIM, 0.5) })
+        g.arc(at(x, y), across / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.5, ink: rgb(0xffffff) })
+    }
+    v.decorative()
 }
 
 fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
@@ -434,8 +445,14 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
     let w = s.panel_w()
     v.col("panel", ui.Box { w: pt(w), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
         v.stack("histogram", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(WELL)) }), ..fixed(w, HIST_H) }) { mut v =>
-            if !s.desk.histogram.is_none() { v.image("image", ui.Size { w, h: HIST_H }, s.desk.histogram) }
-            v.describe_image("Histogram")
+            if !s.desk.histogram.is_none() {
+                v.image("image", ui.Size { w, h: HIST_H }, s.desk.histogram)
+                v.describe_image("Histogram")
+                v.row("clips", ui.Box { justify: .SpaceBetween, pad: ui.Insets.all(4.0), ..ui.Box.fill() }) { mut v =>
+                    clip_button(s, mut v, "dark", "Shadows", s.desk.clip_dark, MARK_DARK)
+                    clip_button(s, mut v, "light", "Highlights", s.desk.clip_light, MARK_LIGHT)
+                }
+            }
         }
         v.scroll("sections", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v => if s.desk.mending { repairs(s, mut v, w - 32.0) } else { sections(s, mut v, w - 32.0) } }
         v.rect("edge", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(0x111111)) }) })
@@ -451,6 +468,28 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+/// What marks clipped areas, here and in `develop` in `native/render.m`.
+const MARK_LIGHT: u32 = 0xff4030
+const MARK_DARK: u32 = 0x407aff
+
+/// A corner of the histogram: filled in its color when that end is clipped. Either one turns the marks on and off.
+priv fn clip_button(s: State, mut v: ui.View<Msg>, key: str, name: str, part: f32, color: u32) {
+    let on = s.desk.marks
+    let clips = part >= CLIP_LEAST
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), hover_bg: .Some(rgb(RAISE2)), radius: 4.0, border_w: if on { 1.5 } else { 0.0 }, border: if on { .Some(rgb(LIT)) } else { .None }, focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { align: .Center, justify: .Center, style: st, ..fixed(22.0, 22.0) }) { mut v =>
+        v.on_click(act(.Marks))
+        glyph(mut v, "icon", if clips { "triangle.fill" } else { "triangle" }, 16.0, 10.0, if clips { color } else { 0x707070 })
+    }
+    v.describe_label("${clip_text(name, part)}. Mark clipped areas")
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Starts choosing a spot on the photo, and stops.
+priv fn spot_button(s: State, mut v: ui.View<Msg>, label: str, of: Spot) {
+    button(mut v, "spot", label, ButtonLook { symbol: "eyedropper", h: 24.0, side: 8.0, lit: s.desk.spot == of, off: s.cropping() || s.desk.image == 0 }, act(.Spot { of }))
 }
 
 const SECTIONS: [str; 12] = ["Light", "Color", "Look", "Curve", "Color mixer", "Toning", "Depth light", "Fog", "Lamp", "Light rays", "Detail and effects", "History"]
@@ -472,7 +511,16 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                         for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
                         if s.desk.hdr { adjust(s, mut v, HDR, w) }
                     }
-                    1 => for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }
+                    1 => {
+                        v.row("balance", ui.Box { h: pt(32.0), align: .Center, gap: 6.0 }) { mut v =>
+                            words(mut v, "White balance", 13.0, ui.FACE_REGULAR, TEXT)
+                            v.space()
+                            button(mut v, "auto", "Auto", ButtonLook { h: 24.0, side: 8.0, off: s.cropping() || s.desk.image == 0 }, act(.AutoBalance))
+                            v.describe_label("Auto white balance")
+                            spot_button(s, mut v, "Pick gray", .Neutral)
+                        }
+                        for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }
+                    }
                     2 => look(s, mut v, w)
                     3 => curve(s, mut v, w)
                     4 => mixer(s, mut v, w)
@@ -621,7 +669,11 @@ priv fn mixer(s: State, mut v: ui.View<Msg>, w: f32) {
         }
     }
     v.spacer("gap", .Fill, pt(12.0))
-    words(mut v, COLORS[s.desk.mix], 13.0, ui.FACE_SEMIBOLD, TEXT)
+    v.row("chosen", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
+        words(mut v, COLORS[s.desk.mix], 13.0, ui.FACE_SEMIBOLD, TEXT)
+        v.space()
+        spot_button(s, mut v, "Pick from photo", .Mixer)
+    }
     for part in 0u64..3u64 { adjust(s, mut v, MIXER + s.desk.mix * 3 + part, w) }
 }
 

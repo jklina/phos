@@ -180,6 +180,10 @@ pub enum Todo {
     StopRepair
     SavePatch { id: u32, key: u32, data: Vec<u8> }
     DropImage { image: u32 }
+    /// Looks at the color at `(x, y)` of the picture, 0-1, then calls `State.spot_found`.
+    Measure { of: Spot, x: f64, y: f64 }
+    /// Looks at the whole photo, then calls `State.auto_found`.
+    Balance
     SaveEdits { rows: Vec<EditRow> }
     /// Folds the typed name into `State.named`, for `State.create_preset`.
     NamePreset
