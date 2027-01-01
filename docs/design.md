@@ -53,7 +53,7 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 |---|---|
 | Top bar | 52 high |
 | Library | sidebar 224, info panel 272, grid fills the rest |
-| Edit | panel 312, tools 48 high, filmstrip thumbnails 64 high |
+| Edit | panel 312, tools 48 high, and 40 more for the sliders under them while cropping; filmstrip thumbnails 64 high |
 | Presets | list 348 wide, two tiles across with 12 between |
 | Histogram | 92 high |
 | Grid | 8 between photos, 12 between rows, 26 for the line under each photo |

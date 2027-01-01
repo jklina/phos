@@ -79,6 +79,23 @@ test "shapes have the right proportions on the photo" {
     let wide = Crop {}.shaped(Shape.R169.norm(1.5))
     assert std.f64.abs(wide.w * 1.5 / wide.h - 16.0 / 9.0) < 0.000001 && wide.w == 1.0
     assert Crop {}.shaped(Shape.Original.norm(1.5)) == Crop {}
+    let want: [(Shape, f64); 8] = [(.R32, 1.5), (.R23, 2.0 / 3.0), (.R43, 4.0 / 3.0), (.R34, 0.75), (.R54, 1.25), (.R45, 0.8), (.R169, 16.0 / 9.0), (.R916, 9.0 / 16.0)]
+    for (shape, ratio) in want {
+        for base in [1.5f64, 0.75f64, 1.0f64] {
+            let c = Crop {}.shaped(shape.norm(base))
+            assert std.f64.abs(c.w * base / c.h - ratio) < 0.000001 && std.f64.max(c.w, c.h) == 1.0
+            assert std.f64.abs(shape.swapped().norm(base) * base * ratio - 1.0) < 0.000001 && shape.swapped().swapped() == shape
+        }
+    }
+    for i in 0..SHAPES.len() { assert SHAPES[i].swapped() != SHAPES[i] || i < 3 || SHAPES[i] is .Custom }
+}
+
+test "a free crop swaps its sides around its middle" {
+    // 300 by 400 of a 1500 by 1000 photo.
+    let c = Crop { x: 0.3, y: 0.3, w: 0.2, h: 0.4 }.swapped(1.5)
+    assert near(c, Crop { x: 0.4 - 2.0 / 15.0, y: 0.35, w: 4.0 / 15.0, h: 0.3 }) && near(c.swapped(1.5), Crop { x: 0.3, y: 0.3, w: 0.2, h: 0.4 })
+    let all = Crop {}.swapped(1.5)
+    assert std.f64.abs(all.w * 1.5 / all.h - 1.0 / 1.5) < 0.000001 && std.f64.abs(all.h - 1.0) < 0.000001
 }
 
 /// Where the photo position at `(vx, vy)` of the picture is.

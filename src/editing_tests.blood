@@ -106,6 +106,46 @@ test "crop is one step on Done, nothing on Cancel, and kept when leaving" {
     assert !s.cropping() && s.desk.key == 0 && s.saved(5) is .Some(e) && e.at == 2 && e.edit.rot == 1
 }
 
+/// Width over height of the crop, in pixels.
+priv fn crop_ratio(s: State) -> f64 {
+    let a = s.asset(s.desk.key) ?? Asset {}
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    g.w / g.h
+}
+
+test "a shape can be typed, and every shape can stand or lie" {
+    let s = desk_of(5)
+    edit(mut s, .Ratio { ix: 0, text: "3" })
+    assert s.desk.ratio == [7.0, 5.0] && s.desk.ratio_typing is .None
+    edit(mut s, .Crop)
+    edit(mut s, .Shape { ix: SHAPES.len() - 1 })
+    assert s.desk.shape is .Custom && std.f64.abs(crop_ratio(s) - 1.4) < 0.000001
+    edit(mut s, .Ratio { ix: 0, text: "2,39" })
+    edit(mut s, .Ratio { ix: 1, text: "1" })
+    assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001
+    // Nonsense and shapes too long to keep leave it as it was.
+    for t in ["", "-3", "x", "0", "90"] { edit(mut s, .Ratio { ix: 1, text: t.clone() }) }
+    assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001 && s.desk.ratio_typing == .Some((1u64, "90"))
+    edit(mut s, .RatioTyped)
+    assert s.desk.ratio_typing is .None
+    edit(mut s, .Swap)
+    assert std.f64.abs(crop_ratio(s) - 1.0 / 2.39) < 0.000001 && s.desk.ratio == [1.0, 2.39]
+    // A corner keeps it.
+    edit(mut s, .Stretch { dx: -0.05, dy: 0.0 })
+    assert std.f64.abs(crop_ratio(s) - 1.0 / 2.39) < 0.000001
+    for (ix, ratio) in [(1u64, 1.5f64), (3u64, 1.5f64), (5u64, 4.0f64 / 3.0), (7u64, 1.25f64), (9u64, 16.0f64 / 9.0)] {
+        edit(mut s, .Shape { ix })
+        assert std.f64.abs(crop_ratio(s) - ratio) < 0.000001
+        edit(mut s, .Swap)
+        assert std.f64.abs(crop_ratio(s) - 1.0 / ratio) < 0.000001
+        edit(mut s, .Swap)
+        assert std.f64.abs(crop_ratio(s) - ratio) < 0.000001
+    }
+    edit(mut s, .Shape { ix: 0 })
+    edit(mut s, .Swap)
+    assert s.desk.shape is .Free && std.f64.abs(crop_ratio(s) - 9.0 / 16.0) < 0.000001
+}
+
 test "a crop corner follows the pointer and the photo stays put" {
     let s = desk_of(5)
     edit(mut s, .Crop)
@@ -212,7 +252,7 @@ test "zoom draws only the part in view, whatever the crop and rotation" {
     let _ = s.set_image(5, 9, false)
     edit(mut s, .Crop)
     edit(mut s, .Turn)
-    edit(mut s, .Shape { ix: 5 })
+    edit(mut s, .Shape { ix: 8 })
     edit(mut s, .CropEnd { keep: true })
     edit(mut s, .Compare)
     edit(mut s, .Zoom { to: 2.0 })

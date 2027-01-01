@@ -124,6 +124,13 @@ priv fn stage_edit(mut s: State, scene: str) {
         if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, false, true] }
         return
     }
+    if scene == "editcropshape" {
+        step(mut s, .Crop)
+        step(mut s, .Shape { ix: SHAPES.len() - 1 })
+        step(mut s, .Swap)
+        s.menu = .Shape
+        return
+    }
     if scene == "editcrop" {
         s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false, false]
         step(mut s, .Crop)
@@ -191,7 +198,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     step(mut s, .Crop)
     step(mut s, .Turn)
     step(mut s, .Flip)
-    step(mut s, .Shape { ix: 5 })
+    step(mut s, .Shape { ix: 8 })
     step(mut s, .Angle { to: -6.0 })
     step(mut s, .Drag { kind: .Start, x: 5.0, y: 30.0, from_x: 5.0, from_y: 30.0, w: 300.0, h: 500.0 })
     step(mut s, .CropEnd { keep: true })

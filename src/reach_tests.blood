@@ -197,6 +197,30 @@ test "the curve and the crop by keyboard" {
     assert !k.a.s.cropping() && k.a.s.can_undo()
 }
 
+test "a shape of one's own by keyboard, in the smallest window" {
+    let s = at_screen(.Edit)
+    s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
+    let k = Keys.new(move s)
+    k.key(.Char { ch: 'r' }, ui.Mods {})
+    assert k.to("Shape: Freeform")
+    k.key(.Down, ui.Mods {})
+    k.key(.Down, ui.Mods {})
+    for _ in 0u32..11u32 { k.key(.Down, ui.Mods {}) }
+    assert k.said().starts_with("Custom")
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.desk.shape is .Custom && k.a.s.cropping() && k.to("Shape height")
+    k.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    k.w.input_with(mut k.a, .Commit { text: "14" }, see, take)
+    k.turn()
+    // Return ends the number, not the crop.
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.cropping() && k.a.s.desk.ratio == [7.0, 14.0] && std.f64.abs(k.a.s.desk.edit.crop.w - 0.5) < 0.000001
+    for name in ["Swap portrait and landscape", "Rotate", "Flip", "Cancel", "Done", "Straighten, button"] {
+        assert k.to(name) && k.ringed()
+        assert k.w.rect_of(k.w.focused()) is .Some(it) && it.x >= 0.0 && it.x + it.w <= k.a.s.film_w() && it.y + it.h <= WINDOW_MIN_H
+    }
+}
+
 test "sliders say their value and move with the arrow keys" {
     let k = Keys.new(at_screen(.Edit))
     assert k.to("Contrast, button, 0")

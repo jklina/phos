@@ -410,16 +410,26 @@ pub const ANGLE_MAX: f64 = 20.0
 pub const CROP_MIN: f64 = 0.08
 
 @derive(Copy, Eq, Show)
-pub enum Shape { Free, Original, Square, R32, R23, R45, R169 }
+pub enum Shape { Free, Original, Square, R32, R23, R43, R34, R54, R45, R169, R916, Custom }
 
-pub const SHAPES: [Shape; 7] = [.Free, .Original, .Square, .R32, .R23, .R45, .R169]
-pub const SHAPE_NAMES: [str; 7] = ["Freeform", "Original", "Square", "3:2", "2:3", "4:5", "16:9"]
+pub const SHAPES: [Shape; 12] = [.Free, .Original, .Square, .R32, .R23, .R43, .R34, .R54, .R45, .R169, .R916, .Custom]
+pub const SHAPE_NAMES: [str; 12] = ["Freeform", "Original", "Square", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5", "16:9", "9:16", "Custom"]
 
 /// Width over height as fractions of a photo whose own shape is `base`; 0 when any shape will do.
+/// A custom one is in `Desk.ratio`.
 pub fn Shape.norm(s: Shape, base: f64) -> f64 {
     match s {
-        .Free => 0.0, .Original => 1.0, .Square => 1.0 / base, .R32 => 1.5 / base
+        .Free | .Custom => 0.0, .Original => 1.0, .Square => 1.0 / base, .R32 => 1.5 / base
         .R23 => 2.0 / 3.0 / base, .R45 => 0.8 / base, .R169 => 16.0 / 9.0 / base
+        .R43 => 4.0 / 3.0 / base, .R34 => 0.75 / base, .R54 => 1.25 / base, .R916 => 9.0 / 16.0 / base
+    }
+}
+
+/// The same shape lying down instead of standing, or the other way around. Those without a pair stay.
+pub fn Shape.swapped(s: Shape) -> Shape {
+    match s {
+        .R32 => .R23, .R23 => .R32, .R43 => .R34, .R34 => .R43, .R54 => .R45, .R45 => .R54, .R169 => .R916, .R916 => .R169
+        _ => s
     }
 }
 
@@ -438,6 +448,15 @@ pub fn Crop.shaped(c: Crop, norm: f64) -> Crop {
     let w = std.f64.min(1.0, norm)
     let h = w / norm
     Crop { x: c.x + c.w / 2.0 - w / 2.0, y: c.y + c.h / 2.0 - h / 2.0, w, h }.held()
+}
+
+/// As wide as it was high and the other way around, on a photo whose own shape is `base`. Around the same middle,
+/// and smaller if it has to be.
+pub fn Crop.swapped(c: Crop, base: f64) -> Crop {
+    let w = c.h / base
+    let h = c.w * base
+    let k = std.f64.min(1.0, std.f64.min(1.0 / w, 1.0 / h))
+    Crop { x: c.x + (c.w - w * k) / 2.0, y: c.y + (c.h - h * k) / 2.0, w: w * k, h: h * k }.held()
 }
 
 /// Drags one corner by `(dx, dy)`; the opposite corner stays.

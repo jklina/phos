@@ -21,7 +21,7 @@ priv fn act(move m: EditMsg) -> Msg { .Edit { do: move m } }
 
 priv fn keys(s: State, mut v: ui.View<Msg>) {
     if s.cropping() {
-        v.key(.Enter, ui.Mods {}, act(.CropEnd { keep: true }))
+        if s.menu is .None { v.key(.Enter, ui.Mods {}, act(.CropEnd { keep: true })) }
         v.key(.Escape, ui.Mods {}, if s.menu is .None { act(.CropEnd { keep: false }) } else { .Open { menu: .None } })
         v.key(.Left, ui.Mods {}, act(.Nudge { dx: -0.01, dy: 0.0 }))
         v.key(.Right, ui.Mods {}, act(.Nudge { dx: 0.01, dy: 0.0 }))
@@ -357,22 +357,48 @@ priv fn repairs(s: State, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
+/// The shape and what is done once, and under them what turns the photo.
 priv fn crop_tools(s: State, mut v: ui.View<Msg>) {
     v.row("tools", bar(mut v)) { mut v =>
-        let bare = s.film_w() < 860.0
+        let bare = s.film_w() < 760.0
         let shape: u64 = 0
         for i in 0..SHAPES.len() { if SHAPES[i] == s.desk.shape { shape = i } }
-        if !bare { words(mut v, "Shape", 13.0, ui.FACE_REGULAR, TEXT) }
+        words(mut v, "Shape", 13.0, ui.FACE_REGULAR, TEXT)
         choice(mut v, "shape", "Shape", 87.0, SHAPE_NAMES, shape, if s.menu is .Shape { .Open } else { .Closed }, .Open { menu: .Shape }, true) { i => act(.Shape { ix: i }) }
-        if !bare { words(mut v, "Straighten", 13.0, ui.FACE_REGULAR, TEXT) }
-        let room = std.num.clamp(s.film_w() - if bare { 424.0 } else { 793.0 }, 80.0, 255.0)
-        slider(mut v, "angle", "Straighten", s.desk.edit.angle.to_f32(), Track { min: -20.0, max: 20.0, step: 0.1, w: room, zero: 0.0, unit: "°" }) { x, _last => act(.Angle { to: x.to_f64() }) }
-        v.row("degrees", ui.Box { w: pt(38.0), justify: .End }) { mut v => words(mut v, degrees(s.desk.edit.angle), 13.0, ui.FACE_REGULAR, TEXT) }
+        if s.desk.shape is .Custom {
+            v.row("ratio", ui.Box { w: .Hug, h: pt(24.0), align: .Center, gap: 4.0 }) { mut v =>
+                ratio_side(s, mut v, 0)
+                words(mut v, ":", 13.0, ui.FACE_REGULAR, MUTED)
+                ratio_side(s, mut v, 1)
+            }
+        }
+        button(mut v, "swap", "Swap portrait and landscape", ButtonLook { symbol: "rectangle.portrait.rotate", off: s.desk.shape is .Square, bare: true }, act(.Swap))
+        v.space()
         button(mut v, "turn", "Rotate", ButtonLook { symbol: "arrow.clockwise", bare }, act(.Turn))
         button(mut v, "flip", "Flip", ButtonLook { symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", bare }, act(.Flip))
         v.space()
         button(mut v, "cancel", "Cancel", ButtonLook {}, act(.CropEnd { keep: false }))
         button(mut v, "done", "Done", ButtonLook { primary: true }, act(.CropEnd { keep: true }))
+    }
+    v.row("turns", ui.Box { h: pt(TURNS_H), align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 10.0, specified: true }, style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
+        words(mut v, "Straighten", 13.0, ui.FACE_REGULAR, TEXT)
+        slider(mut v, "angle", "Straighten", s.desk.edit.angle.to_f32(), Track { min: -20.0, max: 20.0, step: 0.1, w: std.num.clamp(s.film_w() - 160.0, 80.0, 255.0), zero: 0.0, unit: "°" }) { x, _last => act(.Angle { to: x.to_f64() }) }
+        v.row("degrees", ui.Box { w: pt(38.0), justify: .End }) { mut v => words(mut v, degrees(s.desk.edit.angle), 13.0, ui.FACE_REGULAR, TEXT) }
+    }
+}
+
+/// The width (0) or height (1) of the custom shape.
+priv fn ratio_side(s: State, mut v: ui.View<Msg>, ix: u64) {
+    let key = if ix == 0 { "w" } else { "h" }
+    let shown = if s.desk.ratio_typing is .Some((i, text)) && i == ix { text } else { number(s.desk.ratio[ix]) }
+    let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 2.0), text_align: .Some(.Center), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key) })
+    v.field(key, if ix == 0 { "Shape width" } else { "Shape height" }, shown, ui.FieldSpec { w: pt(44.0), h: pt(22.0), style: st }) { move text => act(.Ratio { ix, text }) }
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
+        match ev.kind {
+            .Key { key, .. } if key is .Enter => .Send(act(.RatioTyped))
+            .Blur => .Send(act(.RatioTyped))
+            _ => .Pass
+        }
     }
 }
 

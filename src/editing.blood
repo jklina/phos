@@ -4,6 +4,8 @@ namespace phos
 
 pub const PANEL_W: f32 = 312.0
 pub const TOOLS_H: f32 = 48.0
+/// The sliders under the tools while cropping.
+pub const TURNS_H: f32 = 40.0
 pub const FILM_H: f32 = 80.0
 pub const FILM_THUMB: f32 = 64.0
 pub const STAGE_PAD: f32 = 20.0
@@ -71,6 +73,11 @@ pub struct Desk {
     /// While cropping: the edit from before.
     pub crop_from: Option<Edit> = .None
     pub shape: Shape = .Free
+    /// Width and height of the custom shape, and the one being typed: 0 or 1, and the text so far.
+    pub ratio: [f64; 2] = [7.0, 5.0]
+    pub ratio_typing: Option<(u64, str)> = .None
+    /// The original shape, but standing for a photo that lies, or the other way around.
+    pub across: bool = false
     pub grab: Grab = .None
 
     /// Which sections are open: Light, Color, Look, Curve, Color mixer, Toning, Depth light, Fog, Lamp, Light rays, Detail and effects, History.
@@ -126,6 +133,11 @@ pub enum EditMsg {
     Crop
     CropEnd { keep: bool }
     Shape { ix: u64 }
+    /// Width (0) or height (1) of the custom shape, as typed.
+    Ratio { ix: u64, text: str }
+    RatioTyped
+    /// From landscape to portrait and back.
+    Swap
     Angle { to: f64 }
     Turn
     Flip
@@ -432,7 +444,7 @@ pub fn State.zoomed(s: State) -> bool { s.zoom_now() > 1.0 && s.screen is .Edit 
 pub struct Stage { pub w: f32, pub h: f32, pub see: ui.Rect }
 
 pub fn State.stage_size(s: State) -> ui.Size {
-    ui.Size { w: std.num.max(80.0, s.win.w - s.panel_w()), h: std.num.max(80.0, s.win.h - TOP_H - TOOLS_H - FILM_H) }
+    ui.Size { w: std.num.max(80.0, s.win.w - s.panel_w()), h: std.num.max(80.0, s.win.h - TOP_H - TOOLS_H - (if s.cropping() { TURNS_H } else { 0.0 }) - FILM_H) }
 }
 
 priv fn Geometry.ratio(g: Geometry) -> f32 { std.f64.clamp(g.w / std.f64.max(g.h, 0.001), 0.02, 50.0).to_f32() }
@@ -568,6 +580,7 @@ priv fn State.start_crop(mut s: State) {
     s.end_mend()
     s.desk.crop_from = .Some(s.desk.edit.clone())
     s.desk.shape = .Free
+    s.desk.across = false
     s.desk.original = false
     s.desk.point = .None
 }
@@ -583,7 +596,27 @@ priv fn State.end_crop(mut s: State, keep: bool) {
 priv fn State.norm(s: State) -> f64 {
     let .Some(a) = s.asset(s.desk.key) else { return 0.0 }
     let g = s.desk.edit.geometry(a.w, a.h, true)
-    s.desk.shape.norm(g.w / g.h)
+    let base = g.w / g.h
+    match s.desk.shape {
+        .Custom => s.desk.ratio[0] / s.desk.ratio[1] / base
+        .Original if s.desk.across => 1.0 / (base * base)
+        _ => s.desk.shape.norm(base)
+    }
+}
+
+priv fn State.swap_shape(mut s: State) {
+    let .Some(a) = s.asset(s.desk.key) else { return }
+    s.desk.shape = s.desk.shape.swapped()
+    if s.desk.shape is .Custom { s.desk.ratio = [s.desk.ratio[1], s.desk.ratio[0]] }
+    if s.desk.shape is .Original { s.desk.across = !s.desk.across }
+    let g = s.desk.edit.geometry(a.w, a.h, true)
+    s.desk.edit.crop = if s.desk.shape is .Free { s.desk.edit.crop.swapped(g.w / g.h) } else { s.desk.edit.crop.shaped(s.norm()) }
+}
+
+/// A side of a shape as typed, when it can be one: "3", "2.39" or "2,39".
+priv fn side_of(text: str) -> Option<f64> {
+    let v = std.num.parse_f64(std.text.trim(std.text.replace(text, ",", "."))) ?? 0.0
+    if std.f64.is_finite(v) && v >= 0.01 && v <= 100_000.0 { .Some(v) } else { .None }
 }
 
 priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32, w: f32, h: f32) {
@@ -1090,6 +1123,7 @@ priv fn State.paste_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
 
 pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
     if !(m is .Type { .. }) { s.end_typing() }
+    if !(m is .Ratio { .. }) { s.desk.ratio_typing = .None }
     match m {
         .Slide { ix, to } => s.slide(ix, to)
         .Settle { ix, to } => {
@@ -1131,8 +1165,22 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         .Shape { ix } => {
             s.menu = .None
             if ix < SHAPES.len() { s.desk.shape = SHAPES[ix] }
+            s.desk.across = false
             s.desk.edit.crop = s.desk.edit.crop.shaped(s.norm())
         }
+        .Ratio { ix, text } => {
+            if !s.cropping() || ix > 1 { return }
+            if side_of(text) is .Some(v) {
+                let to = s.desk.ratio
+                to[ix] = v
+                // Longer than this it couldn't keep its shape.
+                if to[0] / to[1] >= 0.1 && to[0] / to[1] <= 10.0 { s.desk.ratio = to }
+                s.desk.edit.crop = s.desk.edit.crop.shaped(s.norm())
+            }
+            s.desk.ratio_typing = .Some((ix, text))
+        }
+        .RatioTyped => {}
+        .Swap => if s.cropping() { s.swap_shape() }
         .Angle { to } => if s.cropping() { s.desk.edit.angle = std.f64.clamp(std.f64.round(to * 10.0) / 10.0, -ANGLE_MAX, ANGLE_MAX) }
         .Turn => if s.cropping() {
             s.desk.edit.turn()
