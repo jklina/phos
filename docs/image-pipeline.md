@@ -59,7 +59,7 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S.
 15. **Vibrance, saturation.** With `g = lum(c)` and `s` the HSV saturation, both taken once here: `c = mix(g, c, 1 + .9·vibrance·(1−s))`, then `c = mix(g, c, 1 + saturation)`
 16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. `color` is the fully saturated hue.
-17. **Look.** Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
+17. **Look.** A film is in `film.md`. A LUT: Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
 19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.
 

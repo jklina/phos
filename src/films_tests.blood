@@ -1,0 +1,202 @@
+namespace phos
+
+priv fn film_of(name: str) -> Table needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    read_film(std.sys.Fs.read("films/$name.phosfilm")?)?.table.clone()
+}
+
+priv fn film_error(text: str) -> str {
+    try {
+        let _ = read_film(std.bytes.of_str(text))?
+        ""
+    } catch { Refused.Because { why } => why }
+}
+
+/// A w by h part of a picture drawn on film, 0 for the first one.
+priv fn on_film(image: u32, t: Table, amount: f64, w: u32, h: u32, part: Tile) -> Vec<u8> needs { Native } {
+    let look = Native.look_put(t.rgb, t.dims, t.n, t.range)
+    assert look != 0
+    let e = Edit { look: .Some(Look { id: "1", name: "x", amount }), ..Edit.new() }
+    let px = develop(image, e.recipe(e.geometry(w, h, false), look), curve_table(e.curve, CURVE_STEPS), w, h, part)
+    Native.look_drop(look)
+    px
+}
+
+priv fn plain_picture(w: u64, h: u64, color: [u8; 3]) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for _ in 0..w * h { for v in [color[0], color[1], color[2], 255u8] { px.push(v) } }
+    px
+}
+
+/// The film without its grain.
+priv fn smooth(t: Table) -> Table {
+    let out = t.clone()
+    for i in 18u64..21u64 { out.rgb[i] = 0.0f32 }
+    out
+}
+
+/// Worked out by a program of its own, from the same files: docs/film.md.
+const ON_FILM: [(str, [[u8; 3]; 6]); 3] = [
+    ("Portra 400", [[119, 119, 119], [16, 22, 22], [216, 178, 160], [58, 114, 57], [117, 176, 210], [231, 231, 232]])
+    ("Velvia 100", [[119, 119, 120], [5, 7, 10], [231, 196, 161], [12, 129, 49], [117, 174, 223], [244, 244, 245]])
+    ("Tri-X 400", [[119, 119, 119], [14, 14, 14], [177, 177, 177], [88, 88, 88], [190, 190, 190], [237, 237, 237]])
+]
+
+test "each film turns colors into what its measurements say" {
+    provide { std.sys.SystemFs, Native } {
+        let from: [[u8; 3]; 6] = [[119, 119, 119], [30, 30, 30], [224, 180, 150], [60, 140, 60], [120, 170, 220], [240, 240, 240]]
+        for (name, want) in ON_FILM {
+            let t = smooth(film_of(name)?)
+            for i in 0..6u64 {
+                let image = Native.image_put(plain_picture(32, 32, from[i]), 32, 32)
+                let px = on_film(image, t, 100.0, 32, 32, Tile { w: 32, h: 32 })
+                for c in 0..3u64 { assert std.num.max(px[2048 + c], want[i][c]) - std.num.min(px[2048 + c], want[i][c]) <= 2 }
+                let none = on_film(image, t, 0.0, 32, 32, Tile { w: 32, h: 32 })
+                for c in 0..3u64 { assert none[2048 + c] == from[i][c] }
+                Native.image_drop(image)
+            }
+        }
+    }
+}
+
+test "parts of a picture on film fit together, grain and all" {
+    provide { std.sys.SystemFs, Native } {
+        let px = plain_picture(300, 200, [90, 110, 130])
+        // A bright patch, whose light spreads over the seams.
+        for y in 80..120u64 { for x in 130..170u64 { for c in 0..3u64 { px[(y * 300 + x) * 4 + c] = 255 } } }
+        let image = Native.image_put(px, 300, 200)
+        let t = film_of("Portra 400")?
+        let whole = on_film(image, t, 100.0, 3000, 2000, Tile { x: 1200, y: 700, w: 600, h: 600 })
+        for p in [Tile { x: 1200, y: 700, w: 300, h: 600 }, Tile { x: 1500, y: 900, w: 300, h: 250 }] {
+            let part = on_film(image, t, 100.0, 3000, 2000, p)
+            for y in 0..p.h.to_u64() { for x in 0..p.w.to_u64() * 4 {
+                let (a, b) = (part[y * p.w.to_u64() * 4 + x], whole[((y + p.y.to_u64() - 700) * 600 + p.x.to_u64() - 1200) * 4 + x])
+                assert std.num.max(a, b) - std.num.min(a, b) <= 2
+            } }
+        }
+        Native.image_drop(image)
+    }
+}
+
+/// How far the values of channel c are from their mean, on average.
+priv fn noisy(px: [u8], c: u64) -> f64 {
+    let n = px.len() / 4
+    let sum = 0.0
+    for i in 0..n { sum += px[i * 4 + c].to_f64() }
+    let off = 0.0
+    for i in 0..n { off += std.f64.abs(px[i * 4 + c].to_f64() - sum / n.to_f64()) }
+    off / n.to_f64()
+}
+
+test "grain shows more up close, and is gray on black and white film" {
+    provide { std.sys.SystemFs, Native } {
+        let image = Native.image_put(plain_picture(60, 40, [119, 119, 119]), 60, 40)
+        let part = Tile { x: 100, y: 100, w: 200, h: 200 }
+        let color = film_of("Portra 400")?
+        let near = on_film(image, color, 100.0, 6000, 4000, part)
+        let far = on_film(image, color, 100.0, 600, 400, part)
+        assert noisy(near, 1) > 2.0 * noisy(far, 1) && noisy(far, 1) < 1.5
+        let silver = on_film(image, film_of("Tri-X 400")?, 100.0, 6000, 4000, part)
+        assert noisy(silver, 1) > noisy(near, 1)
+        for i in 0..silver.len() / 4 { assert silver[i * 4] == silver[i * 4 + 1] && silver[i * 4] == silver[i * 4 + 2] }
+        Native.image_drop(image)
+    }
+}
+
+test "light from behind the film glows red around bright things" {
+    provide { std.sys.SystemFs, Native } {
+        let px = plain_picture(600, 400, [20, 20, 20])
+        for y in 100..300u64 { for x in 0..300u64 { for c in 0..3u64 { px[(y * 600 + x) * 4 + c] = 255 } } }
+        let image = Native.image_put(px, 600, 400)
+        // Ten times as much as it has, as if its back were bare.
+        let t = smooth(film_of("Portra 400")?)
+        for i in 22u64..25u64 { t.rgb[i] = t.rgb[i] * 10.0f32 }
+        let out = on_film(image, t, 100.0, 600, 400, Tile { w: 600, h: 400 })
+        let (beside, away) = ((200u64 * 600 + 301) * 4, (200u64 * 600 + 500) * 4)
+        assert out[beside] > out[away] + 8 && out[beside] - out[away] > out[beside + 2] - out[away + 2]
+        Native.image_drop(image)
+    }
+}
+
+test "film files that can't be right are refused" {
+    provide { std.sys.SystemFs } {
+        let good = std.sys.Fs.read_text("films/Tri-X 400.phosfilm")?
+        assert read_film(std.bytes.of_str(good))?.name == "Tri-X 400"
+        let damaged = "The film file is damaged or incomplete."
+        assert film_error("") == "It doesn’t look like a film for Phos."
+        assert film_error("LUT_3D_SIZE 2") == "It doesn’t look like a film for Phos."
+        assert film_error(std.text.replace(good, "PHOS_FILM 1", "PHOS_FILM 2")) == "It was made for a newer version of Phos."
+        for (was, now) in [("COLOR_SIZE 33", "COLOR_SIZE 32"), ("COLOR_SIZE 33", "COLOR_SIZE 1e9"), ("CURVE_SIZE 128", ""), ("MONO 1", "MONO x"), ("CLOUD 9", "CLOUD 9 9")
+            ("FRAME 36000", "FRAME 1"), ("SOFT 3.4", "SOFT -1"), ("SOFT 3.4", "SOFT nan"), ("HOLD ", "HELD ")] {
+            assert std.text.contains(good, was)
+            assert film_error(std.text.replace(good, was, now)) == damaged
+        }
+        assert film_error("$good\n0 0 0\n") == damaged && film_error("$good\n0 0\n") == damaged
+    }
+}
+
+test "drawing with a film is quick enough to follow a slider" {
+    provide { std.sys.SystemFs, Native } {
+        let image = Native.image_put(plain_picture(2000, 1333, [120, 130, 140]), 2000, 1333)
+        let t = film_of("Portra 400")?
+        let look = Native.look_put(t.rgb, t.dims, t.n, t.range)
+        let e = Edit { look: .Some(Look { id: "1", name: "x" }), ..Edit.new() }
+        let r = e.recipe(e.geometry(2000, 1333, false), look)
+        let times: Vec<f64> = []
+        for _ in 0..20u32 {
+            let _ = develop(image, r, curve_table(e.curve, CURVE_STEPS), 2000, 1333, Tile { w: 2000, h: 1333 })
+            times.push(Native.render_ms())
+        }
+        times.sort()
+        dbg("2000 px on film: middle ${times[10]} ms, slowest ${times[19]} ms")
+        assert times[10] < 60.0
+        Native.look_drop(look)
+        Native.image_drop(image)
+    }
+}
+
+test "a large photo on film exports whole" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let run = Native.export_open(996, 0)
+        assert wait_for(run).total == 1
+        let image = Native.image_put(plain_picture(600, 400, [224, 180, 150]), 600, 400)
+        let t = smooth(film_of("Portra 400")?)
+        let e = Edit { look: .Some(Look { id: "1", name: "x" }), ..Edit.new() }
+        Native.export_save(run, image, e.recipe(e.geometry(6000, 4000, false), Native.look_put(t.rgb, t.dims, t.n, t.range)), curve_table(e.curve, CURVE_STEPS), 6000, 4000,
+            std.bytes.of_str(std.r#test.TempDir.path(tmp)), std.bytes.of_str("film"), FileFormat {})
+        assert wait_for(run).kind == EV_EXPORT_SAVED
+        let back = Native.image_file(std.bytes.of_str("${std.r#test.TempDir.path(tmp)}/film.jpg"), 6000, 0)
+        let px = develop(back, Edit.new().recipe(Edit.new().geometry(60, 40, false), 0), curve_table(Edit.new().curve, CURVE_STEPS), 60, 40, Tile { w: 60, h: 40 })
+        // Also where the strips it was drawn in meet.
+        for i in 0..60u64 * 40 { for c in 0..3u64 { assert off_by(px[i * 4 + c], ON_FILM[0].1[2][c].to_f64()) <= 3.0 } }
+        Native.image_drop(back)
+    }
+}
+
+test "film uses up what a RAW file has above white" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(997, 0)
+        assert wait_for(run).total == 1
+        let t = smooth(film_of("Portra 400")?)
+        let look = Native.look_put(t.rgb, t.dims, t.n, t.range)
+        for (amount, hdr) in [(100.0f64, 0u32), (0.0f64, 1u32)] {
+            // Exporting lets go of the photo.
+            let image = Native.image_file(std.bytes.of_str("fixtures/raw/steps.dng"), 4096, 0)
+            let e = Edit { look: .Some(Look { id: "1", name: "x", amount }), ..Edit.new() }
+            Native.export_save(run, image, e.recipe(e.geometry(384, 256, false), look), curve_table(e.curve, CURVE_STEPS), 384, 256,
+                std.bytes.of_str(dir), std.bytes.of_str("at$hdr"), FileFormat { hdr: 1 })
+            assert wait_for(run).kind == EV_EXPORT_SAVED
+            let back = Native.image_file(std.bytes.of_str("$dir/at$hdr.jpg"), 4096, 0)
+            // The paper is as bright as it gets; without the film the light is still there.
+            assert back != 0 && Native.image_hdr(back) == hdr
+            Native.image_drop(back)
+        }
+        Native.look_drop(look)
+    }
+}

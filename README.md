@@ -21,6 +21,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
 - **RAW files.** Edits start from what the sensor saw, so blown-out highlights can come back. They have a badge in the library.
 - **HDR.** Photos from phones and RAW files show what is brighter than white, on screens that can. JPEG exports keep that, and look normal everywhere else.
+- **Film.** Import Portra 400, Velvia 100 or Tri-X 400 from [`films/`](films/). They aren’t filters: light falls on the film’s layers, they develop, and the negative is printed, with its grain and glow.
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
 - **Presets.** 16 are built in, and you can import Lightroom `.xmp` presets and `.cube` looks.
@@ -127,6 +128,7 @@ Phos is under the [MIT License](LICENSE). The models and the stock photos aren't
 | Search | MobileCLIP-S2 by Apple, word list from OpenAI's CLIP | [Apple's own terms, and MIT](native/Search-LICENSE.txt) |
 | People | AuraFace by fal | [Apache 2.0](native/Face-LICENSE.txt) |
 | Pets | DINOv2 Small by Meta, trained further for Phos | [Apache 2.0](native/pet-model/Pet-LICENSE.txt) |
+| Films, to import | Portra 400 and Velvia 100, from [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea Volpato, modified | [CC BY-SA 4.0](films/README.md) |
 | Places | Lists of towns from [GeoNames](https://www.geonames.org) | [CC BY 4.0](native/places/Places-LICENSE.txt) |
 | Event names | Apple's on-device model, part of macOS 27 | |
 | Quick repair | LaMa | [Apache 2.0](native/Repair-LICENSE.txt) |

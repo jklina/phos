@@ -4,12 +4,12 @@ Reference code: `mockups/js/import.js`. Sample files and expected results: `fixt
 
 ## For every file
 
-- Accept `.cube` and `.xmp`, any letter case, up to 80 MB.
+- Accept `.cube`, `.xmp` and `.phosfilm`, any letter case, up to 80 MB.
 - Names already in use get " 2", " 3" and so on, ignoring case.
 - `.lrtemplate`: "This is Lightroom's older preset format. Open it in Lightroom and export it as .xmp first."
 - Photos dropped on the window, or imported from a camera, are added to Apple Photos, one at a time. macOS decides what is a photo.
 - Videos and folders are turned down, each with its own message.
-- Anything else: "Only photos, and .cube and .xmp files, can be imported."
+- Anything else: "Only photos, and .cube, .xmp and .phosfilm files, can be imported."
 
 ## `.cube`
 
@@ -31,6 +31,16 @@ Becomes a **look**, in the group "Looks", named after the file. Save the table i
 | A minimum not below its maximum | "Its color range isn't valid." |
 
 A `.cube` file doesn't say which color space it expects. Phos assumes ordinary sRGB pictures. LUTs made for video log footage will look wrong, and that's expected.
+
+## `.phosfilm`
+
+Becomes a **look** too, named after its `TITLE`. The format is in `film.md`.
+
+| Problem | Message |
+|---|---|
+| No `PHOS_FILM` | "It doesn't look like a film for Phos." |
+| A version other than 1 | "It was made for a newer version of Phos." |
+| Anything missing, too many, or out of range | "The film file is damaged or incomplete." |
 
 ## Lightroom `.xmp`
 

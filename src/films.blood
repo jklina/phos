@@ -1,0 +1,78 @@
+/// Reads `.phosfilm` files: how a film and its paper answer to light, measured. `docs/film.md` explains them and what is
+/// done with them. A film is kept as a look, so it is a `Table` too. Files come from anywhere: nothing in them is trusted.
+namespace phos
+
+/// `Table.dims` of a film. `rgb` has the numbers of `FILM_PARTS` in order, then `FILM_STEPS` rows of six, then the colors.
+/// `range` is three times 0, then how dense each layer can get. native/render.m reads it.
+pub const FILM: u32 = 4
+pub const FILM_STEPS: u64 = 128
+pub const FILM_HEAD: u64 = 32
+
+/// A line of the file: its name, how many numbers it has, and how large they can be. All from 0.
+priv const FILM_PARTS: [(str, u64, f64); 11] = [
+    ("EXPOSE", 9, 4.0), ("HOLD", 9, 1.0), ("GRAIN", 3, 0.1), ("CLOUD", 1, 50.0), ("HALO", 3, 0.9), ("HALO_SIZE", 1, 200.0)
+    ("SOFT", 1, 50.0), ("REACH", 1, 100.0), ("FRAME", 1, 300000.0), ("MONO", 1, 1.0), ("TOP", 3, 10.0)
+]
+
+pub struct FoundFilm { pub name: str, pub table: Table }
+
+pub fn read_film(file: [u8]) -> FoundFilm fails { Refused } {
+    let text = std.text.from_utf8_lossy(without_mark(file))
+    let damaged = "The film file is damaged or incomplete."
+    let name = ""
+    let version: f64 = 0.0
+    let n: f64 = 0.0
+    let steps: f64 = 0.0
+    let parts: Vec<Vec<f32>> = [[] for _ in FILM_PARTS]
+    let rows: Vec<f32> = []
+    for line in std.text.lines(text) {
+        let t = std.text.trim(line)
+        if t.is_empty() || t.starts_with("#") { continue }
+        let words = [w.clone() for w in std.text.split(t, " ") if !w.is_empty()]
+        let c = std.bytes.of_str(words[0])[0]
+        if (c >= '0' && c <= '9') || c == '.' || c == '-' {
+            let want: u64 = if rows.len() < FILM_STEPS * 6 { 6 } else { 3 }
+            if words.len() != want { fail .Because { why: damaged } }
+            for w in words {
+                let x = std.num.parse_f64(w) ?? std.f64.NAN
+                if !(x >= 0.0 && x <= 10.0) { fail .Because { why: damaged } }
+                rows.push(x.to_f32())
+            }
+            continue
+        }
+        if words[0] == "TITLE" { name = std.text.trim(t[5..t.len()]).clone() }
+        let first = if words.len() > 1 { std.num.parse_f64(words[1]) ?? std.f64.NAN } else { std.f64.NAN }
+        if words[0] == "PHOS_FILM" { version = first }
+        if words[0] == "CURVE_SIZE" { steps = first }
+        if words[0] == "COLOR_SIZE" { n = first }
+        for i in 0..FILM_PARTS.len() {
+            if words[0] != FILM_PARTS[i].0 { continue }
+            parts[i] = []
+            for k in 1..words.len() {
+                let x = std.num.parse_f64(words[k]) ?? std.f64.NAN
+                if !(x >= 0.0 && x <= FILM_PARTS[i].2) { fail .Because { why: damaged } }
+                parts[i].push(x.to_f32())
+            }
+        }
+    }
+    if version == 0.0 { fail .Because { why: "It doesn’t look like a film for Phos." } }
+    if version != 1.0 { fail .Because { why: "It was made for a newer version of Phos." } }
+    if steps != FILM_STEPS.to_f64() || !(n >= 2.0 && n <= 65.0) || std.f64.floor(n) != n { fail .Because { why: damaged } }
+    let side = n.to_u64()
+    if rows.len() != FILM_STEPS * 6 + side * side * side * 3 { fail .Because { why: damaged } }
+    let rgb: Vec<f32> = []
+    for i in 0..FILM_PARTS.len() {
+        if parts[i].len() != FILM_PARTS[i].1 { fail .Because { why: damaged } }
+        // The last is the range.
+        if i + 1 < FILM_PARTS.len() { for x in parts[i] { rgb.push(x) } }
+    }
+    while rgb.len() < FILM_HEAD { rgb.push(0.0f32) }
+    for x in rows { rgb.push(x) }
+    let range: Vec<f32> = [0.0f32, 0.0f32, 0.0f32]
+    for x in parts[10] {
+        if x < 0.1f32 { fail .Because { why: damaged } }
+        range.push(x)
+    }
+    if parts[8][0] < 1000.0f32 { fail .Because { why: damaged } }
+    FoundFilm { name, table: Table { dims: FILM, n: side.to_u32(), range, rgb } }
+}

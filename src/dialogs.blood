@@ -195,7 +195,7 @@ fn drop_here(mut v: ui.View<Msg>) {
     v.col("drop", ui.Box { pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(BG, 0.9)), border_w: 2.0, border: .Some(rgb(ACCENT)), radius: 12.0 })
         v.col("box", ui.Box { align: .Center, justify: .Center, gap: 6.0, style: st, ..ui.Box.fill() }) { mut v => words(mut v, "Drop photos to add them to Apple Photos", 15.0, ui.FACE_SEMIBOLD, TEXT)
-            words(mut v, "or .cube and .xmp files to import them as looks and presets", 13.0, ui.FACE_REGULAR, MUTED) }
+            words(mut v, "or .cube, .xmp and .phosfilm files to import them as looks and presets", 13.0, ui.FACE_REGULAR, MUTED) }
     }
 }
 

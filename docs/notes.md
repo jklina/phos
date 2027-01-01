@@ -78,6 +78,7 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - That layer lies over everything in the window, so it is off while cropping, repairing, comparing, or with a dialog or menu open. The grid, Presets and the export preview show normal brightness.
 - JPEG exports get a gain map of half the size (`codecs/src/gain.blood`), for ISO 21496-1 and Ultra HDR; other programs show the normal picture. PNG, WebP and JPEG XL exports have none. macOS reads ours back with the brightness put in.
 - What a repair takes out takes its light along, judged by how dark the patch is.
+- Films (`docs/film.md`) are files to import, not built in, so that the app stays under the MIT license: the data of the color films is CC BY-SA 4.0, which goes for anything made from it. `films/` has three. They have no settings of their own yet but the amount; Exposure before them works like exposing the film more or less, with the print following.
 - Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, controls only RAW files have (white balance in kelvin, their own noise reduction).
 
 ## Defaults the user can still change

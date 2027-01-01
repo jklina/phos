@@ -15,6 +15,7 @@ The app is built and in use. What it does is in the code and its tests; progress
 | `docs/screens/` | A picture of each screen, 1 pixel = 1 point | Next to `design.md` |
 | `docs/image-pipeline.md` | Adjustment order and formulas, edit format, presets | Before changing the image engine |
 | `docs/import.md` | `.cube` and Lightroom `.xmp` rules | Before changing imports |
+| `films/`, `scripts/make-films.py`, `docs/film.md` | Films to import, how they are made, and how photos are put on them. The color ones are CC BY-SA 4.0: keep their credit | When changing how films work, or adding one |
 | `fixtures/` | Sample files and expected results; see its README | With either of those |
 | `native/search-model/` | The search model, not in git; `scripts/get-search-model.sh` gets it | When building on another Mac |
 | `native/repair-model/` | The small model of the Repair tool (Quick), not in git; `scripts/get-repair-model.sh` gets it | When building on another Mac |

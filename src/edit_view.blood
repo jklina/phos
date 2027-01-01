@@ -548,8 +548,8 @@ priv fn look(s: State, mut v: ui.View<Msg>, w: f32) {
     let state: MenuState = if names.len() == 1 || s.cropping() { .Off } else if s.menu is .Look { .Open } else { .Closed }
     v.col("look", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
         v.col("menu", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
-            words(mut v, "Imported LUT", 13.0, ui.FACE_REGULAR, MUTED)
-            choice(mut v, "lut", "Imported LUT", w, names, s.look_ix(), state, .Open { menu: .Look }, false) { i => act(.PickLook { ix: i }) }
+            words(mut v, "Film or LUT", 13.0, ui.FACE_REGULAR, MUTED)
+            choice(mut v, "lut", "Film or LUT", w, names, s.look_ix(), state, .Open { menu: .Look }, false) { i => act(.PickLook { ix: i }) }
         }
         if s.desk.edit.look is .Some(l) {
             v.col("amount", ui.Box { h: pt(48.0) }) { mut v =>
@@ -561,7 +561,7 @@ priv fn look(s: State, mut v: ui.View<Msg>, w: f32) {
                 slider(mut v, "slider", "Look amount", l.amount.to_f32(), Track { min: 0.0, max: 100.0, step: 1.0, w, zero: 0.0, unit: "%" }) { x, last => act(.LookAmount { to: x.to_f64(), last }) }
             }
         }
-        if names.len() == 1 { words(mut v, "Import a .cube file to use it here.", 13.0, ui.FACE_REGULAR, MUTED) }
+        if names.len() == 1 { words(mut v, "Import a .phosfilm or .cube file to use it here.", 13.0, ui.FACE_REGULAR, MUTED) }
         button(mut v, "import", "Import", ButtonLook { fill: true, off: s.cropping() }, .Import)
     }
 }

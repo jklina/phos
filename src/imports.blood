@@ -6,7 +6,7 @@ namespace phos
 pub enum Refused { Because { why: str } }
 
 /// A color table: `n` steps per side with red changing fastest, or with `dims` 1 one curve per
-/// channel. `range` is the input for the first and last step: three minimums, then three maximums.
+/// channel, or `FILM`. `range` is the input for the first and last step: three minimums, then three maximums.
 @derive(Eq, Show)
 pub struct Table { pub dims: u32, pub n: u32, pub range: Vec<f32>, pub rgb: Vec<f32> }
 
@@ -40,7 +40,7 @@ pub fn path_name(path: str) -> str {
 priv fn is_blank(b: u8) -> bool { b <= 32 }
 
 /// Leaves out the mark some editors put at the start of a text file.
-priv fn without_mark(b: [u8]) -> [u8] from { b } { if b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { b[3..b.len()] } else { b } }
+fn without_mark(b: [u8]) -> [u8] from { b } { if b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { b[3..b.len()] } else { b } }
 
 priv fn number_in(b: [u8]) -> f64 {
     let from: u64 = if b.len() > 1 && b[0] == '+' { 1 } else { 0 }

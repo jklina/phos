@@ -1,0 +1,7 @@
+Changes to spektrafilm's profiles (version 0.3.2, commit 3bb2c2d), made for Phos by Joshua Klina, 31 December 2026:
+
+- Portra 400: the profiles kodak_portra_400 and kodak_portra_endura as one file. Velvia 100: the profile fujifilm_velvia_100.
+- Resampled to 10 nm and 128 steps of exposure, worked out into the numbers and the color table that Phos draws with.
+- Added, as estimates that are not from spektrafilm: how the layers hold each other back, grain, halation and sharpness.
+
+scripts/make-films.py in https://github.com/jklina/phos does all of it.

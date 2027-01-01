@@ -443,7 +443,7 @@ priv const NOTES: [str; 8] = [
     "Near and far settings, fog, the lamp and light rays use an estimated depth map. lamp_across and lamp_down place the lamp in percent of the uncropped photo; lamp_depth 100 is closest to the camera. fog is an even haze; low_clouds, 20 to 60, are banks of cloud among distant things, with cloud_height from 0 at the bottom of the photo to 100 at the top; fog_start is how far away both begin. light_rays, 30 to 70, come from the photo's own light, the sun or a window, in its color; only set rays_across and rays_down, from -50 to 150 percent, to have them come from elsewhere, also outside the photo; rays_placed 0 returns them to the photo's light. rays_shadows, 30 to 70, darkens what lies in the shadow of things in that light."
     "The curve is 2 to 8 points [x, y] from 0 to 1, x going up; [[0,0],[1,1]] is straight."
     "The crop is x, y, width and height as parts, 0 to 1, of the photo after turning and straightening."
-    "Presets in Looks are color tables: they add to the settings instead of replacing them."
+    "Presets in Looks are color tables and films: they add to the settings instead of replacing them. A film brings its own contrast, color and grain."
     "repairs counts the things the user took out of the photo by hand. They always stay, also with reset."
 ]
 

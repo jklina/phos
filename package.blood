@@ -19,7 +19,7 @@ Package {
             c_sources: ["native/phos.m", "native/shared.m", "native/library.m", "native/camera.m", "native/render.m", "native/raw.m", "native/hdr.m", "native/depth.m", "native/search.m", "native/faces.m", "native/title.m", "native/repair.m", "native/fill.m", "native/export.m", "native/codecs.m", "native/update.m"]
             include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "AVFoundation", "CoreGraphics", "CoreImage", "CoreML", "CoreVideo", "Foundation", "ImageCaptureCore", "ImageIO", "IOSurface", "Metal", "Photos", "QuartzCore", "Security", "UniformTypeIdentifiers", "Vision"]
+            frameworks: ["AppKit", "AVFoundation", "CoreGraphics", "CoreImage", "CoreML", "CoreVideo", "Foundation", "ImageCaptureCore", "ImageIO", "IOSurface", "Metal", "MetalPerformanceShaders", "Photos", "QuartzCore", "Security", "UniformTypeIdentifiers", "Vision"]
         }
     } }
 }

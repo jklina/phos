@@ -548,12 +548,12 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
         s.refuse_file(shown, "This is Lightroom’s older preset format. Open it in Lightroom and export it as .xmp first.")
         return
     }
-    if ext != "cube" && ext != "xmp" {
+    if ext != "cube" && ext != "xmp" && ext != "phosfilm" {
         match Native.file_kind(std.bytes.of_str(path).view_of()) {
             1 => Native.add_photo(std.bytes.of_str(path).view_of(), s.photo_dropped(path))
             2 => s.refuse_file(shown, "Phos doesn’t show videos, so it doesn’t add them either.")
             3 => s.refuse_file(shown, "Folders can’t be added. Open it and drag the photos in it.")
-            _ => s.refuse_file(shown, "Only photos, and .cube and .xmp files, can be imported.")
+            _ => s.refuse_file(shown, "Only photos, and .cube, .xmp and .phosfilm files, can be imported.")
         }
         return
     }
@@ -564,6 +564,11 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
             let table = read_cube(file)?
             let folded = fold(name)
             s.add_import(name, folded, Edit.new(), [], .Some(table))
+        } else if ext == "phosfilm" {
+            let got = read_film(file)?
+            let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
+            let folded = fold(title)
+            s.add_import(title, folded, Edit.new(), [], .Some(got.table.clone()))
         } else {
             let got = read_xmp(file)?
             let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
@@ -580,9 +585,9 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
 priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
     try {
         let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
-            title: .Some("Import LUTs and presets"), prompt: .Some("Import"), allows_multiple: true
+            title: .Some("Import films, LUTs and presets"), prompt: .Some("Import"), allows_multiple: true
             // The older format is listed so that choosing one can explain what to do.
-            allowed_extensions: ["cube", "xmp", "lrtemplate"]
+            allowed_extensions: ["cube", "xmp", "phosfilm", "lrtemplate"]
         })?
         if got is .Some(paths) { s.take_files(paths) }
     } catch { e => {

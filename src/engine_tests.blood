@@ -18,7 +18,7 @@ priv fn flat(r: u8, g: u8, b: u8, w: u32, h: u32) -> Vec<u8> {
     px
 }
 
-priv fn off_by(a: u8, b: f64) -> f64 { std.f64.abs(a.to_f64() - b) }
+fn off_by(a: u8, b: f64) -> f64 { std.f64.abs(a.to_f64() - b) }
 
 test "every flat color case matches the mockup within 2" {
     provide { std.sys.SystemFs, Native } {

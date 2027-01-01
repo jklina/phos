@@ -163,7 +163,8 @@ uint32_t sl_glow(uint64_t host, uint32_t image, const sl_recipe *r, const float 
 void     sl_glow_off(void);
 float    sl_glow_room(uint64_t host);
 // dims 3: n*n*n rows of red, green, blue with red changing fastest. dims 1: n rows, a curve per
-// channel. range: 3 minimums, 3 maximums.
+// channel. dims SL_FILM: a film, as src/films.blood makes it. range: 3 minimums, 3 maximums.
+enum { SL_FILM = 4 };
 uint32_t sl_look_put(const float *rgb, uint64_t len, uint32_t dims, uint32_t n, const float *range, uint64_t range_len);
 void     sl_look_drop(uint32_t look);
 // Depth light, fog, lamp and rays (settings 44 to 47, 50, 52, 58 and 60) need a map of how near things are. Asks for one, which is made on
