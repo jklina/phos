@@ -48,7 +48,7 @@ static NSString *const SHADER = @R"MSL(
 using namespace metal;
 
 struct Job {
-    float geo[6];
+    float geo[6], lean[2];
     float exposure, contrast, highlights, shadows, whites, blacks, temp, tint, vibrance, saturation,
           clarity, dehaze, sharpen, noise, vignette, grain, sh_hue, sh_amt, hi_hue, hi_amt;
     float mix[24];
@@ -70,6 +70,9 @@ struct Job {
     float fit;
     uint pass, in_x, in_y;
 };
+
+// Whether there is perspective. Built in, not asked of j, so that pictures without it come out the same to the last bit.
+constant bool LEANS [[function_constant(0)]];
 
 constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
 constexpr sampler smp(filter::linear, mip_filter::linear, address::clamp_to_edge);
@@ -330,8 +333,11 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
         }
         if (j.cloud > 0) {
             // Level in the picture as it is turned now, and at the same place however it is cropped.
-            float2 sides = size / longest, right = normalize(gx * size), up = -normalize(gy * size), at = (uv - .5) * sides;
-            if (gx.x * gy.y < gx.y * gy.x) right = -right;  // a flipped photo takes its clouds along
+            // With perspective as it is turned in the middle of the photo.
+            float2 lx = gx, ly = gy;
+            if (LEANS) { lx = float2(j.geo[0], j.geo[1]) - .5 * j.lean[0]; ly = float2(j.geo[2], j.geo[3]) - .5 * j.lean[1]; }
+            float2 sides = size / longest, right = normalize(lx * size), up = -normalize(ly * size), at = (uv - .5) * sides;
+            if (lx.x * ly.y < lx.y * ly.x) right = -right;  // a flipped photo takes its clouds along
             float2 spot = float2(dot(at, right), dot(at, up) - (j.cloud_height - .5) * dot(abs(up), sides));
             float4 bank = clouds(j, spot, away, air);
             L = L * bank.w + bank.xyz;
@@ -439,6 +445,12 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     float2 v = (float2(gid + uint2(j.x, j.y)) + .5) / float2(j.w, j.h);
     float2 gx = float2(j.geo[0], j.geo[1]), gy = float2(j.geo[2], j.geo[3]);
     float2 uv = gx * v.x + gy * v.y + float2(j.geo[4], j.geo[5]);
+    if (LEANS) {  // from here on gx and gy are for this spot only
+        float by = 1 + j.lean[0] * v.x + j.lean[1] * v.y;
+        uv /= by;
+        gx = (gx - uv * j.lean[0]) / by;
+        gy = (gy - uv * j.lean[1]) / by;
+    }
     float2 size = float2(img.get_width(), img.get_height());
 
     float stops = 0, g;
@@ -650,6 +662,7 @@ enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
 
 static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_queue;
+static id<MTLLibrary> g_lib;
 static id<MTLComputePipelineState> g_pso, g_shrink, g_mend, g_eclipse, g_film[4];
 static id<MTLTexture> g_no_look;
 static id<MTLBuffer> g_no_line;
@@ -667,6 +680,13 @@ static id<MTLTexture> cube_texture(uint32_t n) {
     return [g_dev newTextureWithDescriptor:d];
 }
 
+static id<MTLComputePipelineState> develop_made(BOOL leans, NSError **e) {
+    MTLFunctionConstantValues *with = [MTLFunctionConstantValues new];
+    [with setConstantValue:&leans type:MTLDataTypeBool atIndex:0];
+    id<MTLFunction> fn = [g_lib newFunctionWithName:@"develop" constantValues:with error:e];
+    return fn ? [g_dev newComputePipelineStateWithFunction:fn error:e] : nil;
+}
+
 static BOOL ready(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -676,8 +696,8 @@ static BOOL ready(void) {
         MTLCompileOptions *how = [MTLCompileOptions new];
         how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS)};
         id<MTLLibrary> lib = [g_dev newLibraryWithSource:SHADER options:how error:&e];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"develop"];
-        if (fn) g_pso = [g_dev newComputePipelineStateWithFunction:fn error:&e];
+        g_lib = lib;
+        g_pso = develop_made(NO, &e);
         id<MTLFunction> small = [lib newFunctionWithName:@"shrink"];
         if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
         id<MTLFunction> lay = [lib newFunctionWithName:@"mend"];
@@ -1144,6 +1164,21 @@ uint32_t sl_light(uint32_t image, float *out, uint64_t cap) {
 
 static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->mended && p->fixed ? p->fixed : p->tex; }
 
+static BOOL leans(const sl_recipe *r) { return r->lean[0] != 0 || r->lean[1] != 0; }
+
+// Made once a photo with perspective is drawn: few need it, and it takes a while.
+static id<MTLComputePipelineState> develop_for(const sl_recipe *r) {
+    if (!leans(r)) return g_pso;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> made;
+    dispatch_once(&once, ^{
+        NSError *e = nil;
+        made = develop_made(YES, &e);
+        if (!made) fprintf(stderr, "image engine, perspective: %s\n", e.localizedDescription.UTF8String);
+    });
+    return made ?: g_pso;
+}
+
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
 // What a part is drawn from.
@@ -1165,7 +1200,8 @@ static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass
     j.depth = map && wants_depth(d->r);
     if (map) { memcpy(j.air, map->air, sizeof j.air); memcpy(j.sun, map->sun, sizeof j.sun); }
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
-    [e setComputePipelineState:g_pso];
+    id<MTLComputePipelineState> with = develop_for(d->r);
+    [e setComputePipelineState:with];
     [e setTexture:img atIndex:0];
     [e setTexture:l && l->tex ? l->tex : g_no_look atIndex:1];
     [e setTexture:to atIndex:2];
@@ -1177,7 +1213,7 @@ static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass
     [e setBytes:&j length:sizeof j atIndex:0];
     [e setBytes:d->curve length:CURVE_STEPS * sizeof(float) atIndex:1];
     [e setBuffer:l && l->line ? l->line : g_no_line offset:0 atIndex:2];
-    go(e, g_pso, to.width, to.height);
+    go(e, with, to.width, to.height);
 }
 
 static id<MTLTexture> between(NSUInteger w, NSUInteger h) {
@@ -1206,12 +1242,21 @@ static void film_pass(id<MTLCommandBuffer> cb, int n, NSArray<id<MTLTexture>> *f
     go(e, g_film[n], from.lastObject.width, from.lastObject.height);
 }
 
+// Pixels of the photo across a picture `wide` times as wide as high. With perspective, which makes some parts larger than others, in the photo's middle.
+static float photo_across(const sl_recipe *r, float w, float h, double wide) {
+    const float *m = r->geo, *p = r->lean;
+    if (!leans(r)) return hypotf(m[0] * w, m[1] * h);
+    double a = m[1] * p[1] - m[3] * p[0], b = m[2] * p[0] - m[0] * p[1], c = m[0] * m[3] - m[2] * m[1];
+    double det = m[4] * a + m[5] * b + c, k = (.5 * a + .5 * b + c) / det;
+    return sqrt(fabs(det * k * k * k) * w * h * wide);
+}
+
 // Adds the drawing of a part with a film to cb: on a larger part, as light spreads, of which the rest is cut away at the end.
 static BOOL encode_film(id<MTLCommandBuffer> cb, const drawing *d, uint32_t x, uint32_t y, id<MTLTexture> to) {
-    const float *f = d->l->line.contents, *geo = d->r->geo;
+    const float *f = d->l->line.contents;
     id<MTLTexture> img = d->p->tex;
     // Thousandths of a millimeter to a pixel: the longer side of the photo, without its crop, is that of the film.
-    float pitch = f[FILM_FRAME] * hypotf(geo[0] * img.width, geo[1] * img.height) / d->w / MAX(img.width, img.height);
+    float pitch = f[FILM_FRAME] * photo_across(d->r, img.width, img.height, (double)d->w / d->h) / d->w / MAX(img.width, img.height);
     float soft = MIN(f[FILM_SOFT] / pitch, 100), halo = MIN(f[FILM_HALO_SIZE] / pitch, 100), reach = MIN(f[FILM_REACH] / pitch, 100), cloud = MIN(.3f * f[FILM_CLOUD] / pitch, 100);
     uint32_t more = ceilf(3 * MAX(soft + halo + reach, cloud)) + 2;
     uint32_t left = MIN(x, more), up = MIN(y, more), x0 = x - left, y0 = y - up;

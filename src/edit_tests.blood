@@ -9,6 +9,8 @@ priv fn busy_edit() -> Edit {
     e.angle = -3.7
     e.rot = 3
     e.flip = true
+    e.vertical = 35.0
+    e.horizontal = -12.0
     e.preset = "My \"warm\" ☀"
     e.strength = 80.0
     e.look = .Some(Look { id: "a/b", name: "Tëal", amount: 45.0 })
@@ -19,7 +21,9 @@ priv fn busy_edit() -> Edit {
 test "an edit reads back exactly as it was written" {
     let e = busy_edit()
     assert Edit.from_text(e.to_text())? == e
-    assert Edit.from_text(Edit.new().to_text())? == Edit.new()
+    assert Edit.from_text(Edit.new().to_text())? == Edit.new() && !Edit.new().to_text().contains("vertical")
+    let wild = Edit.from_text("{\"p\":{},\"curve\":[],\"crop\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1},\"vertical\":900,\"horizontal\":-900}")?
+    assert wild.vertical == 100.0 && wild.horizontal == -100.0 && !wild.is_plain()
 }
 
 test "damaged or odd saved edits don't get through" {
@@ -43,7 +47,7 @@ test "pasting leaves the crop and repairs alone" {
     e.angle = 2.0
     e.repairs = [Repair { id: 3, x: 0.2, y: 0.2, w: 0.1, h: 0.1 }]
     let to = e.with_looks(busy_edit())
-    assert to.crop == e.crop && to.angle == 2.0 && to.rot == 0 && !to.flip && to.p == busy_edit().p && to.preset == busy_edit().preset
+    assert to.crop == e.crop && to.angle == 2.0 && to.rot == 0 && !to.flip && !to.leans() && to.p == busy_edit().p && to.preset == busy_edit().preset
     assert to.repairs == e.repairs && Edit.new().with_looks(busy_edit()).repairs.is_empty()
     assert to.shape_only().repairs.is_empty() && !Edit { repairs: e.repairs.clone(), ..Edit.new() }.is_plain()
     assert to.shape_only().p == Edit.new().p && to.shape_only().crop == e.crop
@@ -100,14 +104,16 @@ test "a free crop swaps its sides around its middle" {
 
 /// Where the photo position at `(vx, vy)` of the picture is.
 priv fn seen(e: Edit, vx: f64, vy: f64) -> (f64, f64) {
-    let m = e.geometry(300, 200, false).m
-    (m[0] * vx + m[2] * vy + m[4], m[1] * vx + m[3] * vy + m[5])
+    e.geometry(300, 200, false).to_photo(vx, vy)
 }
 
 test "rotating and flipping keep the same part of the photo in the crop" {
-    for flip in [false, true] {
+    for (flip, vertical, horizontal) in [(false, 0.0f64, 0.0f64), (true, 0.0f64, 0.0f64), (false, 60.0f64, -25.0f64), (true, -80.0f64, 0.0f64), (true, 15.0f64, 90.0f64)] {
         let e = Edit.new()
         e.flip = flip
+        e.angle = if vertical != 0.0 { 7.0 } else { 0.0 }
+        e.vertical = vertical
+        e.horizontal = horizontal
         e.crop = Crop { x: 0.1, y: 0.2, w: 0.3, h: 0.5 }
         let was = seen(e, 0.0, 0.0)
         e.turn()
@@ -121,5 +127,107 @@ test "rotating and flipping keep the same part of the photo in the crop" {
         e.mirror()
         let back = seen(e, 1.0, 0.0)
         assert std.f64.abs(was.0 - back.0) + std.f64.abs(was.1 - back.1) < 0.000001
+    }
+}
+
+/// Every way to turn, flip, straighten, crop and lean a photo, on photos of different shapes.
+priv fn all_leans() -> Vec<(Edit, u32, u32)> {
+    let out: Vec<(Edit, u32, u32)> = []
+    for (w, h) in [(4000u32, 3000u32), (3000u32, 4000u32), (3000u32, 3000u32), (6000u32, 1000u32), (900u32, 5000u32)] {
+        for turned in 0u32..8u32 {
+            for angle in [-20.0f64, 0.0f64, 3.7f64, 20.0f64] {
+                for (vertical, horizontal) in [(0.0f64, 0.0f64), (1.0f64, 0.0f64), (-40.0f64, 0.0f64), (100.0f64, 0.0f64), (0.0f64, 70.0f64), (0.0f64, -100.0f64), (100.0f64, 100.0f64), (-100.0f64, 100.0f64), (30.0f64, -55.0f64)] {
+                    for crop in [Crop {}, Crop { x: 0.55, y: 0.05, w: 0.4, h: 0.3 }] {
+                        out.push((Edit { angle, vertical, horizontal, rot: turned % 4, flip: turned >= 4, crop, ..Edit.new() }, w, h))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+test "with perspective no empty corner shows, and no more is cut off than needed" {
+    for (e, w, h) in all_leans() {
+        let g = e.geometry(w, h, false)
+        let least = 1.0f64
+        for (x, y) in [(0.0f64, 0.0f64), (1.0f64, 0.0f64), (0.0f64, 1.0f64), (1.0f64, 1.0f64), (0.5f64, 0.0f64), (0.0f64, 0.5f64)] {
+            assert 1.0 + g.p[0] * x + g.p[1] * y > 0.05
+            let (u, v) = g.to_photo(x, y)
+            least = std.f64.min(least, std.f64.min(std.f64.min(u, v), std.f64.min(1.0 - u, 1.0 - v)))
+        }
+        assert least > -0.000001
+        // Uncropped, some corner is right at the edge.
+        if e.crop == (Crop {}) { assert least < 0.000001 }
+    }
+}
+
+test "a place in the photo and in the picture lead to each other" {
+    for (e, w, h) in all_leans() {
+        let g = e.geometry(w, h, false)
+        for (x, y) in [(0.0f64, 0.0f64), (1.0f64, 1.0f64), (0.3f64, 0.8f64), (0.5f64, 0.5f64), (1.0f64, 0.1f64), (-0.2f64, 1.2f64)] {
+            let (u, v) = g.to_photo(x, y)
+            let (bx, by) = g.from_photo(u, v)
+            assert std.f64.abs(bx - x) < 0.000001 && std.f64.abs(by - y) < 0.000001
+        }
+        // The crop shows that part of the whole picture.
+        let (u, v) = g.to_photo(0.25, 0.75)
+        let (a, b) = e.geometry(w, h, true).to_photo(e.crop.x + e.crop.w * 0.25, e.crop.y + e.crop.h * 0.75)
+        assert std.f64.abs(u - a) < 0.000001 && std.f64.abs(v - b) < 0.000001
+        // How large the photo is there, measured.
+        let step = 0.00001f64
+        let (x1, y1) = g.to_photo(0.25 + step, 0.75)
+        let (x2, y2) = g.to_photo(0.25, 0.75 + step * g.w / g.h)
+        let (mid, most) = g.across(w, h, 0.25, 0.75)
+        let (ax, ay) = ((x1 - u) * w.to_f64() / step, (y1 - v) * h.to_f64() / step)
+        let (bx, by) = ((x2 - u) * w.to_f64() / step, (y2 - v) * h.to_f64() / step)
+        assert std.f64.abs(mid / std.f64.sqrt(std.f64.abs(ax * by - ay * bx)) - 1.0) < 0.001
+        assert most > std.f64.max(std.f64.hypot(ax, ay), std.f64.hypot(bx, by)) * 0.999 && most < std.f64.hypot(std.f64.hypot(ax, ay), std.f64.hypot(bx, by)) * 1.001
+    }
+}
+
+test "what is behind the camera stays a number" {
+    let e = Edit { vertical: 100.0, horizontal: 100.0, angle: 20.0, ..Edit.new() }
+    let g = e.geometry(3000, 2000, false)
+    for at in [-50.0f64, -1.0f64, 2.0f64, 50.0f64] {
+        for other in [-50.0f64, 0.5f64, 50.0f64] {
+            let (a, b) = g.to_photo(at, other)
+            let (c, d) = g.from_photo(other, at)
+            for x in [a, b, c, d] { assert std.f64.is_finite(x) }
+        }
+    }
+}
+
+test "the slightest perspective changes next to nothing" {
+    for angle in [0.0f64, -9.0f64] {
+        let e = Edit { angle, rot: 1, flip: true, ..Edit.new() }
+        let was = e.geometry(3000, 2000, false)
+        let now = Edit { vertical: 0.001, horizontal: -0.001, ..e }.geometry(3000, 2000, false)
+        for (x, y) in [(0.0f64, 0.0f64), (1.0f64, 0.0f64), (1.0f64, 1.0f64), (0.4f64, 0.6f64)] {
+            let (a, b) = was.to_photo(x, y)
+            let (c, d) = now.to_photo(x, y)
+            assert std.f64.abs(a - c) < 0.0001 && std.f64.abs(b - d) < 0.0001
+        }
+    }
+}
+
+test "perspective makes the sides of a building upright again, and level ones level" {
+    // Seen by a camera turned up by 15 degrees: half of what the slider can do.
+    let a = 15.0 * std.f64.PI / 180.0
+    for (w, h) in [(3000u32, 2000u32), (2000u32, 3000u32)] {
+        for side in [false, true] {
+            let g = Edit { vertical: if side { 0.0 } else { 50.0 }, horizontal: if side { 50.0 } else { 0.0 }, ..Edit.new() }.geometry(w, h, false)
+            for off in [-0.3f64, 0.2f64] {
+                let seen: Vec<(f64, f64)> = []
+                for along in [-0.2f64, 0.0f64, 0.3f64] {
+                    // A line at `off`, and how far along it, one away.
+                    let (x, y) = if side { (along, off) } else { (off, -along) }
+                    let z = if side { std.f64.cos(a) + x * std.f64.sin(a) } else { std.f64.cos(a) - y * std.f64.sin(a) }
+                    let (px, py) = if side { ((x * std.f64.cos(a) - std.f64.sin(a)) / z, y / z) } else { (x / z, (y * std.f64.cos(a) + std.f64.sin(a)) / z) }
+                    seen.push(g.from_photo(px * 3000.0 / w.to_f64() + 0.5, py * 3000.0 / h.to_f64() + 0.5))
+                }
+                for s in seen { assert std.f64.abs(if side { s.1 - seen[0].1 } else { s.0 - seen[0].0 }) < 0.000001 }
+            }
+        }
     }
 }

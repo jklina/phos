@@ -95,6 +95,29 @@ test "the brush lands on the same place of a cropped, turned and zoomed photo" {
     assert std.f32.abs(spots[2] * 2.0 - plain[2]) < plain[2] * 0.05
 }
 
+test "with perspective the brush covers what it does on screen, wherever it is" {
+    let s = mender()
+    let a = s.asset(s.desk.key) ?? Asset {}
+    s.desk.edit.vertical = 100.0
+    brush(mut s, (0.5, 0.1), (0.5, 0.9), .End)
+    let spots = asked(mut s)[0].1.clone()
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    let st = s.stage()
+    let long = std.num.max(a.w, a.h).to_f64()
+    let n = spots.len() / 4
+    assert n > 1 && spots[2] < spots[n * 4 - 2] * 0.85
+    for i in 0..n {
+        let (x, y) = g.from_photo(spots[i * 4].to_f64(), spots[i * 4 + 1].to_f64())
+        assert std.f64.abs(x - 0.5) < 0.001
+        // A spot on the rim of the brush, to any side, is inside what will be repaired, and not by far.
+        for (dx, dy) in [(1.0f64, 0.0f64), (0.0f64, 1.0f64), (0.0f64, -1.0f64)] {
+            let (u, v) = g.to_photo(x + dx * s.desk.brush.to_f64() / 2.0 / st.w.to_f64(), y + dy * s.desk.brush.to_f64() / 2.0 / st.h.to_f64())
+            let away = std.f64.hypot((u - spots[i * 4].to_f64()) * a.w.to_f64(), (v - spots[i * 4 + 1].to_f64()) * a.h.to_f64()) / long
+            assert away < spots[i * 4 + 2].to_f64() * 1.05 && away > spots[i * 4 + 2].to_f64() * 0.6
+        }
+    }
+}
+
 test "a ring counts as all inside it, rubbing back and forth doesn't" {
     let ring: Vec<f32> = []
     let rub: Vec<f32> = []
@@ -151,6 +174,25 @@ priv fn unevenness(px: [u8], n: u64, x0: u64, x1: u64) -> f64 {
         sum += std.f64.abs(px[i].to_f64() - px[i + 4].to_f64())
     } }
     sum / ((x1 - x0) * 80).to_f64()
+}
+
+test "a line that gets wider is repaired over all its width" {
+    provide { std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let image = Native.image_put(spotted(900), 900, 900)
+        // Too thin at its start to cover the square, and wide enough where it ends.
+        Native.repair(image, [0.2, 0.5, 0.01, 0.0, 0.5, 0.5, 0.09, 1.0], 0, 61)
+        let ev = wait_event(EV_REPAIR)
+        assert ev.status == 61 && ev.count > 0
+        let at = Vec.filled<f32>(4, 0.0)
+        let data = Vec.filled<u8>(ev.count, 0)
+        assert Native.repair_take(61, mut at, mut data) == ev.count
+        let patch = Native.patch_put(data)
+        assert patch != 0 && Native.image_mend(image, [patch], 0) == 1
+        let px = draw_at(image, Edit.new(), 900, 900)
+        for y in 400u64..500u64 { for x in 400u64..500u64 { assert px[(y * 900 + x) * 4].to_i64() - px[(y * 900 + x) * 4 + 1].to_i64() < 40 } }
+        Native.image_drop(image)
+    }
 }
 
 test "a real repair takes the thing away, only there, and at any size" {

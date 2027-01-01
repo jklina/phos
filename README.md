@@ -18,7 +18,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Cameras.** Connect a camera or card to see what’s new on it, and import all of it or what you select. Phos can also import by itself, and delete photos from the camera once they are in your library, after asking.
 - **Events.** Photos are grouped by when and where they were taken, and named after the place, the date and what they show. Rename, merge or divide them as you like, or pick photos and make your own.
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
-- **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
+- **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop, straighten and perspective, with undo and before-and-after.
 - **RAW files.** Edits start from what the sensor saw, so blown-out highlights can come back. They have a badge in the library.
 - **HDR.** Photos from phones and RAW files show what is brighter than white, on screens that can. JPEG exports keep that, and look normal everywhere else.
 - **Film.** Put a photo on one of 19 films, such as Portra 400, Velvia 100, Kodachrome 64, Vision3 500T and Tri-X 400, or on [a film of your own](docs/film.md). They aren’t filters: light falls on the film’s layers, they develop, and the negative is printed, with its grain and glow.

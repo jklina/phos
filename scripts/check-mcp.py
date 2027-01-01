@@ -191,6 +191,10 @@ try:
     after = m.good("view_photos", ids=ids[:1], size=512)[0]
     ok("the picture shows it, sharp after the crop", after != plain[0] and max(size(after)) >= 500 and size(after)[0] / size(after)[1] != size(plain[0])[0] / size(plain[0])[1], size(after))
     ok("edited: false shows the original", m.good("view_photos", ids=ids[:1], size=512, edited=False)[0] == plain[0])
+    m.bad("edit_photos", "from -100 to 100", ids=ids[:1], perspective_vertical=101)
+    m.good("edit_photos", ids=ids[:1], perspective_vertical=40, perspective_horizontal=-10)
+    e = json.loads(m.good("get_edits", id=ids[0]))
+    ok("perspective is kept, and seen", e["perspective_vertical"] == 40 and e["perspective_horizontal"] == -10 and m.good("view_photos", ids=ids[:1], size=512)[0] != after, e)
     m.good("edit_photos", ids=ids[:2], reset=True, preset=next(iter(opts["presets"].values()))[0], preset_strength=60)
     m.good("edit_photos", ids=ids[1:2], settings={"fog": 50})
     t = time.time()

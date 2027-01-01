@@ -436,13 +436,14 @@ priv fn State.editing_options(s: State) -> str {
     "{\"settings_as_min_max_default\":{$settings},\"presets\":{$presets},\"notes\":${list_of(NOTES)}}"
 }
 
-priv const NOTES: [str; 8] = [
+priv const NOTES: [str; 9] = [
     "hdr is how much of what is brighter than white shows, on screens that can: 100 is all of it. It only does something on photos that have it, such as RAW files and most from phones."
     "Exposure is in stops. Most others go from -100 to 100, with 0 for no change; 10 to 30 is a normal amount."
     "shadow_color and highlight_color are hues in degrees and only show when shadow_amount or highlight_amount is above 0."
     "Near and far settings, fog, the lamp and light rays use an estimated depth map. lamp_across and lamp_down place the lamp in percent of the uncropped photo; lamp_depth 100 is closest to the camera. fog is an even haze; low_clouds, 20 to 60, are banks of cloud among distant things, with cloud_height from 0 at the bottom of the photo to 100 at the top; fog_start is how far away both begin. light_rays, 30 to 70, come from the photo's own light, the sun or a window, in its color; only set rays_across and rays_down, from -50 to 150 percent, to have them come from elsewhere, also outside the photo; rays_placed 0 returns them to the photo's light. rays_shadows, 30 to 70, darkens what lies in the shadow of things in that light."
     "The curve is 2 to 8 points [x, y] from 0 to 1, x going up; [[0,0],[1,1]] is straight."
-    "The crop is x, y, width and height as parts, 0 to 1, of the photo after turning and straightening."
+    "The crop is x, y, width and height as parts, 0 to 1, of the photo after turning, straightening and perspective."
+    "perspective_vertical above 0 makes the top wider, for buildings that lean back because the camera looked up; perspective_horizontal above 0 makes the right side wider."
     "Presets in Looks are color tables and films: they add to the settings instead of replacing them. A film brings its own contrast, color and grain."
     "repairs counts the things the user took out of the photo by hand. They always stay, also with reset."
 ]
@@ -466,6 +467,8 @@ priv fn State.edits_json(s: State, key: u32) -> str needs { Native } {
     }
     if e.crop != Edit.new().crop { out.push(",\"crop\":{\"x\":${e.crop.x},\"y\":${e.crop.y},\"width\":${e.crop.w},\"height\":${e.crop.h}}") }
     if e.angle != 0.0 { out.push(",\"straighten\":${number(e.angle)}") }
+    if e.vertical != 0.0 { out.push(",\"perspective_vertical\":${number(e.vertical)}") }
+    if e.horizontal != 0.0 { out.push(",\"perspective_horizontal\":${number(e.horizontal)}") }
     if e.rot != 0 { out.push(",\"quarter_turns\":${e.rot}") }
     if e.flip { out.push(",\"flipped\":true") }
     if !e.preset.is_empty() { out.push(",\"preset\":${quoted(e.preset)}") }
@@ -476,7 +479,7 @@ priv fn State.edits_json(s: State, key: u32) -> str needs { Native } {
 }
 
 priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) -> str needs { Native } fails { Bad } {
-    only(v, ["ids", "reset", "preset", "preset_strength", "settings", "curve", "crop", "straighten", "turn", "flip"])?
+    only(v, ["ids", "reset", "preset", "preset_strength", "settings", "curve", "crop", "straighten", "perspective_vertical", "perspective_horizontal", "turn", "flip"])?
     let keys = s.photos_in(v, "ids", EDIT_MOST)?
     if keys.is_empty() { fail Bad.Because { why: "Give the ids of the photos to edit." } }
     for k in keys { if k == s.desk.key && (s.cropping() || !(s.desk.grab is .None)) { fail Bad.Because { why: "The user is working on ${quoted(s.called(k))} right now. Try again in a moment." } } }
@@ -503,6 +506,8 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     let curve = curve_in(v)?
     let crop = crop_in(v)?
     let straighten = num_in(v, "straighten", 0.0, -ANGLE_MAX, ANGLE_MAX)?
+    let vertical = num_in(v, "perspective_vertical", 0.0, -100.0, 100.0)?
+    let horizontal = num_in(v, "perspective_horizontal", 0.0, -100.0, 100.0)?
     let turns = num_in(v, "turn", 0.0, 0.0, 3.0)?.to_u32()
     let flip = bool_in(v, "flip", false)?
     let reset = bool_in(v, "reset", false)?
@@ -520,6 +525,8 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         for _ in 0..turns { e.turn() }
         if flip { e.mirror() }
         if has(v, "straighten") { e.angle = std.f64.round(straighten * 10.0) / 10.0 }
+        if has(v, "perspective_vertical") { e.vertical = std.f64.round(vertical) }
+        if has(v, "perspective_horizontal") { e.horizontal = std.f64.round(horizontal) }
         if crop is .Some(c) { e.crop = c }
         changes.push(s.to_be(.Edit, k, 0, e.to_text()))
     }

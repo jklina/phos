@@ -227,6 +227,32 @@ test "a positive angle turns the picture clockwise" {
     assert e.geometry(1000, 1000, true).w == 1000.0 && e.geometry(1000, 1000, false).w == 500.0
 }
 
+test "the picture shows each part of the photo where the geometry says, also with perspective" {
+    provide { Native } {
+        // Red goes from left to right, green from top to bottom.
+        let px: Vec<u8> = []
+        for y in 0u32..240u32 { for x in 0u32..360u32 { for c in [x * 255 / 359, y * 255 / 239, 128u32, 255u32] { px.push(c.to_u8()) } } }
+        let image = Native.image_put(px, 360, 240)
+        let line = curve_table(straight_curve(), CURVE_STEPS)
+        for turned in 0u32..8u32 {
+            for (vertical, horizontal) in [(0.0f64, 0.0f64), (90.0f64, 0.0f64), (-35.0f64, 80.0f64)] {
+                let e = Edit { rot: turned % 4, flip: turned >= 4, angle: 6.0, vertical, horizontal, crop: Crop { x: 0.1, y: 0.3, w: 0.7, h: 0.6 }, ..Edit.new() }
+                let g = e.geometry(360, 240, false)
+                let (w, h) = g.fit(200)
+                let got = develop(image, e.recipe(g, 0), line, w, h, Tile { w, h })
+                assert !got.is_empty()
+                for y in [0u32, 17, h / 2, h - 1] { for x in [0u32, 31, w / 2, w - 1] {
+                    let (u, v) = g.to_photo((x.to_f64() + 0.5) / w.to_f64(), (y.to_f64() + 0.5) / h.to_f64())
+                    let i = (y * w + x).to_u64() * 4
+                    assert off_by(got[i], std.f64.clamp(u * 360.0 - 0.5, 0.0, 359.0) * 255.0 / 359.0) <= 2.0
+                    assert off_by(got[i + 1], std.f64.clamp(v * 240.0 - 0.5, 0.0, 239.0) * 255.0 / 239.0) <= 2.0
+                } }
+            }
+        }
+        Native.image_drop(image)
+    }
+}
+
 test "a picture drawn in tiles is the same as in one go" {
     provide { Native } {
         let image = Native.image_put(detail_picture(300, 200).view_of(), 300, 200)
@@ -247,6 +273,13 @@ test "a picture drawn in tiles is the same as in one go" {
             }
         }
         assert develop(image, r, curve.view_of(), 600, 400, Tile { x: 500, w: 200, h: 100 }).is_empty()
+        e.vertical = 70.0
+        e.horizontal = -30.0
+        let tilted = e.recipe(e.geometry(300, 200, false), 0)
+        let all = develop(image, tilted, curve.view_of(), 600, 400, Tile { w: 600, h: 400 })
+        let part = develop(image, tilted, curve.view_of(), 600, 400, Tile { x: 350, y: 250, w: 250, h: 150 })
+        assert all != whole
+        for y in 0u64..150u64 { for x in 0u64..1000u64 { assert part[y * 1000 + x] == all[((y + 250) * 600 + 350) * 4 + x] } }
         Native.image_drop(image)
         assert develop(image, r, curve.view_of(), 600, 400, Tile { w: 600, h: 400 }).is_empty()
     }

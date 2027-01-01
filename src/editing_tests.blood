@@ -106,6 +106,36 @@ test "crop is one step on Done, nothing on Cancel, and kept when leaving" {
     assert !s.cropping() && s.desk.key == 0 && s.saved(5) is .Some(e) && e.at == 2 && e.edit.rot == 1
 }
 
+test "perspective is set while cropping, and the lamp stays on its place in the photo" {
+    let s = desk_of(5)
+    edit(mut s, .Vertical { to: 40.0 })
+    assert s.desk.edit.is_plain()
+    edit(mut s, .Crop)
+    edit(mut s, .Vertical { to: 40.4 })
+    edit(mut s, .Horizontal { to: -400.0 })
+    assert s.desk.edit.vertical == 40.0 && s.desk.edit.horizontal == -100.0
+    edit(mut s, .CropEnd { keep: false })
+    assert s.desk.edit.is_plain()
+    edit(mut s, .Crop)
+    edit(mut s, .Vertical { to: 40.0 })
+    edit(mut s, .Horizontal { to: 60.0 })
+    edit(mut s, .CropEnd { keep: true })
+    assert s.desk.steps.len() == 2 && s.desk.steps[1].label == "Crop" && s.saved(5) is .Some(e) && e.edit.horizontal == 60.0
+    let _ = s.set_image(5, 9, false)
+    s.desk.folds[8] = true
+    let at = (s.desk.edit.p[LAMP_X], s.desk.edit.p[LAMP_Y])
+    let .Some((x, y)) = s.lamp_spot(LAMP_X) else { assert false; return }
+    let st = s.stage()
+    for kind in [ui.DragKind.Start, ui.DragKind.Move, ui.DragKind.End] { edit(mut s, .Drag { kind, x: if kind is .Start { x } else { x + 30.0 }, y, from_x: x, from_y: y, w: st.w, h: st.h }) }
+    let .Some((x2, y2)) = s.lamp_spot(LAMP_X) else { assert false; return }
+    assert std.f32.abs(x2 - x - 30.0) < 0.1 && std.f32.abs(y2 - y) < 0.1 && at.0 != s.desk.edit.p[LAMP_X]
+    // Pasting and resetting: it belongs to this photo.
+    edit(mut s, .Copy)
+    tell(mut s, .Move { way: .Right, extend: false })
+    edit(mut s, .Paste)
+    assert s.desk.edit.p[LAMP] == 50.0 && !s.desk.edit.leans()
+}
+
 /// Width over height of the crop, in pixels.
 priv fn crop_ratio(s: State) -> f64 {
     let a = s.asset(s.desk.key) ?? Asset {}

@@ -215,7 +215,7 @@ test "a shape of one's own by keyboard, in the smallest window" {
     // Return ends the number, not the crop.
     k.key(.Enter, ui.Mods {})
     assert k.a.s.cropping() && k.a.s.desk.ratio == [7.0, 14.0] && std.f64.abs(k.a.s.desk.edit.crop.w - 0.5) < 0.000001
-    for name in ["Swap portrait and landscape", "Rotate", "Flip", "Cancel", "Done", "Straighten, button"] {
+    for name in ["Swap portrait and landscape", "Rotate", "Flip", "Cancel", "Done", "Straighten, button", "Reset vertical", "Vertical, button", "Horizontal, button"] {
         assert k.to(name) && k.ringed()
         assert k.w.rect_of(k.w.focused()) is .Some(it) && it.x >= 0.0 && it.x + it.w <= k.a.s.film_w() && it.y + it.h <= WINDOW_MIN_H
     }

@@ -139,6 +139,9 @@ pub enum EditMsg {
     /// From landscape to portrait and back.
     Swap
     Angle { to: f64 }
+    /// Perspective.
+    Vertical { to: f64 }
+    Horizontal { to: f64 }
     Turn
     Flip
     /// Opens and closes the Repair tool.
@@ -449,9 +452,6 @@ pub fn State.stage_size(s: State) -> ui.Size {
 
 priv fn Geometry.ratio(g: Geometry) -> f32 { std.f64.clamp(g.w / std.f64.max(g.h, 0.001), 0.02, 50.0).to_f32() }
 
-/// How many of the photo's pixels lie across the picture.
-priv fn Geometry.across(g: Geometry, a: Asset) -> f64 { std.f64.hypot(g.m[0] * a.w.to_f64(), g.m[1] * a.h.to_f64()) }
-
 /// The width of a picture that fits `room`.
 priv fn fit_w(room: ui.Size, g: Geometry) -> f32 { std.num.min(room.w - 2.0 * STAGE_PAD, (room.h - 2.0 * STAGE_PAD) * g.ratio()) }
 
@@ -460,7 +460,7 @@ priv fn fit_w(room: ui.Size, g: Geometry) -> f32 { std.num.min(room.w - 2.0 * ST
 pub fn State.fit_percent(s: State) -> f32 {
     let .Some(a) = s.asset(s.desk.key) else { return 100.0 }
     let g = s.desk.edit.geometry(a.w, a.h, false)
-    fit_w(s.stage_size(), g) * s.scale / std.f64.max(g.across(a), 0.001).to_f32() * 100.0
+    fit_w(s.stage_size(), g) * s.scale / std.f64.max(g.across(a.w, a.h, 0.5, 0.5).0, 0.001).to_f32() * 100.0
 }
 
 /// The largest zoom, times the size that fits. 1 for a photo so small that fitting is already closer.
@@ -747,12 +747,12 @@ priv fn State.start_line(mut s: State, x: f32, y: f32) -> bool {
 }
 
 /// One point on the screen in long edges of the photo. The brush keeps its size on screen, so it covers
-/// less of the photo when zoomed or cropped.
-pub fn State.brush_point(s: State) -> f64 {
+/// less of the photo when zoomed or cropped. At `(x, y)` of the picture, 0-1, as perspective makes parts of it larger.
+pub fn State.brush_point(s: State, x: f64, y: f64) -> f64 {
     let .Some(a) = s.asset(s.desk.key) else { return 1.0 }
     let g = s.desk.edit.geometry(a.w, a.h, false)
     let long = std.num.max(std.num.max(a.w, a.h), 1).to_f64()
-    std.f64.max(g.across(a) / std.f64.max(s.stage().w.to_f64(), 1.0) / long, 0.0000001)
+    std.f64.max(g.across(a.w, a.h, std.f64.clamp(x, 0.0, 1.0), std.f64.clamp(y, 0.0, 1.0)).1 / std.f64.max(s.stage().w.to_f64(), 1.0) / long, 0.0000001)
 }
 
 /// How large the photo is shown, in percent of its actual size. None where that isn't shown.
@@ -767,9 +767,11 @@ priv fn State.brush_to(mut s: State, x: f32, y: f32) {
     let .Some(a) = s.asset(s.desk.key) else { return }
     let st = s.stage()
     let g = s.desk.edit.geometry(a.w, a.h, false)
-    let (u, v) = g.to_photo(((x + st.see.x) / st.w).to_f64(), ((y + st.see.y) / st.h).to_f64())
+    let at_x = ((x + st.see.x) / st.w).to_f64()
+    let at_y = ((y + st.see.y) / st.h).to_f64()
+    let (u, v) = g.to_photo(at_x, at_y)
     let long = std.num.max(std.num.max(a.w, a.h), 1).to_f64()
-    let r = std.f64.clamp((s.desk.brush / 2.0).to_f64() * s.brush_point(), 0.0005, 0.5)
+    let r = std.f64.clamp((s.desk.brush / 2.0).to_f64() * s.brush_point(at_x, at_y), 0.0005, 0.5)
     let n = s.desk.line.len()
     if n > 0 {
         let dx = (u - s.desk.line[n - 4].to_f64()) * a.w.to_f64() / long
@@ -1182,6 +1184,8 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         .RatioTyped => {}
         .Swap => if s.cropping() { s.swap_shape() }
         .Angle { to } => if s.cropping() { s.desk.edit.angle = std.f64.clamp(std.f64.round(to * 10.0) / 10.0, -ANGLE_MAX, ANGLE_MAX) }
+        .Vertical { to } => if s.cropping() { s.desk.edit.vertical = std.f64.clamp(std.f64.round(to), -100.0, 100.0) }
+        .Horizontal { to } => if s.cropping() { s.desk.edit.horizontal = std.f64.clamp(std.f64.round(to), -100.0, 100.0) }
         .Turn => if s.cropping() {
             s.desk.edit.turn()
             s.desk.edit.crop = s.desk.edit.crop.shaped(s.norm())

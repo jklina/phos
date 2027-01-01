@@ -156,6 +156,20 @@ uint8_t *sl_brushed(const float *spots, uint64_t n, BOOL fill, CGRect area, CGSi
             for (i++; i < n && spots[i * 4 + 3] != 0; i++) CGContextAddLineToPoint(cx, spots[i * 4] * photo.width, spots[i * 4 + 1] * photo.height);
             if (i == from + 1) CGContextAddLineToPoint(cx, spots[from * 4] * photo.width + .01, spots[from * 4 + 1] * photo.height);
             CGContextSetLineWidth(cx, 2 * (r + more));
+            BOOL even = YES;
+            for (uint64_t j = from; j < i; j++) even = even && spots[j * 4 + 2] == spots[from * 4 + 2];
+            if (!even) {  // with perspective the brush covers more of the photo in some places: each piece has its own width
+                if (fill && i > from + 2) CGContextFillPath(cx);
+                for (uint64_t j = from; j < i; j++) {
+                    uint64_t to = j + 1 < i ? j + 1 : fill ? from : j;
+                    CGContextBeginPath(cx);
+                    CGContextMoveToPoint(cx, spots[j * 4] * photo.width, spots[j * 4 + 1] * photo.height);
+                    CGContextAddLineToPoint(cx, spots[to * 4] * photo.width + .01, spots[to * 4 + 1] * photo.height);
+                    CGContextSetLineWidth(cx, 2 * (MAX(spots[j * 4 + 2], spots[to * 4 + 2]) * longest + more));
+                    CGContextStrokePath(cx);
+                }
+                continue;
+            }
             if (fill && i > from + 2) CGContextClosePath(cx);
             CGContextDrawPath(cx, fill && i > from + 2 ? kCGPathFillStroke : kCGPathStroke);
         }

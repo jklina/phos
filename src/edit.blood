@@ -136,6 +136,9 @@ pub struct Edit {
     /// Quarter turns clockwise, 0-3.
     pub rot: u32 = 0
     pub flip: bool = false
+    /// Perspective, -100 to 100: above 0 the top, or the right, gets wider.
+    pub vertical: f64 = 0.0
+    pub horizontal: f64 = 0.0
     pub preset: str = ""
     pub strength: f64 = 100.0
     pub look: Option<Look> = .None
@@ -162,7 +165,7 @@ pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
 /// True when the photo looks as it did before any editing. The preset's name doesn't count.
 pub fn Edit.is_plain(e: Edit) -> bool {
     let plain = Edit.new()
-    e.p == plain.p && e.curve == plain.curve && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip
+    e.p == plain.p && e.curve == plain.curve && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip && !e.leans()
         && e.look is .None && e.repairs.is_empty()
 }
 
@@ -173,9 +176,10 @@ pub fn Edit.wants_depth(e: Edit) -> bool {
 }
 
 /// Where the edited picture comes from: position `(vx, vy)` in it, 0-1, shows the photo at
-/// `(m[0]*vx + m[2]*vy + m[4], m[1]*vx + m[3]*vy + m[5])`, 0-1 as well.
+/// `(m[0]*vx + m[2]*vy + m[4], m[1]*vx + m[3]*vy + m[5]) / (1 + p[0]*vx + p[1]*vy)`, 0-1 as well.
+/// `p` is 0 without perspective.
 @derive(Copy, Show)
-pub struct Geometry { pub m: [f64; 6], pub w: f64, pub h: f64 }
+pub struct Geometry { pub m: [f64; 6], pub p: [f64; 2] = [0.0, 0.0], pub w: f64, pub h: f64 }
 
 /// The geometry of a `w` by `h` photo. `whole` leaves the crop out, for the crop tool.
 pub fn Edit.geometry(e: Edit, w: u32, h: u32, whole: bool) -> Geometry {
@@ -185,6 +189,7 @@ pub fn Edit.geometry(e: Edit, w: u32, h: u32, whole: bool) -> Geometry {
     let bw = if odd { ph } else { pw }
     let bh = if odd { pw } else { ph }
     let c = if whole { Crop {} } else { e.crop }
+    if e.leans() { return e.leaning(c, pw, ph, bw, bh) }
     let o = e.source_of(c, bw, bh, 0.0, 0.0)
     let i = e.source_of(c, bw, bh, 1.0, 0.0)
     let j = e.source_of(c, bw, bh, 0.0, 1.0)
@@ -192,6 +197,69 @@ pub fn Edit.geometry(e: Edit, w: u32, h: u32, whole: bool) -> Geometry {
         m: [(i.0 - o.0) / pw, (i.1 - o.1) / ph, (j.0 - o.0) / pw, (j.1 - o.1) / ph, o.0 / pw + 0.5, o.1 / ph + 0.5]
         w: c.w * bw, h: c.h * bh
     }
+}
+
+/// How far the camera is turned for a perspective of 100, in degrees. It is taken to see as far across the
+/// long edge as it is away, as a lens of 36 mm does.
+priv const LEAN: f64 = 30.0
+
+pub fn Edit.leans(e: Edit) -> bool { e.vertical != 0.0 || e.horizontal != 0.0 }
+
+/// The geometry with perspective: the photo as a camera in the same place would have seen it, turned up or down and
+/// to the side. Comes after straightening, so that upright things stay so.
+priv fn Edit.leaning(e: Edit, c: Crop, pw: f64, ph: f64, bw: f64, bh: f64) -> Geometry {
+    let long = std.f64.max(bw, bh)
+    let a = e.angle * std.f64.PI / 180.0
+    let co = std.f64.cos(a)
+    let si = std.f64.sin(a)
+    let q = e.lean()
+    // Where the photo's corners end up.
+    let to: [(f64, f64); 4] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+    let mid = (0.0f64, 0.0f64)
+    for i in 0u64..4u64 {
+        let x0 = (if i == 1 || i == 2 { 0.5 } else { -0.5 }) * bw / long
+        let y0 = (if i >= 2 { 0.5 } else { -0.5 }) * bh / long
+        let (x, y) = (x0 * co - y0 * si, x0 * si + y0 * co)
+        let w = q[2] * x + q[5] * y + q[8]
+        to[i] = ((q[0] * x + q[3] * y + q[6]) / w, (q[1] * x + q[4] * y + q[7]) / w)
+        mid = (mid.0 + to[i].0 / 4.0, mid.1 + to[i].1 / 4.0)
+    }
+    // The largest picture around the middle of those that shows no empty corner.
+    let k = std.f64.MAX
+    for i in 0u64..4u64 {
+        let (x, y) = to[i]
+        let (dx, dy) = (to[(i + 1) % 4].0 - x, to[(i + 1) % 4].1 - y)
+        let room = (mid.1 - y) * dx - (mid.0 - x) * dy
+        k = std.f64.min(k, room / (std.f64.abs(dy) * bw / long / 2.0 + std.f64.abs(dx) * bh / long / 2.0))
+    }
+    // The picture's origin and its two sides, each with what they are divided by.
+    let out: [[f64; 3]; 3] = [[0.0; 3]; 3]
+    for i in 0u64..3u64 {
+        let vx = if i == 1 { 1.0 } else { 0.0 }
+        let vy = if i == 2 { 1.0 } else { 0.0 }
+        let x = mid.0 + k * (c.x + vx * c.w - 0.5) * bw / long
+        let y = mid.1 + k * (c.y + vy * c.h - 0.5) * bh / long
+        let w = q[6] * x + q[7] * y + q[8]
+        let (sx, sy) = ((q[0] * x + q[1] * y + q[2]) * long, (q[3] * x + q[4] * y + q[5]) * long)
+        let (ux, uy) = e.unturned(sx * co + sy * si, sy * co - sx * si)
+        out[i] = [ux / pw + 0.5 * w, uy / ph + 0.5 * w, w]
+    }
+    let (o, i, j) = (out[0], out[1], out[2])
+    Geometry {
+        m: [(i[0] - o[0]) / o[2], (i[1] - o[1]) / o[2], (j[0] - o[0]) / o[2], (j[1] - o[1]) / o[2], o[0] / o[2], o[1] / o[2]]
+        p: [(i[2] - o[2]) / o[2], (j[2] - o[2]) / o[2]], w: c.w * bw, h: c.h * bh
+    }
+}
+
+/// Turns a line of sight of the picture into one of the straightened photo, row by row; its columns turn it back.
+priv fn Edit.lean(e: Edit) -> [f64; 9] {
+    let much = std.f64.hypot(e.vertical, e.horizontal)
+    let x = -e.vertical / much
+    let y = -e.horizontal / much
+    let a = much / 100.0 * LEAN * std.f64.PI / 180.0
+    let c = std.f64.cos(a)
+    let s = std.f64.sin(a)
+    [c + x * x * (1.0 - c), x * y * (1.0 - c), y * s, x * y * (1.0 - c), c + y * y * (1.0 - c), -x * s, -y * s, x * s, c]
 }
 
 /// Undoes crop, straightening, flip and quarter turns, in that order. In photo pixels from its middle.
@@ -205,7 +273,13 @@ priv fn Edit.source_of(e: Edit, c: Crop, bw: f64, bh: f64, vx: f64, vy: f64) -> 
     let y0 = (c.y + vy * c.h - 0.5) * bh
     let x = (x0 * co + y0 * si) / z
     let y = (y0 * co - x0 * si) / z
-    if e.flip { x = -x }
+    e.unturned(x, y)
+}
+
+/// Undoes flip and quarter turns.
+priv fn Edit.unturned(e: Edit, from_x: f64, from_y: f64) -> (f64, f64) {
+    let x = if e.flip { -from_x } else { from_x }
+    let y = from_y
     for _ in 0..e.rot % 4 {
         let was = x
         x = y
@@ -215,14 +289,51 @@ priv fn Edit.source_of(e: Edit, c: Crop, bw: f64, bh: f64, vx: f64, vy: f64) -> 
 }
 
 /// The photo position shown at `(x, y)` in the edited picture, all 0-1, and back.
-pub fn Geometry.to_photo(g: Geometry, x: f64, y: f64) -> (f64, f64) { (g.m[0] * x + g.m[2] * y + g.m[4], g.m[1] * x + g.m[3] * y + g.m[5]) }
+pub fn Geometry.to_photo(g: Geometry, x: f64, y: f64) -> (f64, f64) {
+    // Far outside the picture there may be no photo any more: behind the camera.
+    let w = std.f64.max(1.0 + g.p[0] * x + g.p[1] * y, 0.01)
+    ((g.m[0] * x + g.m[2] * y + g.m[4]) / w, (g.m[1] * x + g.m[3] * y + g.m[5]) / w)
+}
 
 pub fn Geometry.from_photo(g: Geometry, u: f64, v: f64) -> (f64, f64) {
+    if g.leans() {
+        let (a, b, c, d, e, f) = (g.m[0], g.m[1], g.m[2], g.m[3], g.m[4], g.m[5])
+        let (p, q) = (g.p[0], g.p[1])
+        let det = g.det()
+        if det == 0.0 { return (0.5, 0.5) }
+        let w = std.f64.max(((b * q - d * p) * u + (c * p - a * q) * v + a * d - b * c) / det, 0.01)
+        return (((d - f * q) * u + (e * q - c) * v + c * f - d * e) / det / w, ((f * p - b) * u + (a - e * p) * v + b * e - a * f) / det / w)
+    }
     let a = u - g.m[4]
     let b = v - g.m[5]
     let det = g.m[0] * g.m[3] - g.m[2] * g.m[1]
     if det == 0.0 { return (0.5, 0.5) }
     ((a * g.m[3] - b * g.m[2]) / det, (b * g.m[0] - a * g.m[1]) / det)
+}
+
+pub fn Geometry.leans(g: Geometry) -> bool { g.p[0] != 0.0 || g.p[1] != 0.0 }
+
+priv fn Geometry.det(g: Geometry) -> f64 {
+    let (a, b, c, d, e, f) = (g.m[0], g.m[1], g.m[2], g.m[3], g.m[4], g.m[5])
+    a * (d - f * g.p[1]) - c * (b - f * g.p[0]) + e * (b * g.p[1] - d * g.p[0])
+}
+
+/// How many pixels of a `w` by `h` photo would lie across the picture, were it all as large as at `(x, y)` of it. With
+/// perspective that is not the same in every direction: this is for the middle between them, and the most.
+pub fn Geometry.across(g: Geometry, w: u32, h: u32, x: f64, y: f64) -> (f64, f64) {
+    let (pw, ph) = (w.to_f64(), h.to_f64())
+    if !g.leans() {
+        let all = std.f64.hypot(g.m[0] * pw, g.m[1] * ph)
+        return (all, all)
+    }
+    let by = std.f64.max(1.0 + g.p[0] * x + g.p[1] * y, 0.01)
+    let (u, v) = g.to_photo(x, y)
+    let tall = g.w / g.h
+    let (a, b) = ((g.m[0] - u * g.p[0]) / by * pw, (g.m[1] - v * g.p[0]) / by * ph)
+    let (c, d) = ((g.m[2] - u * g.p[1]) / by * pw * tall, (g.m[3] - v * g.p[1]) / by * ph * tall)
+    let area = std.f64.abs(a * d - b * c)
+    let all = a * a + b * b + c * c + d * d
+    (std.f64.sqrt(area), std.f64.sqrt((all + std.f64.sqrt(std.f64.max(all * all - 4.0 * area * area, 0.0))) / 2.0))
 }
 
 /// The picture's size with `long` pixels on its longer side.
@@ -271,6 +382,7 @@ pub fn curve_table(pts: [CurvePoint], steps: u64) -> Vec<f32> {
 pub fn Edit.recipe(e: Edit, g: Geometry, look: u32) -> Recipe {
     let r = Recipe { look, mended: if e.repairs.is_empty() { 0 } else { 1 } }
     for i in 0..6 { r.geo[i] = g.m[i].to_f32() }
+    for i in 0..2 { r.lean[i] = g.p[i].to_f32() }
     for ix in 0..SETTINGS {
         r.v[ix] = (if ix == EXPOSURE || is_hue(ix) { e.p[ix] } else { e.p[ix] / 100.0 }).to_f32()
     }
@@ -348,8 +460,9 @@ pub fn Edit.to_text(e: Edit) -> str {
         if !repairs.is_empty() { repairs.push(",") }
         repairs.push("{\"patch\":${r.id},\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}")
     }
+    let lean = if e.leans() { ",\"vertical\":${e.vertical},\"horizontal\":${e.horizontal}" } else { "" }
     let crop = "{\"x\":${e.crop.x},\"y\":${e.crop.y},\"w\":${e.crop.w},\"h\":${e.crop.h}}"
-    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip},\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}}"
+    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip}$lean,\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}}"
 }
 
 /// Reads `to_text` back. Unknown settings are skipped and values are held to their ranges.
@@ -370,6 +483,8 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
     e.angle = std.f64.clamp(doc.f64_or("angle", 0.0)?, -ANGLE_MAX, ANGLE_MAX)
     e.rot = (doc.u64_or("rot", 0)? % 4).to_u32()
     e.flip = doc.bool_or("flip", false)?
+    e.vertical = std.f64.clamp(doc.f64_or("vertical", 0.0)?, -100.0, 100.0)
+    e.horizontal = std.f64.clamp(doc.f64_or("horizontal", 0.0)?, -100.0, 100.0)
     e.preset = doc.str_or("preset", "")?
     e.strength = doc.f64_or("strength", 100.0)?
     if doc.opt_field("look")? is .Some(l) && !(l.kind()? is .Null) {
@@ -386,12 +501,12 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
 
 // ---- parts that go together ----
 
-/// `e` with everything but crop, straighten, rotate, flip and repairs taken from `from`.
+/// `e` with everything but crop, straighten, perspective, rotate, flip and repairs taken from `from`.
 pub fn Edit.with_looks(e: Edit, from: Edit) -> Edit {
-    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, repairs: e.repairs.clone(), ..from.clone() }
+    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, vertical: e.vertical, horizontal: e.horizontal, repairs: e.repairs.clone(), ..from.clone() }
 }
 
-/// Only the crop, straighten, rotate and flip of `e`: the photo without adjustments and repairs.
+/// Only the crop, straighten, perspective, rotate and flip of `e`: the photo without adjustments and repairs.
 pub fn Edit.shape_only(e: Edit) -> Edit { Edit { repairs: [], ..e.with_looks(Edit.new()) } }
 
 /// "None", "Custom", a preset's name, or "Golden Hour + teal" when there is a look.
@@ -481,6 +596,9 @@ pub fn Crop.pulled(c: Crop, left: bool, top: bool, dx: f64, dy: f64, norm: f64) 
 /// A quarter turn clockwise, taking the crop along.
 pub fn Edit.turn(mut e: Edit) {
     let c = e.crop
+    let was = e.vertical
+    e.vertical = if e.horizontal != 0.0 { -e.horizontal } else { 0.0 }
+    e.horizontal = was
     e.rot = (e.rot + if e.flip { 3 } else { 1 }) % 4
     e.crop = Crop { x: 1.0 - c.y - c.h, y: c.x, w: c.h, h: c.w }.held()
 }
@@ -489,5 +607,6 @@ pub fn Edit.turn(mut e: Edit) {
 pub fn Edit.mirror(mut e: Edit) {
     e.flip = !e.flip
     if e.angle != 0.0 { e.angle = -e.angle }
+    if e.horizontal != 0.0 { e.horizontal = -e.horizontal }
     e.crop = Crop { x: 1.0 - e.crop.x - e.crop.w, ..e.crop }.held()
 }

@@ -211,7 +211,8 @@ priv fn brush_marks(s: State, mut v: ui.View<Msg>, st: Stage) {
         }
         let ink = ui.Color.from_rgb(0xff4d3d, if s.desk.fixing != 0 { 0.3 } else { 0.5 })
         v.stack("line", ui.Box { style: v.style(ui.Style { clip_children: true }), ..fixed(w, h) }) { mut v =>
-            let rows = covered(pts, (s.desk.line[2].to_f64() / s.brush_point()).to_f32(), h)
+            let (x, y) = g.from_photo(s.desk.line[0].to_f64(), s.desk.line[1].to_f64())
+            let rows = covered(pts, (s.desk.line[2].to_f64() / s.brush_point(x, y)).to_f32(), h)
             let row: u64 = 0
             for spans in rows {
                 for (from, to) in spans {
@@ -381,10 +382,26 @@ priv fn crop_tools(s: State, mut v: ui.View<Msg>) {
         button(mut v, "done", "Done", ButtonLook { primary: true }, act(.CropEnd { keep: true }))
     }
     v.row("turns", ui.Box { h: pt(TURNS_H), align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 10.0, specified: true }, style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
-        words(mut v, "Straighten", 13.0, ui.FACE_REGULAR, TEXT)
-        slider(mut v, "angle", "Straighten", s.desk.edit.angle.to_f32(), Track { min: -20.0, max: 20.0, step: 0.1, w: std.num.clamp(s.film_w() - 160.0, 80.0, 255.0), zero: 0.0, unit: "°" }) { x, _last => act(.Angle { to: x.to_f64() }) }
-        v.row("degrees", ui.Box { w: pt(38.0), justify: .End }) { mut v => words(mut v, degrees(s.desk.edit.angle), 13.0, ui.FACE_REGULAR, TEXT) }
+        let w = std.num.clamp(std.f32.floor((s.film_w() - (if s.film_w() > 720.0 { 412.0 } else { 370.0 })) / 3.0), 80.0, 220.0)
+        let e = s.desk.edit.clone()
+        turning(mut v, "angle", "Straighten", degrees(e.angle), e.angle, Track { min: -20.0, max: 20.0, step: 0.1, w, zero: 0.0, unit: "°" }) { to => .Angle { to } }
+        turning(mut v, "vertical", "Vertical", number(e.vertical), e.vertical, Track { min: -100.0, max: 100.0, step: 1.0, w, zero: 0.0 }) { to => .Vertical { to } }
+        turning(mut v, "horizontal", "Horizontal", number(e.horizontal), e.horizontal, Track { min: -100.0, max: 100.0, step: 1.0, w, zero: 0.0 }) { to => .Horizontal { to } }
     }
+}
+
+/// A slider of the crop tool on one line. A double-click on its name sets it back to 0.
+priv fn turning(mut v: ui.View<Msg>, key: str, label: str, shown: str, value: f64, t: Track, send: f64 -> EditMsg) {
+    if key != "angle" && t.w > 100.0 { v.spacer("$key-gap", pt(12.0), pt(1.0)) }
+    v.row("$key-name", ui.Box { w: .Hug, h: pt(24.0), align: .Center, style: ring(mut v, v.scope_id().child("$key-name")) }) { mut v => words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT) }
+    let back = act(send(0.0))
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind { .Down { clicks, .. } => if clicks == 2 { .Send(back.clone()) } else { .Take }, _ => .Pass }
+    }
+    v.on_click(act(send(0.0)))  // Return, Space and VoiceOver; a single click is taken above
+    v.describe_label("Reset ${std.text.lower(label)}")
+    slider(mut v, key, label, value.to_f32(), t) { x, _last => act(send(x.to_f64())) }
+    v.row("$key-value", ui.Box { w: pt(34.0), justify: .End }) { mut v => words(mut v, shown, 13.0, ui.FACE_REGULAR, TEXT) }
 }
 
 /// The width (0) or height (1) of the custom shape.

@@ -11,14 +11,14 @@ An edit is a small record. The photo itself is never changed.
   "p": { "exposure": 0.15, "temp": 32 },
   "curve": [[0, 0], [1, 1]],
   "crop": { "x": 0, "y": 0, "w": 1, "h": 1 },
-  "angle": 0, "rot": 0, "flip": false,
+  "angle": 0, "rot": 0, "flip": false, "vertical": 0, "horizontal": 0,
   "preset": "Golden Hour", "strength": 100,
   "look": { "id": "…", "name": "teal", "amount": 100 },
   "repairs": [{ "patch": 7, "x": 0.2, "y": 0.4, "w": 0.1, "h": 0.1 }]
 }
 ```
 
-`crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `look` can be null, and `repairs` is left out when there are none; `patch` is a number in the database's `patch` table, the rest is where it lies on the photo before turning and cropping. Store a version number with each saved edit so formulas can change later without altering old photos.
+`crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `vertical` and `horizontal` are perspective, −100 to 100, and left out when both are 0. `look` can be null, and `repairs` is left out when there are none; `patch` is a number in the database's `patch` table, the rest is where it lies on the photo before turning and cropping. Store a version number with each saved edit so formulas can change later without altering old photos.
 
 A RAW file comes in with values up to about 1.2, where other photos end at 1. Step 11 bends .8 to 1.2 into .8 to 1 for those, so what is brighter than white is still there for the steps before it.
 
@@ -41,7 +41,9 @@ Mixer colors 0–7: Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta.
 
 Below, settings are divided by 100, except `exposure` and the hues. `c` is the color, 0–1, **sRGB-encoded** unless stated. `mix(a,b,t) = a + (b−a)·t`. `ss(a,b,x)` is smoothstep. `lum = .2126 R + .7152 G + .0722 B`. Work in 16-bit float.
 
-1. **Geometry.** Find the source position for each output pixel: crop → undo straighten → flip → quarter turns. Straightening by `a` zooms by `|cos a| + |sin a| · max(w/h, h/w)`.
+1. **Geometry.** Find the source position for each output pixel: crop → undo perspective → undo straighten → flip → quarter turns. Straightening by `a` zooms by `|cos a| + |sin a| · max(w/h, h/w)`.
+   - **Perspective** (not in the mockup) shows the photo as the same camera would have taken it turned up or down (`vertical`) and to the side (`horizontal`), by up to 30° each, as one turn around an axis between the two. The lens is taken to be as far away as the photo is long, about 36 mm. The picture is then the largest of the photo's shape, around the middle of where the photo's four corners land, that shows no empty corner. So a place in the photo is a fraction: `(m · v) / (1 + p · v)`; `Geometry` in `src/edit.blood` turns it both ways. The shader has a version of its own for it (`LEANS`): without perspective the pixels are the same as before it existed, to the last bit.
+   - With perspective one step in the picture is more of the photo in some places than in others. Blur levels and grain follow that spot by spot. A film's grain and glow are as in the middle of the photo, everywhere. Zoom percent is that of the middle of the picture. The repair brush keeps its size on screen, so it covers more of the photo in some places; a line has the size for each spot.
 2. **Noise reduction.** 5 × 5 neighbors, 1.3 px apart, weight `exp(−60·|n−c|²)`. `c = mix(c, average, noise)`
 3. **Sharpening.** `c += (source − average of 4 direct neighbors) · sharpen · 2`
 4. **Wide blur**, used by steps 5 and 9: a 3 × 3 (1‑2‑1) blur read from the mipmap level `max(0, log2(long edge) − 5.5)`, so it scales with the photo.
@@ -108,7 +110,7 @@ Depth light is brightness and warmth for what is near and far. Settings `nearLig
 **Fog.** Settings `fog` and `fogStart` (0 to 100, default 0 and 20). The map is about 1 ÷ distance, so `x = .07 / (d + .07)` is distance again; `from = .065 + .6·fogStart`; `x = clip((x − from)/(1 − from))`; `L = mix(air, L, e^(−3·fog·x))`. `air` is the average color of the far parts (weight `(1−d)⁴`), 40% toward gray and 35% toward white. Fog comes before exposure and depth light, which therefore also change it.
 
 **Low clouds.** Settings `cloud` and `cloudHeight` (0 to 100, default 0 and 50; not in the mockup). Banks of cloud, followed along the line of sight in 28 steps from where fog starts to the thing seen there, so that near things stand before them.
-- A place is `(across·t, up·t, t)`, `t` being distance as for fog; across and up are in long edges from the middle of the photo, up less `cloudHeight`. Up is up in the picture as turned and straightened; cropping, size and flipping don't change the clouds.
+- A place is `(across·t, up·t, t)`, `t` being distance as for fog; across and up are in long edges from the middle of the photo, up less `cloudHeight`. Up is up in the picture as turned and straightened, with perspective as it is in the middle of the photo; cropping, size and flipping don't change the clouds.
 - How thick it is there: four sizes of smooth noise, wider than high and drawn out along the line of sight, less `.2·e²`, where `e` is the height over .1 above the middle or .055 below: flat undersides, loose tops. More clouds also means more cover.
 - Its light runs from about `air` to a white made from it, by how much cloud is just above.
 - Fog lets go by up to 70% where there are clouds as well: it gathers in them. Clouds dim the lamp as fog does.
@@ -147,4 +149,4 @@ A preset has settings and a curve, a look, or both. Applying one at strength `s`
 - **With a look:** it replaces the photo's look, at `amount × s`.
 - **With only a look:** existing settings and curve stay. The look sits on top.
 - **Without a look:** an existing look stays.
-- **Crop, straighten, rotate, flip and repairs never change.**
+- **Crop, straighten, perspective, rotate, flip and repairs never change.**

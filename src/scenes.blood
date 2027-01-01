@@ -138,6 +138,27 @@ priv fn stage_edit(mut s: State, scene: str) {
         step(mut s, .Angle { to: 4.0 })
         return
     }
+    if scene == "editlean" || scene == "editleanlight" || scene == "editleanfilm" {
+        // A street of houses, photographed from below.
+        s.only(s.shown[s.shown.len() - 1])
+        s.follow()
+        step(mut s, .Crop)
+        step(mut s, .Vertical { to: 60.0 })
+        step(mut s, .Horizontal { to: -25.0 })
+        if scene == "editlean" { return }
+        step(mut s, .CropEnd { keep: true })
+        step(mut s, .Settle { ix: VIGNETTE, to: -40.0 })
+        step(mut s, .Settle { ix: GRAIN, to: 40.0 })
+        if scene == "editleanfilm" {
+            if stock_of("film-portra-400") is .Some(i) { step(mut s, .PickLook { ix: i + 1 }) }
+            return
+        }
+        step(mut s, .Settle { ix: CLOUD, to: 50.0 })
+        step(mut s, .Settle { ix: LAMP, to: 80.0 })
+        s.desk.folds = [false, false, false, false, false, false, false, false, true, false, false, false]
+        step(mut s, .Compare)
+        return
+    }
     if scene == "editlook" || scene == "editlut" || scene.starts_with("editfilm") {
         s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false, false]
         for (name, film) in [("editfilm", "film-portra-400"), ("editfilmslide", "film-velvia-100"), ("editfilmsilver", "film-tri-x-400")] {
@@ -330,7 +351,7 @@ fn stage_pets(mut s: State, scene: str) needs { Native } {
 }
 
 /// Scenes that wait for a model or a camera, by how they begin.
-priv const SLOW: [str; 12] = ["twins", "similar", "screenshots", "camera", "pe", "event", "editdepth", "editrepair", "editfog", "editcloud", "editrays", "editlamp"]
+priv const SLOW: [str; 13] = ["twins", "similar", "screenshots", "camera", "pe", "event", "editdepth", "editrepair", "editfog", "editcloud", "editrays", "editlamp", "editlean"]
 
 /// How many frames to draw before the picture is taken.
 fn scene_wait(scene: str) -> u64 { if (SLOW.any { x => scene.starts_with(x) }) { 480 } else { 90 } }
