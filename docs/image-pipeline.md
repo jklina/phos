@@ -31,8 +31,8 @@ A RAW file comes in with values up to about 1.2, where other photos end at 1. St
 | `temp` `tint` `vibrance` `saturation` | −100 to 100 | 0 |
 | `clarity` `dehaze` `vignette` | −100 to 100 | 0 |
 | `sharpen` `noise` `grain` | 0 to 100 | 0 |
-| `shAmt` `hiAmt` | 0 to 100 | 0 |
-| `shHue`, `hiHue` | 0 to 360 | 220, 45 |
+| `shAmt` `hiAmt` `midAmt` `allAmt` | 0 to 100 | 0 |
+| `shHue`, `hiHue`, `midHue`, `allHue` | 0 to 360 | 220, 45, 30, 45 |
 | `m0h` `m0s` `m0l` … `m7l` | −100 to 100 | 0 |
 
 Mixer colors 0–7: Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta.
@@ -58,7 +58,7 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 13. **Curves.** First `curve`, the same for R, G and B, then `red`, `green` and `blue`, each for its color only. Each is a monotone cubic through the points, flat beyond the ends. Slopes are harmonic means of neighboring segments, 0 where the direction changes. See `curve_table` in `src/edit.blood`; `Edit.curves` puts the two together, so the shader gets one table of 1024 steps for each color.
 14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S.
 15. **Vibrance, saturation.** With `g = lum(c)` and `s` the HSV saturation, both taken once here: `c = mix(g, c, 1 + .9·vibrance·(1−s))`, then `c = mix(g, c, 1 + saturation)`
-16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. `color` is the fully saturated hue.
+16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. Then, not in the mockup, midtones: `c += (color(midHue) − .5) · .28·midAmt · ss(0, .5, g)·(1 − ss(.5, 1, g))`, and everything: `c += (color(allHue) − .5) · .24·allAmt`. `color` is the fully saturated hue.
 17. **Look.** A film is in `film.md`. A LUT: Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
 19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.

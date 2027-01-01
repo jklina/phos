@@ -242,6 +242,9 @@ priv fn bent(pts: [CurvePoint]) -> bool {
     false
 }
 
+/// Lightroom's names for `MIDTONE_HUE` and what follows it.
+const GRADING: [str; 4] = ["ColorGradeMidtoneHue", "ColorGradeMidtoneSat", "ColorGradeGlobalHue", "ColorGradeGlobalSat"]
+
 /// Lightroom's names for settings 0-19, in the order of `edit.blood`.
 const LIGHTROOM: [str; 20] = ["Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012",
     "IncrementalTemperature", "IncrementalTint", "Vibrance", "Saturation", "Clarity2012", "Dehaze", "Sharpness", "LuminanceSmoothing",
@@ -249,6 +252,7 @@ const LIGHTROOM: [str; 20] = ["Exposure2012", "Contrast2012", "Highlights2012", 
 
 priv fn lightroom_key(ix: u64) -> str {
     if ix < MIXER { return LIGHTROOM[ix].clone() }
+    if ix >= MIDTONE_HUE { return GRADING[ix - MIDTONE_HUE].clone() }
     let part = match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Luminance" }
     "${part}Adjustment${COLORS[(ix - MIXER) / 3]}"
 }
@@ -262,10 +266,12 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
     if s.plain.is_empty() && s.lists.is_empty() { fail .Because { why: "It has no Lightroom settings in it." } }
     let e = Edit.new()
     let used = false
-    for ix in 0..NEAR_LIGHT {  // Lightroom has no depth light
+    for ix in 0..=OVERALL_AMOUNT {
+        if ix >= NEAR_LIGHT && ix < MIDTONE_HUE { continue }  // Lightroom has no depth light
         let x = s.number(lightroom_key(ix))
         if !std.f64.is_finite(x) { continue }
         used = true
+        if is_hue(ix) && !s.on([lightroom_key(ix + 1)]) { continue }  // it writes the hue of colors it doesn't use
         e.set(ix, if ix == SHARPEN { x / 1.5 } else { x })
     }
     if std.text.lower(s.text("ConvertToGrayscale")) == "true" || std.text.contains(std.text.lower(s.text("Treatment")), "black") {
@@ -289,7 +295,6 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
     if s.plain.get_view("Temperature") is .Some(_) { out.push("fixed white balance") }
     if s.on(["Texture"]) { out.push("texture") }
     if s.on(["ParametricShadows", "ParametricDarks", "ParametricLights", "ParametricHighlights"]) { out.push("curve region sliders") }
-    if s.on(["ColorGradeMidtoneSat", "ColorGradeGlobalSat"]) { out.push("midtone and global color grading") }
     if s.on(["ColorGradeShadowLum", "ColorGradeMidtoneLum", "ColorGradeHighlightLum", "ColorGradeGlobalLum"]) { out.push("color grading brightness") }
     for name in s.filled.items_view() { if name.ends_with("Corrections") && !out.contains("masks") { out.push("masks") } }
     let profile = s.plain.get_view("RGBTable") is .Some(_)

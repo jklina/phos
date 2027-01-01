@@ -43,11 +43,14 @@ test "applying at half strength halves settings and curve, not hues, and keeps t
     let p = Preset { id: 1, name: "P", fold: "p", edit: Edit.new() }
     p.edit.set(CONTRAST, 15.0)
     p.edit.set(hue(), 40.0)
+    p.edit.set(MIDTONE_HUE, 200.0)
+    p.edit.set(MIDTONE_AMOUNT, 60.0)
     p.edit.curve = [CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 1.0 }]
     p.edit.set_line(3, [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 0.6 }])
     p.edit.look = .Some(Look { id: "4", name: "teal", amount: 80.0 })
     let half = e.applied(p, 50.0)
     assert half.p[CONTRAST] == 7.5 && half.p[hue()] == 40.0 && half.p[BLACKS] == 0.0
+    assert half.p[MIDTONE_HUE] == 200.0 && half.p[MIDTONE_AMOUNT] == 30.0
     assert std.f64.abs(half.curve[0].y - 0.1) < 1.0e-9 && half.angle == 3.0 && half.flip
     assert half.line(3)[1].y == 0.8 && half.line(1) == straight_curve()
     assert half.look is .Some(l) && l.amount == 40.0 && half.preset == "P" && half.strength == 50.0

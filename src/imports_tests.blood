@@ -116,6 +116,11 @@ test "Lightroom settings are held to their ranges and rounded, and nested ones a
     assert bw.edit.p[SATURATION] == -100.0 && bw.edit.p[MIXER + 2] == 30.0
 }
 
+test "grading Lightroom lists but doesn't use changes nothing" {
+    let hues = "c:SplitToningShadowHue=\"0\" c:SplitToningShadowSaturation=\"0\" c:ColorGradeMidtoneHue=\"0\" c:ColorGradeMidtoneSat=\"0\" c:ColorGradeGlobalHue=\"0\" c:ColorGradeGlobalSat=\"0\""
+    assert xmp_error(sheet_of(hues, "")) == "It doesn’t change anything."
+}
+
 test "a Lightroom curve is put in order, and one that is nearly straight is none" {
     let point = "<rdf:li>"
     let seq = "<c:ToneCurvePV2012><rdf:Seq>$point 255, 255</rdf:li>${point}64, 40</rdf:li>${point}65, 90</rdf:li>${point}0, 0</rdf:li>${point}bad</rdf:li></rdf:Seq></c:ToneCurvePV2012>"

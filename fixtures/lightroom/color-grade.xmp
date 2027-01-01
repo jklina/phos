@@ -1,8 +1,10 @@
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
-   crs:PresetType="Normal" crs:Contrast2012="+10">
-   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Color Curves</rdf:li></rdf:Alt></crs:Name>
+   crs:PresetType="Normal" crs:Contrast2012="+10"
+   crs:SplitToningShadowHue="0" crs:SplitToningShadowSaturation="0" crs:SplitToningHighlightHue="50" crs:SplitToningHighlightSaturation="12"
+   crs:ColorGradeMidtoneHue="190" crs:ColorGradeMidtoneSat="30" crs:ColorGradeMidtoneLum="0" crs:ColorGradeGlobalHue="0" crs:ColorGradeGlobalSat="8" crs:ColorGradeGlobalLum="-5" crs:ColorGradeBlending="50">
+   <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Color Grade</rdf:li></rdf:Alt></crs:Name>
    <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
    <crs:ToneCurvePV2012Red><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>51, 102</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Red>
    <crs:ToneCurvePV2012Green><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012Green>

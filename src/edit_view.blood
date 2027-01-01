@@ -476,7 +476,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                     2 => look(s, mut v, w)
                     3 => curve(s, mut v, w)
                     4 => mixer(s, mut v, w)
-                    5 => for ix in SHADOW_HUE..=HIGHLIGHT_AMOUNT { adjust(s, mut v, ix, w) }
+                    5 => for ix in [SHADOW_HUE, SHADOW_AMOUNT, MIDTONE_HUE, MIDTONE_AMOUNT, HIGHLIGHT_HUE, HIGHLIGHT_AMOUNT, OVERALL_HUE, OVERALL_AMOUNT] { adjust(s, mut v, ix, w) }
                     6 => for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
                     7 => for ix in [FOG, CLOUD, CLOUD_HEIGHT, FOG_START] { adjust(s, mut v, ix, w) }
                     8 => lamp(s, mut v, w)

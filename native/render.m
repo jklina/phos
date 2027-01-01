@@ -58,6 +58,7 @@ struct Job {
     float cloud, cloud_height;
     float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed, rays_shadows;
     float hdr;
+    float mid_hue, mid_amt, all_hue, all_amt;
     float look_amount;
     uint look;
     uint mended;
@@ -421,6 +422,8 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     // 16. Toning
     c += (rgb(float3(j.sh_hue / 360, 1, 1)) - .5) * j.sh_amt * .32 * (1 - smoothstep(0., .65, g));
     c += (rgb(float3(j.hi_hue / 360, 1, 1)) - .5) * j.hi_amt * .26 * smoothstep(.35, 1., g);
+    c += (rgb(float3(j.mid_hue / 360, 1, 1)) - .5) * j.mid_amt * .28 * smoothstep(0., .5, g) * (1 - smoothstep(.5, 1., g));
+    c += (rgb(float3(j.all_hue / 360, 1, 1)) - .5) * j.all_amt * .24;
     return c;
 }
 
