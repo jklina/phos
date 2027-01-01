@@ -35,7 +35,7 @@
 <li>Click the <b>Apply</b> button.</li>
 </ol>
 <p>A preset replaces the photo’s other settings, but not its crop or repairs. <b>Undo</b> in the message takes it back from all photos at once.</p>
-<p>Phos comes with 16 presets, in Color, Film, Black and white, and Mood. <b>Show</b> picks which ones you see.</p>
+<p>Phos comes with 16 presets, in Color, Film, Black and white, and Mood. <b>Film stocks</b> has 19 <a href="edit.html#film">films</a>, which go on top of a photo’s settings and leave those as they are. <b>Show</b> picks which ones you see.</p>
 <h2 id="own"><a href="#own">Make your own</a></h2>
 <p>Edit a photo, then click <b>Save as preset</b>. It appears under <b>My presets</b>. Right-click it to rename or delete it. Photos you used it on keep their edits.</p>
 <h2 id="import"><a href="#import">Import presets and LUTs</a></h2>
@@ -43,6 +43,7 @@
 <ul>
 <li><b>Lightroom presets (.xmp)</b> go to <b>Imported presets</b>. The mood is close but not exactly the same. Phos lists what it left out, such as masks, texture and lens corrections.</li>
 <li><b>LUTs (.cube)</b> go to <b>Looks</b>. A look goes on top of the photo’s settings and doesn’t replace them. LUTs made for log video footage look wrong on photos.</li>
+<li><b>Films (.phosfilm)</b> go to <b>Film stocks</b>, with the ones that come with Phos. <a href="https://github.com/jklina/phos/blob/main/docs/film.md">How to make one</a> is a page for programmers.</li>
 </ul>
 <p>Older .lrtemplate files don’t work. Export them from Lightroom as .xmp first. A file can be up to 80 MB.</p>
 <h2 id="export"><a href="#export">Export photos</a></h2>
@@ -59,7 +60,7 @@
 <p>For several photos you set the long edge, which all of them share. The preview shows the first one, and the total is an estimate from it.</p>
 <h3>Which format?</h3>
 <ul>
-<li><b>JPEG</b> opens everywhere.</li>
+<li><b>JPEG</b> opens everywhere. It’s the only one that can keep <a href="edit.html#hdr">HDR</a>: leave <b>HDR</b> ticked, and the photo glows on screens that can show it and looks normal on all others.</li>
 <li><b>PNG</b> keeps every pixel. Files are large.</li>
 <li><b>WebP</b> is for websites. Files are smaller than JPEG, and a large photo takes a few seconds.</li>
 <li><b>JPEG XL</b> usually makes the smallest file. Preview and Photos on a Mac open it, many other apps and browsers can’t yet.</li>

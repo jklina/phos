@@ -1,6 +1,6 @@
 Package {
     name: "phos"
-    version: "0.5.0"
+    version: "0.5.1"
     entry: "phos.main"
     deps: [
         Dep { name: "codecs", source: .Path { path: "codecs" }, caps: [] }
