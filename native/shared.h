@@ -26,3 +26,5 @@ int sl_by_size(const void *a, const void *b);  // for qsort: floats, smallest fi
 uint64_t sl_put_text(NSString *s, uint8_t *out, uint64_t cap);
 // Text from Blood, nil when it isn't UTF-8.
 NSString *sl_text_of(const uint8_t *s, uint64_t len);
+// Opens the queue of events, once, and returns the read end of its wake pipe, or -1.
+int sl_events_open(void);

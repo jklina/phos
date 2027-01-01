@@ -106,7 +106,7 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             if s.screen is .Presets { tag(mut v, "l", if s.shelf.original { "Original" } else if s.preset_ix(s.shelf.chosen) is .Some(i) { s.presets[i].name } else { "" }) } else if s.comparing() { tag(mut v, "l", "Before") } else if s.desk.original && !s.cropping() { tag(mut v, "l", "Original") } else { v.space() }
             if s.comparing() { tag(mut v, "r", "After") }
         }
-        if s.shown_percent() is .Some(n) {
+        if s.shown_percent() is .Some(n) && (!s.touch || s.zoomed()) {
             v.row("percent", ui.Box { justify: .End, align: .End, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", "$n%")
                 v.describe_label("Shown at $n% of actual size")
@@ -467,28 +467,34 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
         v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
         if open {
             v.col("in$i", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0, specified: true } }) { mut v =>
-                match i {
-                    0 => for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
-                    1 => for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }
-                    2 => look(s, mut v, w)
-                    3 => curve(s, mut v, w)
-                    4 => mixer(s, mut v, w)
-                    5 => for ix in SHADOW_HUE..=HIGHLIGHT_AMOUNT { adjust(s, mut v, ix, w) }
-                    6 => for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
-                    7 => for ix in [FOG, CLOUD, CLOUD_HEIGHT, FOG_START] { adjust(s, mut v, ix, w) }
-                    8 => lamp(s, mut v, w)
-                    9 => rays(s, mut v, w)
-                    10 => for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
-                    _ => history(s, mut v)
-                }
+                section(s, mut v, i, w)
             }
         }
         v.rect("rule$i", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)) }) })
     }
 }
 
+/// What is in section `i`.
+fn section(s: State, mut v: ui.View<Msg>, i: u64, w: f32) {
+    match i {
+        0 => for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
+        1 => for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }
+        2 => look(s, mut v, w)
+        3 => curve(s, mut v, w)
+        4 => mixer(s, mut v, w)
+        5 => for ix in SHADOW_HUE..=HIGHLIGHT_AMOUNT { adjust(s, mut v, ix, w) }
+        6 => for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
+        7 => for ix in [FOG, CLOUD, CLOUD_HEIGHT, FOG_START] { adjust(s, mut v, ix, w) }
+        8 => lamp(s, mut v, w)
+        9 => rays(s, mut v, w)
+        10 => for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
+        _ => history(s, mut v)
+    }
+}
+
 /// One setting: its name, a number that can be typed, and a slider.
 priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
+    if s.touch { return touch_adjust(s, mut v, ix, w) }
     let value = s.desk.edit.p[ix]
     let label = setting_label(ix)
     v.col("set$ix", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
@@ -601,7 +607,7 @@ priv fn curve(s: State, mut v: ui.View<Msg>, w: f32) {
     let at_text = if chosen is .Some(c) && c < pts.len() { "point ${c + 1} of ${pts.len()}, ${percent(pts[c].x)} across, ${percent(pts[c].y)} up" } else { "${pts.len()} points" }
     v.describe_image("Tone curve, $at_text. Space goes to the next point, Return adds one, the arrow keys move it.")
     v.spacer("gap", .Fill, pt(8.0))
-    v.text("hint", "Click to add a point. Double-click a point to remove it.", v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
+    v.text("hint", if s.touch { "Tap to add a point. Double-tap a point to remove it." } else { "Click to add a point. Double-click a point to remove it." }, v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
 }
 
 /// A filled circle: a ring as wide as it is.

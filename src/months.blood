@@ -85,7 +85,7 @@ fn State.event_grid(s: State, w: f32) -> Grid {
     let strips: Vec<u64> = [i for i in 0..s.shown.len() if s.is_strip(s.shown[i])]
     let g = Grid.covers(s.shown.len(), w, s.starts, strips, MONTH_H, MONTH_APART)
     // Told from the page without it, or it could come and go by itself.
-    if g.height <= s.grid_h().to_f64() * RAIL_LEAST { return g }
+    if s.touch || g.height <= s.grid_h().to_f64() * RAIL_LEAST { return g }
     Grid.covers(s.shown.len(), w - RAIL_ROOM, s.starts, strips, MONTH_H, MONTH_APART)
 }
 

@@ -1,0 +1,545 @@
+/// The window on an iPhone or iPad: the library with its lists below, and one photo with its adjustments.
+namespace phos
+
+fn draw_touch(s: State, mut v: ui.View<Msg>) {
+    let _ = v.width()  // rebuild when the screen turns
+    let root = v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(TEXT)), font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+    v.col("root", ui.Box { style: root, ..ui.Box.fill() }) { mut v =>
+        v.stack("all", ui.Box.fill()) { mut v =>
+            v.col("page", ui.Box.fill()) { mut v => if !s.open { touch_connect(s, mut v) } else if s.screen is .Edit { touch_edit(s, mut v) } else { touch_library(s, mut v) } }
+            if !s.toast.is_empty() || !s.trouble.is_empty() { toast(s, mut v) }
+        }
+    }
+}
+
+/// A button to tap: at least 44 points each way, as Apple asks.
+priv fn tap(mut v: ui.View<Msg>, key: str, symbol: str, label: str, color: u32, off: bool, msg: Msg) {
+    let st = v.style(ui.Style { opacity: if off { OFF } else { 1.0 }, pressed_bg: .Some(rgb(RAISE)), radius: 8.0 })
+    v.col(key, ui.Box { align: .Center, justify: .Center, style: st, ..fixed(44.0, 44.0) }) { mut v =>
+        if !off { v.on_click(msg.clone()) }
+        glyph(mut v, "icon", symbol, 24.0, 19.0, color)
+    }
+    v.describe_label(label)
+    if off { v.describe(ui.DISABLED, "") }
+}
+
+priv fn top(mut v: ui.View<Msg>, inside: |mut ui.View<Msg>| -> ()) {
+    v.row("top", ui.Box { h: pt(TOP_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => inside(mut v) }
+}
+
+// ---- the first screen ----
+
+priv fn touch_connect(s: State, mut v: ui.View<Msg>) {
+    let size = s.mosaic_size()
+    mosaic(mut v, s.intro, size.w, size.h)
+    v.col("words", ui.Box { w: .Fill, h: .Fill, gap: 20.0, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
+        if s.reading > 0 {
+            headline(s, mut v, "Reading your library")
+            progress(mut v, std.num.min(400.0, s.win.w - 48.0), s.reading.to_f32() / std.num.max(1, s.reading_of).to_f32(), "Reading your library")
+            body(mut v, "count", "${grouped(s.reading)} of ${photos_text(s.reading_of)}")
+        } else if s.access is .Denied | .Restricted {
+            headline(s, mut v, "Phos can’t see your photos yet.")
+            body(mut v, "body", "Turn on Photos for Phos in Settings, then come back.")
+            big_button(mut v, "settings", "Open Settings", true, .Settings)
+        } else {
+            headline(s, mut v, "Let’s tame that photo pile.")
+            body(mut v, "body", "Edit your Apple Photos library with light that knows near from far. Your originals are never changed.")
+            big_button(mut v, "go", "Connect Apple Photos", true, .Connect)
+        }
+    }
+}
+
+// ---- the library ----
+
+priv fn touch_library(s: State, mut v: ui.View<Msg>) {
+    let home = s.source.home()
+    top(mut v) { mut v =>
+        if s.source != home { tap(mut v, "back", "chevron.left", "Back to ${if home is .Events { "Events" } else { "Albums" }}", TEXT, false, .Show { source: home }) } else { v.spacer("edge", pt(8.0), pt(1.0)) }
+        v.col("title", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.col("name", ui.Box { w: .Fill, h: pt(26.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => words(mut v, s.title(), 20.0, ui.FACE_BOLD, TEXT) }
+            v.describe_heading()
+            one_line(mut v, "about", if s.source is .Events { events_text((s.shown.filter { k => !s.is_strip(k) }).len()) } else if s.source is .Albums { albums_text(s.shown.len()) } else if s.access is .Limited { "${photos_text(s.shown.len())}, only those you allowed" } else { photos_text(s.shown.len()) }, ui.FACE_REGULAR, MUTED)
+        }
+        if !s.on_tiles() {
+            let some = s.min_stars > 0 || s.source is .Favorites | .Edited | .Picks | .Rejected
+            tap(mut v, "sift", if some { "line.3.horizontal.decrease.circle.fill" } else { "line.3.horizontal.decrease.circle" }, if s.hand.sifting { "Hide filters" } else { "Show filters" }, TEXT, false, hand(.Sift))
+        }
+    }
+    if s.sifted() { sift(s, mut v) }
+    if s.shown.is_empty() {
+        v.col("empty", ui.Box { align: .Center, justify: .Center, gap: 8.0, w: .Fill, h: pt(s.grid_h()) }) { mut v =>
+            words(mut v, if s.events.old && s.source is .Events { "Working out your events…" } else if s.min_stars > 0 { "No photos with ${s.min_stars} or more stars here" } else { "Nothing here yet" }, 17.0, ui.FACE_SEMIBOLD, TEXT)
+        }
+    } else { photos(s, mut v) }
+    v.row("lists", ui.Box { h: pt(SHELF_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
+        let on_albums = home is .Albums
+        let on_events = home is .Events
+        place(mut v, "all", "Photos", "photo", !on_albums && !on_events, .Show { source: .All })
+        place(mut v, "events", "Events", "calendar", on_events, .Show { source: .Events })
+        place(mut v, "albums", "Albums", "rectangle.stack", on_albums, .Show { source: .Albums })
+    }
+}
+
+/// One of a row of places or tools at the bottom: a symbol with its name.
+priv fn place(mut v: ui.View<Msg>, key: str, name: str, symbol: str, on: bool, msg: Msg) {
+    let ink = if on { 0xffffff } else { MUTED }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 2.0, style: v.style(ui.Style { pressed_bg: .Some(rgb(RAISE)), radius: 8.0 }) }) { mut v =>
+        v.on_click(msg.clone())
+        glyph(mut v, "icon", symbol, 24.0, 18.0, ink)
+        words(mut v, name, 11.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, ink)
+    }
+    v.describe_label(name)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Which photos to show: a list, and how many stars at least.
+priv fn sift(s: State, mut v: ui.View<Msg>) {
+    v.col("filters", ui.Box { h: pt(SIFT_H), pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.row("which", ui.Box { h: pt(44.0), gap: 4.0 }) { mut v =>
+            for (key, name, to) in [("all", "All", Source.All), ("favorites", "Favorites", Source.Favorites), ("edited", "Edited", Source.Edited), ("picks", "Picks", Source.Picks), ("rejected", "Rejected", Source.Rejected)] { pill(mut v, key, name, s.source == to, .Show { source: to }) }
+        }
+        v.row("stars", ui.Box { h: pt(44.0), align: .Center }) { mut v =>
+            for n in 1u8..6 { big_star(mut v, n, n <= s.min_stars, if n == 1 { "At least 1 star" } else { "At least $n stars" }, .MinStars { n }) }
+            v.space()
+            words(mut v, if s.min_stars == 0 { "Any rating" } else if s.min_stars == 5 { "5 stars" } else { "${s.min_stars} stars or more" }, 13.0, ui.FACE_REGULAR, MUTED)
+            v.spacer("edge", pt(12.0), pt(1.0))
+        }
+    }
+}
+
+/// A word to tap, lit when it is on.
+priv fn pill(mut v: ui.View<Msg>, key: str, name: str, on: bool, msg: Msg) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { pressed_bg: .Some(rgb(RAISE)), bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), radius: 8.0 }) }) { mut v =>
+        v.on_click(msg.clone())
+        words(mut v, name, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { 0xffffff } else { MUTED })
+    }
+    v.describe_label(name)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn big_star(mut v: ui.View<Msg>, n: u8, on: bool, label: str, msg: Msg) {
+    v.col("star$n", ui.Box { align: .Center, justify: .Center, ..fixed(44.0, 44.0) }) { mut v =>
+        v.on_click(msg.clone())
+        glyph(mut v, "icon", if on { "star.fill" } else { "star" }, 28.0, 21.0, if on { ACCENT } else { 0x808080 })
+    }
+    v.describe_label(label)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Which marks a photo `w` wide has room for: stars, flag, favorite, edited, the first ones first.
+fn marks_shown(w: f32, m: Mark, loved: bool, edited: bool) -> (bool, bool, bool, bool) {
+    let room = std.f32.floor((w - 24.0) / 18.0)
+    let out: [bool; 4] = [m.rating > 0, !(m.flag is .None), loved, edited]
+    for i in 0u64..4 { if out[i] { if room >= 1.0 { room -= 1.0 } else { out[i] = false } } }
+    (out[0], out[1], out[2], out[3])
+}
+
+/// A photo in the grid. A tap opens it.
+fn touch_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
+    let key = s.shown[i]
+    let m = s.mark(key)
+    v.stack_at("tile", key.to_u64(), fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
+        v.on_click(.OpenIn { key })
+        v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
+            v.col("dim", ui.Box { style: v.style(ui.Style { opacity: if m.flag is .Reject { 0.4 } else { 1.0 } }), ..fixed(w, h) }) { mut v => picture(s, mut v, key, w, h) }
+        }
+        let (stars, flagged, loved, edited) = marks_shown(w, m, s.favorite(key), s.is_edited(key))
+        if stars || flagged || loved || edited {
+            v.row("marks", ui.Box { align: .End, pad: ui.Insets.all(EDGE + 4.0), ..ui.Box.fill() }) { mut v =>
+                v.row("pill", ui.Box { w: .Hug, h: pt(22.0), align: .Center, gap: 2.0, pad: ui.Insets.xy(5.0, 0.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 0.72)), radius: 6.0 }) }) { mut v =>
+                    if stars {
+                        words(mut v, "${m.rating}", 12.0, ui.FACE_SEMIBOLD, 0xffffff)
+                        glyph(mut v, "star", "star.fill", 13.0, 9.0, 0xffffff)
+                    }
+                    if flagged { glyph(mut v, "flag", if m.flag is .Pick { "flag.fill" } else { "xmark" }, 15.0, 10.0, 0xffffff) }
+                    if loved { glyph(mut v, "fav", "heart.fill", 15.0, 10.0, 0xffffff) }
+                    if edited { glyph(mut v, "edited", "slider.horizontal.3", 15.0, 10.0, 0xffffff) }
+                }
+            }
+        }
+    }
+    v.describe_image(spoken(s, key, i))
+}
+
+// ---- one photo ----
+
+priv fn hand(move m: HandMsg) -> Msg { .Hand { do: move m } }
+
+/// While the dial turns, what isn't about it steps back.
+priv fn aside(s: State, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { opacity: if s.hand.turning { 0.2 } else { 1.0 } }) }
+
+priv fn touch_edit(s: State, mut v: ui.View<Msg>) {
+    let busy = s.cropping() || s.desk.mending
+    if s.hand.tool is .View { view_top(s, mut v) } else {
+        v.row("top", ui.Box { h: pt(TOP_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: aside(s, mut v) }) { mut v =>
+            // Crop and Repair have a Done of their own.
+            if busy { v.spacer("edge", pt(76.0), pt(1.0)) } else { text_tap(mut v, "done", "Done", 76.0, true, hand(.Use { tool: .View })) }
+            v.space()
+            if !s.cropping() {
+                tap(mut v, "undo", "arrow.uturn.backward", "Undo", TEXT, !s.can_undo(), act(.Undo))
+                tap(mut v, "redo", "arrow.uturn.forward", "Redo", TEXT, !s.can_redo(), act(.Redo))
+            }
+            v.space()
+            if s.cropping() { v.spacer("end", pt(76.0), pt(1.0)) } else { button(mut v, "original", "Original", ButtonLook { h: 36.0, size: 13.0, lit: s.desk.original }, act(.Original)) }
+        }
+    }
+    if s.beside() {
+        v.row("both", ui.Box.fill()) { mut v =>
+            stage_view(s, mut v)
+            sheet(s, mut v)
+        }
+    } else {
+        stage_view(s, mut v)
+        sheet(s, mut v)
+    }
+}
+
+/// A word in the top bar or above the dial.
+priv fn text_tap(mut v: ui.View<Msg>, key: str, name: str, w: f32, strong: bool, msg: Msg) {
+    v.col(key, ui.Box { align: .Center, justify: .Center, style: v.style(ui.Style { pressed_bg: .Some(rgb(RAISE)), radius: 8.0 }), ..fixed(w, 44.0) }) { mut v =>
+        v.on_click(msg.clone())
+        words(mut v, name, if strong { 16.0 } else { 14.0 }, if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if strong { TEXT } else { MUTED })
+    }
+    v.describe_label(name)
+}
+
+priv fn view_top(s: State, mut v: ui.View<Msg>) {
+    let key = s.desk.key
+    let known = s.info_key == key
+    top(mut v) { mut v =>
+        tap(mut v, "back", "chevron.left", "Back to the library", TEXT, false, .Go { to: .Library })
+        v.col("title", ui.Box { w: .Fill, h: .Hug, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let name = if !s.titled(key).is_empty() { s.titled(key) } else if known { s.info_name.clone() } else { "Photo" }
+            words(mut v, name, 15.0, ui.FACE_SEMIBOLD, TEXT)
+            v.describe_heading()
+            if known && !s.info_date.is_empty() { words(mut v, s.info_date, 12.0, ui.FACE_REGULAR, MUTED) }
+        }
+        tap(mut v, "original", if s.desk.original { "eye.slash" } else { "eye" }, if s.desk.original { "Show the edited photo" } else { "Show the original" }, TEXT, !s.is_edited(key), act(.Original))
+    }
+}
+
+/// What is under the photo or beside it.
+priv fn sheet(s: State, mut v: ui.View<Msg>) {
+    let w = s.sheet_w()
+    let h: ui.Sizing = if s.beside() { .Fill } else { pt(s.sheet_h()) }
+    v.col("sheet", ui.Box { w: pt(w), h, style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
+        if s.cropping() { crop_sheet(s, mut v) } else if s.desk.mending { mend_sheet(s, mut v, w - 32.0) } else {
+            match s.hand.tool {
+                .View => view_sheet(s, mut v)
+                .Presets => {
+                    preset_sheet(s, mut v)
+                    hand_tools(s, mut v)
+                }
+                .Adjust => {
+                    if s.beside() { adjust_list(s, mut v, w) } else { adjust_dial(s, mut v, w) }
+                    hand_tools(s, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn thin_rule(s: State, mut v: ui.View<Msg>, key: str) { if !s.hand.turning { v.rect(key, ui.Box { w: .Fill, h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)) }) }) } else { v.spacer(key, .Fill, pt(1.0)) } }
+
+priv fn hand_tools(s: State, mut v: ui.View<Msg>) {
+    v.col("tools", ui.Box { h: pt(HAND_TOOLS_H), style: aside(s, mut v) }) { mut v =>
+        thin_rule(s, mut v, "rule")
+        v.row("row", ui.Box { h: .Fill, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            place(mut v, "presets", "Presets", "camera.filters", s.hand.tool is .Presets, hand(.Use { tool: .Presets }))
+            place(mut v, "adjust", "Adjust", "slider.horizontal.3", s.hand.tool is .Adjust, hand(.Use { tool: .Adjust }))
+            place(mut v, "crop", "Crop", "crop", false, act(.Crop))
+            place(mut v, "mend", "Repair", "bandage", false, act(.Mend))
+            place(mut v, "share", "Share", "square.and.arrow.up", false, .Share)
+        }
+    }
+}
+
+// ---- looking and rating ----
+
+priv fn view_sheet(s: State, mut v: ui.View<Msg>) {
+    if s.win.w >= WIDE {
+        v.row("one", ui.Box { h: pt(RATE_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.row("rate", ui.Box { w: pt(360.0), h: .Fill, align: .Center }) { mut v => rate(s, mut v) }
+            v.space()
+            v.row("deeds", ui.Box { w: pt(300.0), h: .Fill, align: .Center, gap: 8.0 }) { mut v => deeds(s, mut v) }
+        }
+        if s.film_shown() { film(s, mut v) }
+        return
+    }
+    v.row("rate", ui.Box { h: pt(RATE_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => rate(s, mut v) }
+    if s.film_shown() { film(s, mut v) }
+    v.row("deeds", ui.Box { h: pt(DEEDS_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => deeds(s, mut v) }
+}
+
+priv fn rate(s: State, mut v: ui.View<Msg>) {
+    let m = s.mark(s.desk.key)
+    flag(mut v, "reject", "xmark", "Reject", m.flag is .Reject, .FlipFlag { flag: .Reject })
+    v.space()
+    for n in 1u8..6 { big_star(mut v, n, n <= m.rating, if n == 1 { "1 star" } else { "$n stars" }, .Star { key: s.desk.key, n }) }
+    v.space()
+    flag(mut v, "pick", if m.flag is .Pick { "flag.fill" } else { "flag" }, "Pick", m.flag is .Pick, .FlipFlag { flag: .Pick })
+}
+
+/// Pick or reject: outlined when it is on, as on the Mac.
+priv fn flag(mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), pressed_bg: .Some(rgb(RAISE)), border_w: if on { 1.5 } else { 0.0 }, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 8.0 })
+    v.col(key, ui.Box { align: .Center, justify: .Center, style: st, ..fixed(56.0, 44.0) }) { mut v =>
+        v.on_click(msg.clone())
+        glyph(mut v, "icon", symbol, 24.0, 18.0, if on { 0xffffff } else { TEXT })
+    }
+    v.describe_label(label)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn deeds(s: State, mut v: ui.View<Msg>) {
+    let loved = s.favorite(s.desk.key)
+    v.row("small", ui.Box { w: .Fill, h: pt(48.0) }) { mut v =>
+        place(mut v, "favorite", "Favorite", if loved { "heart.fill" } else { "heart" }, loved, .FlipFavorite)
+        place(mut v, "share", "Share", "square.and.arrow.up", false, .Share)
+    }
+    v.row("edit", ui.Box { w: pt(150.0), h: pt(44.0) }) { mut v => button(mut v, "go", "Edit photo", ButtonLook { h: 44.0, size: 16.0, fill: true, primary: true }, hand(.Use { tool: .Adjust })) }
+}
+
+// ---- the strips ----
+
+/// A row that goes sideways under a finger. `cell` draws one thing as wide as it is given.
+priv fn strip(s: State, mut v: ui.View<Msg>, key: str, which: Strip, h: f32, cell: |mut ui.View<Msg>, u64, f32| -> ()) {
+    let cells = s.cells(which)
+    let (first, end, x) = s.strip_seen(which)
+    v.row(key, ui.Box { style: v.style(ui.Style { clip_children: true, opacity: if s.hand.turning { 0.2 } else { 1.0 } }), ..fixed(s.sheet_w(), h) }) { mut v =>
+        if x > 0.0 { v.spacer("lead", pt(x), pt(1.0)) }
+        for i in first..end {
+            // The first one may start left of the edge: only its end shows.
+            let cut = i == first && x < 0.0
+            v.row_ix(i, ui.Box { justify: .End, style: v.style(ui.Style { clip_children: cut }), ..fixed(if cut { cells[i] + x } else { cells[i] }, h) }) { mut v => cell(mut v, i, cells[i]) }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dx, dy, .. } => .Send(hand(.Strip { which, dx: dx + dy }))
+            _ => .Pass
+        }
+    }
+}
+
+/// A word in a strip.
+priv fn strip_word(mut v: ui.View<Msg>, name: str, w: f32, h: f32, on: bool, msg: Msg) {
+    v.col("word", ui.Box { align: .Center, justify: .Center, ..fixed(w, h) }) { mut v =>
+        v.on_click(msg.clone())
+        words(mut v, name, 15.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { 0xffffff } else { MUTED })
+    }
+    v.describe_label(name)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn parts(s: State, mut v: ui.View<Msg>) {
+    strip(s, mut v, "sections", .Sections, BAND_H) { mut v, i, w => strip_word(mut v, PARTS[i].0, w, BAND_H, PARTS[i].1 == s.tab(), hand(.Section { ix: PARTS[i].1 })) }
+}
+
+// ---- the dial ----
+
+/// The name and number of what it turns, and the marks with a button at either side.
+priv fn dial(s: State, mut v: ui.View<Msg>) {
+    let .Some(d) = s.dial() else {
+        v.col("dial", ui.Box { align: .Center, justify: .Center, h: pt(DIAL_TOP + DIAL_H) }) { mut v => words(mut v, "Tap a preset to put it on the photo", 15.0, ui.FACE_REGULAR, MUTED) }
+        return
+    }
+    let w = s.sheet_w()
+    v.stack("name", fixed(w, DIAL_TOP)) { mut v =>
+        v.row("now", ui.Box { align: .Center, justify: .Center, gap: 10.0, ..ui.Box.fill() }) { mut v =>
+            words(mut v, d.label, 15.0, ui.FACE_REGULAR, MUTED)
+            words(mut v, d.text, 20.0, ui.FACE_SEMIBOLD, 0xffffff)
+        }
+        v.row("ends", ui.Box { align: .Center, justify: .SpaceBetween, style: aside(s, mut v), pad: ui.Insets.xy(4.0, 0.0), ..ui.Box.fill() }) { mut v =>
+            // Rays that were moved can follow the photo's own light again.
+            if s.knob() is .Setting { .. } && s.tab() == 9 && s.desk.edit.p[RAYS_PLACED] != 0.0 { text_tap(mut v, "follow", "Auto", 64.0, false, act(.ResetOne { ix: RAYS_PLACED })) } else { v.spacer("none", pt(64.0), pt(1.0)) }
+            if d.value != d.start { text_tap(mut v, "reset", "Reset", 64.0, false, hand(.Reset)) } else { v.spacer("still", pt(64.0), pt(1.0)) }
+        }
+    }
+    v.row("dial", ui.Box { h: pt(DIAL_H), align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        tap(mut v, "less", "minus", "Less ${std.text.lower(d.label)}", TEXT, d.value <= d.min, hand(.Step { up: false }))
+        let room = w - 2.0 * DIAL_SIDE
+        v.spacer("before", pt(DIAL_SIDE - 48.0), pt(1.0))
+        v.stack("marks", fixed(room, DIAL_H)) { mut v =>
+            let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            v.button_box("hit", "", .Fill, .Fill, hit, .Noop)
+            v.describe_label(d.label)
+            v.describe_range(d.value.to_f32(), d.min.to_f32(), d.max.to_f32(), true, true)
+            v.describe(0u8, d.text)
+            v.on_drag { ev => .Some(hand(.Turn { kind: ev.kind, dx: ev.x - ev.start_x })) }
+            let at_value = ((d.value - d.min) / (d.max - d.min)).to_f32()
+            let at_zero = ((std.f64.clamp(if s.knob() is .Strength { 0.0 } else { d.start }, d.min, d.max) - d.min) / (d.max - d.min)).to_f32()
+            v.canvas("look", ui.Size { w: room, h: DIAL_H }) { mut g, _now =>
+                let mid = room / 2.0
+                let gap = DIAL_SPAN / DIAL_MARKS.to_f32()
+                // Brighter from where it starts to where it is.
+                for i in 0..DIAL_MARKS {
+                    let x = mid + (i.to_f32() - at_value * DIAL_MARKS.to_f32()) * gap
+                    for half in 0u64..2 {
+                        let a = x + half.to_f32() * gap / 2.0
+                        let part = (i.to_f32() + half.to_f32() / 2.0 + 0.25) / DIAL_MARKS.to_f32()
+                        let lit = part > std.num.min(at_zero, at_value) && part < std.num.max(at_zero, at_value)
+                        let see = fade(a + gap / 4.0, room)
+                        if see > 0.0 { g.line(at(a, 47.0), at(a + gap / 2.0, 47.0), ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.from_rgb(if lit { 0xffffff } else { 0x5e5e5e }, see) }) }
+                    }
+                }
+                for i in 0..DIAL_MARKS + 1 {
+                    let x = mid + (i.to_f32() - at_value * DIAL_MARKS.to_f32()) * gap
+                    let see = fade(x, room)
+                    if see > 0.0 { g.line(at(x, if i % 10 == 0 { 17.0 } else { 23.0 }), at(x, 38.0), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0xffffff, see * if i % 10 == 0 { 0.9 } else { 0.5 }) }) }
+                }
+                g.line(at(mid, 12.0), at(mid, 50.0), ui.canvas.StrokeStyle { width: 3.0, ink: rgb(ACCENT), caps: 1 })
+            }
+            v.decorative()
+        }
+        v.spacer("after", pt(DIAL_SIDE - 48.0), pt(1.0))
+        tap(mut v, "more", "plus", "More ${std.text.lower(d.label)}", TEXT, d.value >= d.max, hand(.Step { up: true }))
+    }
+}
+
+/// How much of a mark shows: all in the middle, nothing at the ends.
+priv fn fade(x: f32, room: f32) -> f32 { ui.clamp01(1.25 - std.f32.abs(x / room * 2.0 - 1.0) * 1.25) }
+
+priv fn adjust_dial(s: State, mut v: ui.View<Msg>, w: f32) {
+    if s.tab() == 3 {
+        let size = s.curve_size()
+        v.col("curve", ui.Box { align: .Center, h: pt(size + CURVE_MORE), pad: ui.Insets { top: 12.0, specified: true } }) { mut v =>
+            v.col("in", ui.Box { w: pt(size), h: .Hug }) { mut v => section(s, mut v, 3, size) }
+        }
+        parts(s, mut v)
+        return
+    }
+    dial(s, mut v)
+    if s.tab() == 4 {
+        v.row("chips", ui.Box { h: pt(CHIPS_H), justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: aside(s, mut v) }) { mut v =>
+            for i in 0u64..8 {
+                let on = i == s.desk.mix
+                v.col_ix(i, ui.Box { align: .Center, justify: .Center, ..fixed(44.0, 44.0) }) { mut v =>
+                    v.on_click(act(.Mix { ix: i }))
+                    v.col("ring", ui.Box { align: .Center, justify: .Center, style: v.style(ui.Style { border_w: 2.0, border: .Some(if on { rgb(0xffffff) } else { ui.Color.clear() }), corners: .Circle }), ..fixed(32.0, 32.0) }) { mut v =>
+                        v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(MIX_COLORS[i])), corners: .Circle }), ..fixed(22.0, 22.0) })
+                    }
+                }
+                v.describe_label(COLORS[i])
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+    let all = s.settings()
+    let now = s.setting()
+    strip(s, mut v, "settings", .Settings, SETTINGS_H) { mut v, i, w => setting_cell(s, mut v, all[i], w, all[i] == now) }
+    thin_rule(s, mut v, "rule")
+    v.col("parts", ui.Box { h: pt(BAND_H - 1.0) }) { mut v => parts(s, mut v) }
+}
+
+priv fn setting_cell(s: State, mut v: ui.View<Msg>, ix: u64, w: f32, on: bool) {
+    let value = s.desk.edit.p[ix]
+    let moved = value != setting_default(ix)
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), pressed_bg: .Some(rgb(RAISE)), border_w: if on { 1.5 } else { 0.0 }, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 8.0 })
+    v.col("set", ui.Box { align: .Center, justify: .Center, style: st, ..fixed(w, 50.0) }) { mut v =>
+        v.on_click(hand(.Take { ix }))
+        words(mut v, setting_label(ix), 13.0, ui.FACE_REGULAR, TEXT)
+        words(mut v, "${if value > 0.0 && setting_min(ix) < 0.0 { "+" } else { "" }}${number(value)}", 13.0, ui.FACE_REGULAR, if moved { TEXT } else { MUTED })
+    }
+    v.describe_label("${setting_title(ix)}, ${number(value)}")
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Beside the photo there is room for all settings of a section at once.
+priv fn adjust_list(s: State, mut v: ui.View<Msg>, w: f32) {
+    parts(s, mut v)
+    v.scroll("s${s.tab()}", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets.xy(16.0, 4.0) }) { mut v =>
+        section(s, mut v, s.tab(), if s.tab() == 3 { std.num.min(w - 32.0, s.win.h - TOP_H - BAND_H - HAND_TOOLS_H - 44.0) } else { w - 32.0 })
+        v.spacer("end", .Fill, pt(16.0))
+    }
+}
+
+// ---- presets ----
+
+priv fn preset_sheet(s: State, mut v: ui.View<Msg>) {
+    dial(s, mut v)
+    let all = s.offered()
+    let on = s.worn()
+    strip(s, mut v, "presets", .Presets, PRESETS_H) { mut v, i, w => if i == 0 { preset_cell(s, mut v, .None, w, on is .None && s.desk.edit.preset.is_empty()) } else { preset_cell(s, mut v, .Some(all[i - 1]), w, on == .Some(all[i - 1])) } }
+    strip(s, mut v, "folders", .Folders, BAND_H) { mut v, i, w =>
+        let all = s.folders()
+        let name = if i == 0 { "All" } else { all[i - 1].title() }
+        strip_word(mut v, name, w, BAND_H, if i == 0 { s.shelf.only is .None } else { s.shelf.only == .Some(all[i - 1]) }, hand(.Folder { ix: i }))
+    }
+    if s.beside() { v.space() }
+}
+
+/// A preset on the open photo, or what takes it off.
+priv fn preset_cell(s: State, mut v: ui.View<Msg>, ix: Option<u64>, w: f32, on: bool) {
+    let size = s.preset_size()
+    let name = if ix is .Some(i) { s.presets[i].name.clone() } else { "None" }
+    let id = if ix is .Some(i) { s.presets[i].id } else { 0 }
+    v.col("preset", ui.Box { align: .Center, gap: 4.0, ..fixed(w, PRESETS_H) }) { mut v =>
+        v.on_click(hand(.Wear { id }))
+        v.stack("pic", fixed(size.w + 2.0 * EDGE, size.h + 2.0 * EDGE)) { mut v =>
+            if on { chosen_ring(mut v, true) }
+            v.col("in", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
+                if ix is .None {
+                    v.col("none", ui.Box { align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(RAISE)), radius: 3.0 }), ..fixed(size.w, size.h) }) { mut v => glyph(mut v, "icon", "circle.slash", 24.0, 18.0, MUTED) }
+                } else if s.shelf.tiles.get_view(id) is .Some(image) {
+                    v.image_styled("image", size, image, v.style(ui.Style { radius: 3.0 }))
+                } else { v.rect("wait", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x262626)), radius: 3.0 }), ..fixed(size.w, size.h) }) }
+                v.decorative()
+            }
+        }
+        words(mut v, name, 12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { 0xffffff } else { TEXT })
+    }
+    v.describe_label(name)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+// ---- the list beside the photo, cropping and repairs ----
+
+/// One setting. A tap on its number puts it back.
+fn touch_adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
+    let value = s.desk.edit.p[ix]
+    let moved = value != Edit.new().p[ix]
+    v.col("set$ix", ui.Box { h: pt(62.0) }) { mut v =>
+        v.row("top", ui.Box { h: pt(28.0), align: .Center }) { mut v =>
+            words(mut v, setting_label(ix), 15.0, ui.FACE_REGULAR, TEXT)
+            v.space()
+            v.row("value", ui.Box { w: .Hug, h: pt(28.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 24.0, specified: true } }) { mut v =>
+                if moved { v.on_click(act(.ResetOne { ix })) }
+                if moved { glyph(mut v, "reset", "arrow.counterclockwise", 16.0, 12.0, MUTED) }
+                words(mut v, number(value), 15.0, ui.FACE_REGULAR, if moved { TEXT } else { MUTED })
+            }
+            v.describe_label(if moved { "Reset ${std.text.lower(setting_title(ix))}" } else { number(value) })
+        }
+        let t = Track { min: setting_min(ix).to_f32(), max: setting_max(ix).to_f32(), step: if ix == EXPOSURE { 0.05 } else { 1.0 }, w, zero: 0.0, stops: stops_of(ix), h: 32.0, knob: 24.0 }
+        slider(mut v, "slider", setting_title(ix), value.to_f32(), t) { x, last => if last { act(.Settle { ix, to: x.to_f64() }) } else { act(.Slide { ix, to: x.to_f64() }) } }
+    }
+}
+
+priv fn crop_sheet(s: State, mut v: ui.View<Msg>) {
+    dial(s, mut v)
+    v.col("crop", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        v.row("shapes", ui.Box { h: pt(44.0), gap: 4.0, style: aside(s, mut v) }) { mut v =>
+            for i in 0..SHAPES.len() { pill(mut v, SHAPE_NAMES[i], if i == 0 { "Free" } else { SHAPE_NAMES[i] }, SHAPES[i] == s.desk.shape, act(.Shape { ix: i })) }
+        }
+        let look = ButtonLook { h: 44.0, size: 15.0, fill: true }
+        v.row("turns", ui.Box { h: pt(44.0), gap: 8.0, style: aside(s, mut v) }) { mut v =>
+            button(mut v, "turn", "Rotate", look, act(.Turn))
+            button(mut v, "flip", "Flip", look, act(.Flip))
+        }
+        v.row("ends", ui.Box { h: pt(44.0), gap: 8.0, style: aside(s, mut v) }) { mut v =>
+            button(mut v, "cancel", "Cancel", look, act(.CropEnd { keep: false }))
+            button(mut v, "done", "Done", ButtonLook { primary: true, ..look }, act(.CropEnd { keep: true }))
+        }
+    }
+}
+
+priv fn mend_sheet(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("mend", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+        words(mut v, "Brush over something small to remove it.", 15.0, ui.FACE_REGULAR, TEXT)
+        v.col("size", ui.Box { h: pt(60.0) }) { mut v =>
+            v.row("top", ui.Box { h: pt(28.0), align: .Center }) { mut v => words(mut v, "Brush size", 15.0, ui.FACE_REGULAR, TEXT) }
+            slider(mut v, "slider", "Brush size", s.desk.brush, Track { min: BRUSH_MIN, max: BRUSH_MAX, step: 1.0, w, zero: BRUSH_MIN, h: 32.0, knob: 24.0 }) { x, _last => act(.Brush { to: x }) }
+        }
+        v.row("ends", ui.Box { h: pt(44.0), gap: 8.0 }) { mut v => button(mut v, "done", "Done", ButtonLook { h: 44.0, size: 15.0, fill: true, primary: true }, act(.Mend)) }
+    }
+}

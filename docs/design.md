@@ -65,6 +65,18 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 
 Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset panels become 240, 280 and 264. Set the minimum window size to 900 × 600 and open at 1360 × 840.
 
+### On iPhone and iPad
+
+What is under the photo, or 360 wide beside it from 700 wide on. The user chose this layout, tabs and a dial, on 31 December 2026. Nothing to tap is smaller than 44 each way.
+
+| Part | Size |
+|---|---|
+| Photos, Events, Albums | 56 high; the filters, when shown, 96 |
+| Looking at a photo | stars and flags 56, the filmstrip, then 64 for Favorite, Share and Edit photo. In one row from 700 wide on, and no filmstrip on screens less than 560 high |
+| Editing | the name and number 44, the dial 60, the settings 58, the sections 44, the tools 56 |
+| Dial | 480 from one end to the other with 40 marks, 52 at either side for − and +. To the left is more. While it turns, all but the photo and the dial is at 20% |
+| Beside the photo | sliders in place of the dial, as there is room for all of a section |
+
 ## Parts
 
 - **Button:** 32 high, 12 side padding, `raise`. One accent button per area at most. Large (44 high) on Connect only.

@@ -1,0 +1,411 @@
+/// Phos on a small screen held in the hand: where things are, and what fingers do. The views are in
+/// `touch_view.blood`, the app around them in `ios.blood` and `native/ios`.
+namespace phos
+
+/// The row of lists under the photos, and the filters above them.
+pub const SHELF_H: f32 = 56.0
+pub const SIFT_H: f32 = 96.0
+/// The adjustments, beside the photo on a wide screen and under it on others.
+pub const SHEET_W: f32 = 360.0
+pub const WIDE: f32 = 700.0
+/// Rows under the photo: the stars, what can be done with it, the dial with its name above it, the settings
+/// of a section, the sections, and the tools.
+pub const RATE_H: f32 = 56.0
+pub const DEEDS_H: f32 = 64.0
+pub const DIAL_TOP: f32 = 44.0
+pub const DIAL_H: f32 = 60.0
+pub const SETTINGS_H: f32 = 58.0
+pub const BAND_H: f32 = 44.0
+pub const HAND_TOOLS_H: f32 = 56.0
+pub const CHIPS_H: f32 = 44.0
+pub const PRESETS_H: f32 = 100.0
+/// Around the curve: space, and two lines about it.
+pub const CURVE_MORE: f32 = 64.0
+const CROP_H: f32 = 280.0
+const MEND_H: f32 = 184.0
+/// The smallest screen with room for the filmstrip.
+const FILM_LEAST: f32 = 560.0
+const TOUCH_PAD: f32 = 8.0
+/// How far a finger goes across the photo for the next one.
+const SWIPE: f32 = 50.0
+/// How far a finger goes along the dial from one end to the other, and how many marks there are on it.
+pub const DIAL_SPAN: f32 = 480.0
+pub const DIAL_MARKS: u64 = 40
+/// Left and right of the dial, for its buttons.
+pub const DIAL_SIDE: f32 = 52.0
+
+/// What is under the open photo: stars and the filmstrip, or ways to edit it.
+@derive(Copy, Eq, Show)
+pub enum Tool { View, Presets, Adjust }
+
+/// Rows that go sideways.
+@derive(Copy, Eq, Show)
+pub enum Strip { Settings, Sections, Presets, Folders }
+
+fn Strip.ix(r: Strip) -> u64 { match r { .Settings => 0, .Sections => 1, .Presets => 2, .Folders => 3 } }
+
+/// What the dial turns.
+@derive(Copy, Eq, Show)
+pub enum Knob { None, Setting { ix: u64 }, Strength, Angle }
+
+@derive(Copy)
+pub struct Hand {
+    pub tool: Tool = .View
+    /// The setting on the dial, when it is in the open section.
+    pub ix: u64 = EXPOSURE
+    /// How far each strip has gone.
+    pub at: [f32; 4] = [0.0; 4]
+    /// A finger is on the dial, which was at `from`.
+    pub turning: bool = false
+    pub from: f64 = 0.0
+    /// The filters are shown.
+    pub sifting: bool = false
+}
+
+@derive(Copy)
+pub enum HandMsg {
+    Use { tool: Tool }
+    /// Puts a setting on the dial.
+    Take { ix: u64 }
+    /// Opens a section.
+    Section { ix: u64 }
+    /// A finger on the dial, `dx` from where it was put down.
+    Turn { kind: ui.DragKind, dx: f32 }
+    /// One step up or down.
+    Step { up: bool }
+    /// What is on the dial, back to how it was.
+    Reset
+    Strip { which: Strip, dx: f32 }
+    /// Puts a preset on the photo; 0 takes it off.
+    Wear { id: u32 }
+    Folder { ix: u64 }
+    Sift
+}
+
+/// The sections, by their place in `Desk.folds`.
+pub const PARTS: [(str, u64); 10] = [("Light", 0), ("Color", 1), ("Detail", 10), ("Mixer", 4), ("Toning", 5), ("Curve", 3), ("Depth", 6), ("Fog", 7), ("Lamp", 8), ("Rays", 9)]
+const CURVE_TAB: u64 = 3
+const MIXER_TAB: u64 = 4
+
+// ---- where things are ----
+
+/// Whether there is room for the adjustments beside the photo.
+pub fn State.beside(s: State) -> bool { s.touch && s.win.w >= WIDE && !(s.hand.tool is .View) }
+
+pub fn State.film_shown(s: State) -> bool { s.touch && s.screen is .Edit && s.hand.tool is .View && s.win.h >= FILM_LEAST }
+
+pub fn State.sift_h(s: State) -> f32 { if s.sifted() { SIFT_H } else { 0.0 } }
+
+/// Whether the filters show. They are for photos, not for the pages of events and albums.
+pub fn State.sifted(s: State) -> bool { s.hand.sifting && !s.on_tiles() }
+
+/// How wide the adjustments are.
+pub fn State.sheet_w(s: State) -> f32 { if s.beside() { SHEET_W } else { s.win.w } }
+
+/// The curve is as high as it is wide.
+pub fn State.curve_size(s: State) -> f32 { std.f32.round(std.num.clamp(s.win.h * 0.32, 160.0, 256.0)) }
+
+/// How high what is under the photo is, 0 when it is beside it.
+pub fn State.sheet_h(s: State) -> f32 {
+    if s.beside() { return 0.0 }
+    if s.cropping() { return CROP_H }
+    if s.desk.mending { return MEND_H }
+    match s.hand.tool {
+        .View => if s.win.w >= WIDE { RATE_H } else { RATE_H + DEEDS_H } + if s.win.h >= FILM_LEAST { FILM_H } else { 0.0 }
+        .Presets => DIAL_TOP + DIAL_H + PRESETS_H + BAND_H + HAND_TOOLS_H
+        .Adjust => BAND_H + HAND_TOOLS_H + if s.tab() == CURVE_TAB { s.curve_size() + CURVE_MORE } else { DIAL_TOP + DIAL_H + SETTINGS_H + if s.tab() == MIXER_TAB { CHIPS_H } else { 0.0 } }
+    }
+}
+
+/// The smallest a photo in the grid can be.
+pub fn State.thumb_min(s: State) -> f32 { if s.touch { 80.0 } else { THUMB_MIN } }
+
+/// The section of adjustments that is open.
+pub fn State.tab(s: State) -> u64 {
+    for i in 0..s.desk.folds.len() { if s.desk.folds[i] { return i } }
+    0
+}
+
+/// Whether presets are shown, drawn on the open photo.
+pub fn State.trying(s: State) -> bool { s.touch && s.screen is .Edit && s.hand.tool is .Presets && !s.cropping() && !s.desk.mending }
+
+// ---- fingers ----
+
+/// What a finger put down there does: 0 scrolls, 1 takes hold at once, 2 takes hold once it goes sideways.
+pub fn State.finger(s: State, x: f32, y: f32) -> u32 {
+    if !(s.screen is .Edit) || s.desk.key == 0 || y < TOP_H { return 0 }
+    let room = s.stage_size()
+    if x < room.w && y < TOP_H + room.h {
+        return if s.cropping() || s.desk.mending || s.zoomed() || s.lamp_spot(LAMP_X) is .Some(_) || s.lamp_spot(RAYS_X) is .Some(_) { 1 } else { 2 }
+    }
+    let down = y - if s.beside() { TOP_H } else { TOP_H + room.h }
+    if s.desk.mending { return 2 }
+    if s.hand.tool is .View { return 0 }
+    if s.hand.tool is .Adjust && !s.cropping() {
+        // The curve is dragged every way.
+        if s.tab() == CURVE_TAB { return if s.beside() { if down >= BAND_H && y < s.win.h - HAND_TOOLS_H { 1 } else { 0 } } else if down < s.curve_size() + 12.0 { 1 } else { 0 } }
+        if s.beside() { return if down >= BAND_H && y < s.win.h - HAND_TOOLS_H { 2 } else { 0 } }
+    }
+    let along = x - if s.beside() { room.w } else { 0.0 }
+    if !(s.knob() is .None) && down >= DIAL_TOP && down < DIAL_TOP + DIAL_H && along >= DIAL_SIDE && along < s.sheet_w() - DIAL_SIDE { 1 } else { 0 }
+}
+
+/// Two fingers in the grid make its photos larger or smaller.
+pub fn State.spread(mut s: State, by: f32) {
+    if !s.open || !(s.screen is .Library) || s.on_tiles() { return }
+    s.target = std.num.clamp(s.target * by, s.thumb_min(), THUMB_TOP)
+    s.relayout()
+}
+
+// ---- the strips ----
+
+/// Text this long, with room to tap it.
+priv fn cell_w(text: str) -> f32 { std.num.max(56.0, text.len().to_f32() * 7.4 + 24.0) }
+
+/// How wide each thing in a strip is.
+pub fn State.cells(s: State, which: Strip) -> Vec<f32> {
+    match which {
+        .Settings => [cell_w(setting_label(ix)) for ix in s.settings()]
+        .Sections => [cell_w(p.0) for p in PARTS]
+        .Presets => {
+            let w = std.num.max(s.preset_size().w + 2.0 * EDGE, 92.0)
+            [w for _ in 0..s.offered().len() + 1]
+        }
+        .Folders => {
+            let out = [cell_w("All")]
+            for f in s.folders() { out.push(cell_w(f.title())) }
+            out
+        }
+    }
+}
+
+priv fn State.strip_to(mut s: State, which: Strip, x: f32) {
+    let all: f32 = 2.0 * TOUCH_PAD
+    for w in s.cells(which) { all += w }
+    s.hand.at[which.ix()] = std.num.clamp(x, 0.0, std.num.max(0.0, all - s.sheet_w()))
+}
+
+/// Scrolls a strip just enough to show all of one thing, and a bit of the next.
+priv fn State.strip_show(mut s: State, which: Strip, ix: u64) {
+    let cells = s.cells(which)
+    if ix >= cells.len() { return }
+    let left = TOUCH_PAD
+    for i in 0..ix { left += cells[i] }
+    let at = s.hand.at[which.ix()]
+    let more: f32 = 28.0
+    s.strip_to(which, if left - more < at { left - more } else { std.num.max(at, left + cells[ix] + more - s.sheet_w()) })
+}
+
+/// Things `first..end` of a strip that are in view, and where the first starts.
+pub fn State.strip_seen(s: State, which: Strip) -> (u64, u64, f32) {
+    let cells = s.cells(which)
+    let x = TOUCH_PAD - s.hand.at[which.ix()]
+    let first: u64 = 0
+    while first < cells.len() && x + cells[first] <= 0.0 {
+        x += cells[first]
+        first += 1
+    }
+    let end = first
+    let to = x
+    while end < cells.len() && to < s.sheet_w() {
+        to += cells[end]
+        end += 1
+    }
+    (first, end, x)
+}
+
+// ---- the dial ----
+
+/// The settings of the open section, in the order they are shown.
+pub fn State.settings(s: State) -> Vec<u64> {
+    match s.tab() {
+        0 => [ix for ix in EXPOSURE..=BLACKS]
+        1 => [ix for ix in TEMP..=SATURATION]
+        4 => [MIXER + s.desk.mix * 3 + part for part in 0u64..3]
+        5 => [ix for ix in SHADOW_HUE..=HIGHLIGHT_AMOUNT]
+        6 => [ix for ix in NEAR_LIGHT..=SOFTNESS]
+        7 => [FOG, CLOUD, CLOUD_HEIGHT, FOG_START]
+        8 => [ix for ix in LAMP..=LAMP_DEPTH]
+        9 => [RAYS, RAYS_SHADOWS, RAYS_LENGTH, RAYS_WARMTH]
+        10 => [ix for ix in CLARITY..=GRAIN]
+        _ => []
+    }
+}
+
+/// The setting on the dial: the one chosen last, or the first of the section.
+pub fn State.setting(s: State) -> u64 {
+    let all = s.settings()
+    if all.is_empty() || all.contains(s.hand.ix) { s.hand.ix } else { all[0] }
+}
+
+pub fn State.knob(s: State) -> Knob {
+    if s.cropping() { return .Angle }
+    if s.desk.mending || s.desk.key == 0 { return .None }
+    match s.hand.tool {
+        .View => .None
+        .Presets => if s.worn() is .Some(_) { .Strength } else { .None }
+        .Adjust => if s.tab() == CURVE_TAB { .None } else { .Setting { ix: s.setting() } }
+    }
+}
+
+pub struct Dial { pub label: str, pub value: f64, pub min: f64, pub max: f64, pub step: f64, pub start: f64, pub text: str }
+
+pub fn State.dial(s: State) -> Option<Dial> {
+    match s.knob() {
+        .None => .None
+        .Setting { ix } => {
+            let value = s.desk.edit.p[ix]
+            let min = setting_min(ix)
+            .Some(Dial { label: setting_title(ix), value, min, max: setting_max(ix), step: if ix == EXPOSURE { 0.05 } else { 1.0 }, start: setting_default(ix), text: "${if value > 0.0 && min < 0.0 { "+" } else { "" }}${number(value)}" })
+        }
+        .Strength => .Some(Dial { label: s.desk.edit.preset.clone(), value: s.desk.edit.strength, min: 0.0, max: 100.0, step: 1.0, start: 100.0, text: "${number(s.desk.edit.strength)}%" })
+        .Angle => .Some(Dial { label: "Straighten", value: s.desk.edit.angle, min: -ANGLE_MAX, max: ANGLE_MAX, step: 0.1, start: 0.0, text: degrees(s.desk.edit.angle) })
+    }
+}
+
+/// Puts the dial at `to`. `last`: that is one change, to undo at once.
+priv fn State.dial_to(mut s: State, want: f64, last: bool, mut cmds: ui.Cmds<Msg>) {
+    let .Some(d) = s.dial() else { return }
+    let to = std.f64.clamp(std.f64.round(want / d.step) * d.step, d.min, d.max)
+    match s.knob() {
+        .None => {}
+        .Setting { ix } => s.on_edit(if last { .Settle { ix, to } } else { .Slide { ix, to } }, mut cmds)
+        .Angle => s.on_edit(.Angle { to }, mut cmds)
+        .Strength => if s.worn() is .Some(i) {
+            s.desk.original = false
+            s.desk.edit = s.desk.edit.applied(s.presets[i], to)
+            if last { s.commit("${s.presets[i].name} ${number(to)}%") }
+        }
+    }
+}
+
+// ---- presets ----
+
+/// The place in `presets` of the one on the open photo, while nothing was changed after it.
+pub fn State.worn(s: State) -> Option<u64> {
+    let e = s.desk.edit.clone()
+    if e.preset.is_empty() { return .None }
+    for i in 0..s.presets.len() {
+        if s.presets[i].name != e.preset { continue }
+        let as_is = e.applied(s.presets[i], e.strength)
+        if as_is.p != e.p || as_is.curve.len() != e.curve.len() { continue }
+        let same = true
+        // Saved points are rounded.
+        for k in 0..e.curve.len() { if std.f64.abs(as_is.curve[k].x - e.curve[k].x) > 0.002 || std.f64.abs(as_is.curve[k].y - e.curve[k].y) > 0.002 { same = false } }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+/// The presets of the chosen folder, by their place in `presets`. The user's own come first.
+pub fn State.offered(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for f in FOLDERS {
+        if s.shelf.only is .Some(o) && o != f { continue }
+        for i in 0..s.presets.len() { if s.presets[i].folder == f { out.push(i) } }
+    }
+    out
+}
+
+/// How large a preset's picture is: the shape of the open photo.
+pub fn State.preset_size(s: State) -> ui.Size {
+    let .Some(a) = s.asset(s.desk.key) else { return ui.Size { w: 84.0, h: 64.0 } }
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    fit(g.w, g.h, ui.Size { w: 104.0, h: 64.0 })
+}
+
+/// The presets whose pictures are in view.
+pub fn State.presets_seen(s: State) -> Vec<u64> {
+    if !s.trying() { return [] }
+    let all = s.offered()
+    let (first, end, _) = s.strip_seen(.Presets)
+    // The first thing there takes the preset off.
+    [all[i - 1] for i in std.num.max(first, 1)..std.num.max(end, 1)]
+}
+
+priv fn State.wear(mut s: State, id: u32) {
+    if s.desk.key == 0 || s.cropping() { return }
+    s.desk.original = false
+    if id == 0 {
+        s.desk.edit = s.desk.edit.with_looks(Edit.new())
+        s.commit("No preset")
+        s.strip_show(.Presets, 0)
+        return
+    }
+    let .Some(i) = s.preset_ix(id) else { return }
+    // Another tap leaves its strength alone.
+    if !(s.worn() == .Some(i)) {
+        s.desk.edit = s.desk.edit.applied(s.presets[i], 100.0)
+        s.commit("${s.presets[i].name} 100%")
+    }
+    let all = s.offered()
+    for k in 0..all.len() { if all[k] == i { s.strip_show(.Presets, k + 1) } }
+}
+
+pub fn State.on_hand(mut s: State, m: HandMsg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Use { tool } => {
+            s.wrap_up()
+            s.hand.tool = tool
+            s.hand.turning = false
+            s.desk.original = false
+            if tool is .View { s.film_reveal() }
+        }
+        .Take { ix } => {
+            s.hand.ix = ix
+            let all = s.settings()
+            for i in 0..all.len() { if all[i] == ix { s.strip_show(.Settings, i) } }
+        }
+        .Section { ix } => {
+            s.on_edit(.Only { ix }, mut cmds)
+            s.hand.at[Strip.Settings.ix()] = 0.0
+            for i in 0..PARTS.len() { if PARTS[i].1 == ix { s.strip_show(.Sections, i) } }
+        }
+        .Turn { kind, dx } => {
+            let .Some(d) = s.dial() else { return }
+            if kind is .Start || !s.hand.turning {
+                s.hand.from = d.value
+                s.hand.turning = true
+            }
+            let over = kind is .End | .Cancel
+            // The marks go with the finger, so to the left is more.
+            let to = s.hand.from - (dx / DIAL_SPAN).to_f64() * (d.max - d.min)
+            s.dial_to(to, over, mut cmds)
+            if over { s.hand.turning = false }
+        }
+        .Step { up } => if s.dial() is .Some(d) { s.dial_to(d.value + if up { d.step } else { -d.step }, true, mut cmds) }
+        .Reset => if s.dial() is .Some(d) { if s.knob() is .Setting { ix } { s.on_edit(.ResetOne { ix }, mut cmds) } else { s.dial_to(d.start, true, mut cmds) } }
+        .Strip { which, dx } => s.strip_to(which, s.hand.at[which.ix()] + dx)
+        .Wear { id } => s.wear(id)
+        .Folder { ix } => {
+            let all = s.folders()
+            s.shelf.only = if ix > 0 && ix <= all.len() { .Some(all[ix - 1]) } else { .None }
+            s.hand.at[Strip.Presets.ix()] = 0.0
+            s.strip_show(.Folders, ix)
+        }
+        .Sift => {
+            s.hand.sifting = !s.hand.sifting
+            s.relayout()
+        }
+    }
+}
+
+// ---- sharing ----
+
+fn State.share(mut s: State) {
+    if s.active == 0 || s.out.running { return }
+    s.wrap_up()
+    s.out.keys = [s.active]
+    s.out.format = 0
+    s.out.span = .Own
+    s.todo.push(.ChooseFolder)
+}
+
+/// The file for the share sheet is made, or couldn't be.
+fn State.shared(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.out.done > 0 { s.todo.push(.ShowFile) }
+    if !s.out.snags.is_empty() {
+        let snag = s.out.snags[0].clone()
+        s.say(if snag.error.is_empty() { snag.note } else { snag.error }, mut cmds)
+    }
+}

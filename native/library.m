@@ -1,7 +1,13 @@
 // The photo list, albums, names and thumbnails. READ ONLY towards Photos but for
 // sl_delete_photos, which macOS asks the user about every time, and sl_add_file, only for photos
 // the user drops on the window or imports from a camera.
+#import <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#define NSImage UIImage
+#else
 #import <AppKit/AppKit.h>
+#endif
 #import <ImageIO/ImageIO.h>
 #import <Photos/Photos.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -14,6 +20,20 @@
 
 @implementation SLItem
 @end
+
+// The pixels of a picture from Photos, NULL when it has none.
+static CGImageRef upright(NSImage *img) {
+#if TARGET_OS_IOS
+    if (!img || img.imageOrientation == UIImageOrientationUp) return img.CGImage;
+    UIGraphicsImageRendererFormat *how = [UIGraphicsImageRendererFormat preferredFormat];
+    how.scale = img.scale;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:img.size format:how] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        [img drawInRect:(CGRect){.size = img.size}];
+    }].CGImage;
+#else
+    return [img CGImageForProposedRect:NULL context:nil hints:nil];
+#endif
+}
 
 @interface SLAlbum : NSObject {
 @public
@@ -611,7 +631,7 @@ static void ask_photos(SLAsk *ask, SLItem *it, uint32_t w, uint32_t h, int small
         BOOL rough = [info[PHImageResultIsDegradedKey] boolValue];
         if (img) {
             dispatch_async(g_pix_q, ^{
-                CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+                CGImageRef cg = upright(img);
                 if (cg) deliver(ask, cg, w, h, rough);
             });
             return;
@@ -729,7 +749,7 @@ static CGImageRef picture_now(SLItem *it, double edge) CF_RETURNS_RETAINED {
     __block CGImageRef out = NULL;
     [PHImageManager.defaultManager requestImageForAsset:it->asset targetSize:CGSizeMake(ceil(it->w * f), ceil(it->h * f))
         contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
-        CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+        CGImageRef cg = upright(img);
         if (cg && !out) out = CGImageRetain(cg);
     }];
     return out;
@@ -782,7 +802,7 @@ static void ask_rough(SLItem *it, uint64_t turn, int k) {
         contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
         if (atomic_load(&g_turn) != turn) return;
         if (!img) { ask_rough(it, turn, k + 1); return; }
-        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), YES); });
+        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, sl_image_adopt(upright(img)), YES); });
     }];
 }
 
@@ -849,7 +869,7 @@ static void ask_peek(SLItem *it, uint32_t edge, int k) {
         contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
         if (!img) { ask_peek(it, edge, k + 1); return; }
         dispatch_async(g_pix_q, ^{ @autoreleasepool {
-            peeked(it->key, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), k >= 0 && edge > kSmaller[k]);
+            peeked(it->key, sl_image_adopt(upright(img)), k >= 0 && edge > kSmaller[k]);
         } });
     }];
 }
@@ -869,6 +889,8 @@ void sl_peek(uint32_t key, uint32_t long_edge) {
 }
 
 // ---- deleting and adding, the only things that change the Photos library ----
+// The iOS app has neither.
+#if !TARGET_OS_IOS
 
 // Takes stock photos out of the pretend library, without asking.
 static void drop_stock(const uint32_t *keys, uint64_t n) {
@@ -1015,3 +1037,4 @@ NSSet<NSString *> *sl_there(NSArray<NSString *> *lids) {
     else for (PHAsset *a in [PHAsset fetchAssetsWithLocalIdentifiers:lids options:nil]) [out addObject:a.localIdentifier];
     return out;
 }
+#endif

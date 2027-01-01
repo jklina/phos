@@ -117,6 +117,8 @@ pub enum EditMsg {
     Type { ix: u64, text: str }
     Typed
     Fold { ix: u64 }
+    /// Opens one section and closes the others.
+    Only { ix: u64 }
     Mix { ix: u64 }
     Undo
     Redo
@@ -202,7 +204,7 @@ priv fn State.has_step(s: State, at: u64, later: bool) -> bool {
 
 /// Records the open photo's edit as a new step when it changed. While cropping, everything waits
 /// for Done and becomes one step.
-priv fn State.commit(mut s: State, label: str) {
+fn State.commit(mut s: State, label: str) {
     if s.cropping() || s.desk.key == 0 { return }
     let edit = s.desk.edit.clone()
     let _ = s.record([s.desk.key], label, [edit])
@@ -417,6 +419,7 @@ pub fn State.film_seen(s: State, more: f64) -> (u64, u64) {
 
 /// The panel beside the photo: adjustments in Edit, the list in Presets.
 pub fn State.panel_w(s: State) -> f32 {
+    if s.touch { return if s.beside() { SHEET_W } else { 0.0 } }
     if s.screen is .Presets { if s.narrow() { 264.0 } else { 348.0 } } else if s.narrow() { 280.0 } else { PANEL_W }
 }
 
@@ -427,7 +430,7 @@ pub fn State.zoomed(s: State) -> bool { s.zoom_now() > 1.0 && s.screen is .Edit 
 pub struct Stage { pub w: f32, pub h: f32, pub see: ui.Rect }
 
 pub fn State.stage_size(s: State) -> ui.Size {
-    ui.Size { w: std.num.max(80.0, s.win.w - s.panel_w()), h: std.num.max(80.0, s.win.h - TOP_H - TOOLS_H - FILM_H) }
+    ui.Size { w: std.num.max(80.0, s.win.w - s.panel_w()), h: std.num.max(80.0, s.win.h - TOP_H - if s.touch { s.sheet_h() } else { TOOLS_H + FILM_H }) }
 }
 
 priv fn Geometry.ratio(g: Geometry) -> f32 { std.f64.clamp(g.w / std.f64.max(g.h, 0.001), 0.02, 50.0).to_f32() }
@@ -436,14 +439,18 @@ priv fn Geometry.ratio(g: Geometry) -> f32 { std.f64.clamp(g.w / std.f64.max(g.h
 priv fn Geometry.across(g: Geometry, a: Asset) -> f64 { std.f64.hypot(g.m[0] * a.w.to_f64(), g.m[1] * a.h.to_f64()) }
 
 /// The width of a picture that fits `room`.
-priv fn fit_w(room: ui.Size, g: Geometry) -> f32 { std.num.min(room.w - 2.0 * STAGE_PAD, (room.h - 2.0 * STAGE_PAD) * g.ratio()) }
+priv fn State.fit_w(s: State, g: Geometry) -> f32 {
+    let room = s.stage_size()
+    let pad = if s.touch { TOUCH_PAD } else { STAGE_PAD }
+    std.num.min(room.w - 2.0 * pad, (room.h - 2.0 * pad) * g.ratio())
+}
 
 /// How large the whole photo is shown when it fits, in percent of its actual size: at 100 each of its
 /// pixels is one pixel of the screen.
 pub fn State.fit_percent(s: State) -> f32 {
     let .Some(a) = s.asset(s.desk.key) else { return 100.0 }
     let g = s.desk.edit.geometry(a.w, a.h, false)
-    fit_w(s.stage_size(), g) * s.scale / std.f64.max(g.across(a), 0.001).to_f32() * 100.0
+    s.fit_w(g) * s.scale / std.f64.max(g.across(a), 0.001).to_f32() * 100.0
 }
 
 /// The largest zoom, times the size that fits. 1 for a photo so small that fitting is already closer.
@@ -465,6 +472,7 @@ pub fn State.under(s: State, x: f32, y: f32) -> (f64, f64) {
 
 /// Two fingers on the trackpad: zooms by `by`, keeping what is under the pointer there. In points of the window.
 pub fn State.pinch(mut s: State, by: f32, x: f32, y: f32) {
+    if s.touch && s.screen is .Library { return s.spread(by) }
     let room = s.stage_size()
     let inside = x >= 0.0 && x < room.w && y >= TOP_H && y < TOP_H + room.h
     if !(s.screen is .Edit) || s.desk.key == 0 || s.cropping() || !(s.dialog is .None) || !(s.menu is .None) || !(s.desk.grab is .None) || !inside { return }
@@ -478,7 +486,7 @@ pub fn State.stage(s: State) -> Stage {
     let room = s.stage_size()
     let .Some(a) = s.asset(s.desk.key) else { return Stage { w: 1.0, h: 1.0, see: ui.Rect.new(0.0, 0.0, 1.0, 1.0) } }
     let g = s.desk.edit.geometry(a.w, a.h, s.cropping())
-    let w = fit_w(room, g) * if s.zoomed() { s.zoom_now() } else { 1.0 }
+    let w = s.fit_w(g) * if s.zoomed() { s.zoom_now() } else { 1.0 }
     let h = w / g.ratio()
     stage_at(w, h, room, s.desk.pan_x, s.desk.pan_y)
 }
@@ -606,7 +614,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
             let st = s.stage()
             s.pan_to(px - ((x - from_x) / st.w).to_f64(), py - ((y - from_y) / st.h).to_f64())
         }
-        _ => {}
+        _ => if s.touch && kind is .End && !s.cropping() && !s.desk.mending && s.lamp_spot(LAMP_X) is .None && s.lamp_spot(RAYS_X) is .None && std.f32.abs(x - from_x) > SWIPE { s.move_to(if x < from_x { .Right } else { .Left }, false) }
     }
     if kind is .End | .Cancel {
         if s.desk.grab is .Lamp { ix, .. } { s.commit(light_moved(ix)) }
@@ -620,7 +628,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
 /// Where the handle of the lamp (`LAMP_X`) or of the rays (`RAYS_X`) is on the visible part of the photo,
 /// in points. Shown while its section is open. One outside the photo is shown at its edge.
 pub fn State.lamp_spot(s: State, ix: u64) -> Option<(f32, f32)> {
-    if !(s.screen is .Edit) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.desk.original || s.desk.image == 0 { return .None }
+    if !(s.screen is .Edit) || (s.touch && !(s.hand.tool is .Adjust)) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.desk.original || s.desk.image == 0 { return .None }
     let .Some(a) = s.asset(s.desk.key) else { return .None }
     if ix == RAYS_X && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .None { return .None }
     let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.value_of(ix) / 100.0, s.value_of(ix + 1) / 100.0)
@@ -654,7 +662,8 @@ priv fn light_moved(ix: u64) -> str { if ix == LAMP_X { "Move lamp" } else { "Mo
 
 priv fn State.grab_lamp(mut s: State, x: f32, y: f32, ix: u64) -> Option<Grab> {
     let .Some((at_x, at_y)) = s.lamp_spot(ix) else { return .None }
-    if std.f64.hypot((x - at_x).to_f64(), (y - at_y).to_f64()) > 20.0 { return .None }
+    // A finger is less exact.
+    if std.f64.hypot((x - at_x).to_f64(), (y - at_y).to_f64()) > if s.touch { 36.0 } else { 20.0 } { return .None }
     s.light_on(ix)
     .Some(.Lamp { ix, x: at_x, y: at_y })
 }
@@ -1111,6 +1120,10 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Typed => {}
         .Fold { ix } => s.desk.folds[ix] = !s.desk.folds[ix]
+        .Only { ix } => {
+            s.desk.folds = [false; 12]
+            s.desk.folds[ix] = true
+        }
         .Mix { ix } => s.desk.mix = std.num.min(ix, 7)
         .Undo => if s.can_undo() { s.jump(s.step_at() - 1) }
         .Redo => if s.can_redo() { s.jump(s.step_at() + 1) }

@@ -1,0 +1,152 @@
+/// Phos on an iPhone or iPad, called by `native/ios/host.m`: what `run` in `main.blood` does on the Mac, a turn
+/// at a time, without what isn't there: AI apps, cameras, updates, and looking through the whole library for
+/// what is in the photos. Everything is called on the main thread.
+namespace phos
+
+/// The window `host.m` has.
+priv const SCREEN: u64 = 1
+/// What the host gets back: the screen has to be drawn again soon, and there is more to do.
+priv const AGAIN: u32 = 2
+/// The screen ends in a panel, whose color goes on behind the home indicator.
+priv const PANELED: u32 = 4
+
+priv struct Phone {
+    surf: ui.ios.Surface<Msg>
+    s: State
+    d: Disk
+    painter: Painter
+    looks: Looks = Looks {}
+    words: Option<Words> = .None
+    waiting: Vec<SavedName> = []
+    fresh: Fresh = Fresh {}
+    /// Nothing calls it here.
+    link: Link
+    reach: Reach = Reach {}
+    said: Said = Said {}
+    calm: bool
+}
+
+/// Starts, and gives what the others take: 0 when it couldn't.
+@export("phos_ios_open")
+pub fn phos_ios_open(w: f32, h: f32, scale: f32) -> u64 {
+    provide { ui.WindowHost, Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        if Native.init() < 0 { return 0 }
+        let .Some(painter) = Painter.new() else { return 0 }
+        let s = State { touch: true, win: ui.Size { w, h }, scale }
+        let d = Disk { path: data_path() }
+        if d.open() { d.load_prefs(mut s) }
+        // Not the window it had the last time.
+        s.resize(ui.Size { w, h })
+        s.desk.folds = [false; 12]
+        s.desk.folds[0] = true
+        s.set_access(Native.photos_status())
+        let surf = ui.ios.Surface.new<Msg>(4096, .Dark)
+        surf.shell = ui.Window.adopt(SCREEN, .Dark, ui.SurfaceMode.Standard {})
+        surf.window.set_pixel_scale(scale)
+        match std.hot.try_box_new(Phone { surf: move surf, s: move s, d: move d, painter: move painter, link: Link { path: "" }, calm: Native.reduce_motion() == 1 }) {
+            .Ok(raw) => raw
+            .Err(p) => { p.end(); 0 }
+        }
+    }
+}
+
+/// One event from the host, and a turn of the loop after it.
+@export("phos_ios_event")
+pub fn phos_ios_event(phone: u64, kind: u32, mods: u32, a: i32, b: i32, now: u64) -> u32 {
+    let .Some(p) = std.hot.try_box_take<Phone>(phone) else { return 0 }
+    provide { ui.WindowHost, ui.MacUnsafeHost, Native, std.sys.SystemFs } {
+        ui.ios.route_with(mut p.surf.window, mut p.s, ui.engine.HostEvent { kind, mods, a, b, t_ns: now }, draw_touch, |mut s, move m, move cmds| { on(mut s, move m, mut cmds); cmds })
+        if kind == ui.engine.EV_RESIZE { p.resized(a.to_f32() / 16.0, b.to_f32() / 16.0) }
+        let out = p.turn()
+        put_back(phone, move p)
+        out
+    }
+}
+
+/// 1 when a finger there takes hold of something at once, 2 when it does once it goes sideways, 0 when it scrolls.
+@export("phos_ios_holds")
+pub fn phos_ios_holds(phone: u64, x: f32, y: f32) -> u32 {
+    let .Some(p) = std.hot.try_box_take<Phone>(phone) else { return 0 }
+    let out = p.s.finger(x, y)
+    provide { std.sys.SystemFs } { put_back(phone, move p) }
+    out
+}
+
+/// The app is no longer in front, and iOS may end it without another word: all is saved.
+@export("phos_ios_rest")
+pub fn phos_ios_rest(phone: u64) {
+    let .Some(p) = std.hot.try_box_take<Phone>(phone) else { return }
+    provide { Native, std.sys.SystemFs } {
+        p.s.wrap_up()
+        let _ = carry_out(mut p.s, mut p.d, mut p.looks, mut p.words)
+        if p.s.open { p.d.save(mut p.s, .SavePrefs) }
+        put_back(phone, move p)
+    }
+}
+
+priv fn Phone.end(move p: Phone) needs { std.sys.Fs } {
+    let Phone { d, .. } = move p
+    d.close()
+}
+
+/// The host gives back what it was given, so there is always a place for it.
+priv fn put_back(phone: u64, move p: Phone) needs { std.sys.Fs } {
+    if std.hot.try_box_put(phone, move p) is .Some(lost) { lost.end() }
+}
+
+priv fn Phone.resized(mut p: Phone, w: f32, h: f32) {
+    let size = ui.Size { w, h }
+    if size != p.s.win { p.s.resize(size) }
+    p.surf.window.invalidate()
+}
+
+priv fn Phone.tell(mut p: Phone, move m: Msg) { ui.dispatch_with(mut p.surf.window, mut p.s, move m, draw_touch, |mut s, move m, move cmds| { on(mut s, move m, mut cmds); cmds }) }
+
+priv fn Phone.turn(mut p: Phone) -> u32 needs { Native, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
+    let chosen: Vec<u32> = []
+    if drain(mut p.s, mut p.d, mut p.waiting, mut chosen, mut p.painter.deep, mut p.link, mut p.fresh) { p.surf.window.invalidate() }
+    if !p.s.to_say.is_empty() { p.tell(.Say) }
+    p.work()
+    if p.s.events.old && p.s.recalled {
+        find_events(mut p.s)
+        p.surf.window.invalidate()
+    }
+    if p.s.out.over() {
+        p.tell(.Export { do: .End })
+        p.work()
+    }
+    if p.reach.after(mut p.surf.window, p.s) is .Some(m) {
+        p.tell(move m)
+        p.surf.window.invalidate()
+    }
+    let aloud = p.s.news(mut p.said)
+    if !aloud.is_empty() { let _ = p.surf.shell.a11y_announce(aloud, p.s.trouble.is_empty()) }
+    let next = Turn {}
+    p.painter.paint(mut p.surf.shell, mut next, mut p.s, mut p.looks, mut p.d, p.s.scale, p.calm)
+    if next.stale { p.surf.window.invalidate() }
+    p.surf.frame_with(p.s, SCREEN, draw_touch)
+    // The light of the first screen goes around.
+    let more = next.again || !p.s.todo.is_empty() || (!p.s.open && !p.calm)
+    (if p.surf.requests(0, false) & ui.ios.REQ_WANTS_FRAME != 0 { ui.ios.REQ_WANTS_FRAME } else { 0 }) | if more { AGAIN } else { 0 } | if p.s.open { PANELED } else { 0 }
+}
+
+/// Does what is to be done, and what comes of that.
+priv fn Phone.work(mut p: Phone) needs { Native, std.sys.Fs } {
+    while !p.s.todo.is_empty() {
+        for t in carry_out(mut p.s, mut p.d, mut p.looks, mut p.words) {
+            if t is .ChooseFolder { p.make_file() }
+            if t is .ShowFile { Native.share(std.bytes.of_str(export_path())) }
+        }
+        p.s.follow()
+        p.surf.window.invalidate()
+    }
+}
+
+/// A file to share goes to a folder of its own next to the database, and is deleted after.
+priv fn Phone.make_file(mut p: Phone) needs { Native, std.sys.Fs } {
+    if p.s.out.keys.is_empty() { return }
+    let (dir, _) = split_path(p.d.path)
+    let to = "$dir/Share"
+    try { std.sys.Fs.make_dir_all(to)? } catch { e => log("share: $e") }
+    p.s.begin_export(to, stem_of(photo_name(p.s.out.keys[0])))
+}

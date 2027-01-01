@@ -49,7 +49,7 @@ fn file_name(key: u32) -> str needs { Native } {
 }
 
 /// Its name for an exported file.
-priv fn photo_name(key: u32) -> str needs { Native } {
+fn photo_name(key: u32) -> str needs { Native } {
     let name = file_name(key)
     if name.is_empty() { "Photo" } else { name }
 }
@@ -66,10 +66,10 @@ fn State.found_again(s: State, x: Stake) -> Stake needs { Native } {
 }
 
 /// Works the events out. The first time, reads the list of towns.
-priv fn find_events(mut s: State) needs { Native, std.sys.Fs } {
+fn find_events(mut s: State) needs { Native, std.sys.Fs } {
     let start = std.perf.now_ns()
     if s.events.atlas.towns == 0 && !s.events.townless {
-        let bytes: Vec<u8> = try { std.sys.Fs.read("${app_path()}/Contents/Resources/Places.bin")? } catch { e => { log("places: $e"); [] } }
+        let bytes: Vec<u8> = try { std.sys.Fs.read(resource("Places.bin"))? } catch { e => { log("places: $e"); [] } }
         if Atlas.open(move bytes) is .Some(a) { s.events.atlas = a } else {
             s.events.townless = true
             log("places: no list of towns")
@@ -289,12 +289,12 @@ priv fn stake_of(x: SavedStake) -> Stake needs { Native } { Stake { photo: x.pho
 priv fn saved_stake(x: Stake) -> SavedStake needs { Native } { SavedStake { photo: if x.photo.is_empty() { id_of(x.key) } else { x.photo.clone() }, at: std.f64.floor(x.at * 1000.0).to_i64() } }
 
 priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let size = std.num.parse_u32(st.pref("thumb")?) ?? 210
+    let size = std.num.parse_u32(st.pref("thumb")?) ?? if s.touch { 120 } else { 210 }
     s.ai = st.pref("ai")? == "on"
     s.sight.off = st.pref("search")? == "paused"
     s.quick = st.pref("repair")? == "quick"
     s.update.off = st.pref("updates")? == "off"
-    s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
+    s.target = std.num.clamp(size.to_f32(), s.thumb_min(), THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
     let w = std.num.parse_u32(st.pref("window_w")?) ?? WINDOW_W.to_u32()
@@ -428,7 +428,7 @@ priv fn Disk.with(mut d: Disk, body: (mut Store) -> ()) needs { std.sys.Fs } {
 }
 
 /// The window's size and other settings, needed before the library is there.
-priv fn Disk.load_prefs(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
+fn Disk.load_prefs(mut d: Disk, mut s: State) needs { Native, std.sys.Fs } {
     let done = false
     d.with { mut st => try {
         recall_prefs(mut s, mut st)?
@@ -649,6 +649,13 @@ priv fn app_path() -> str needs { Native } {
     text_of(buf, n)
 }
 
+/// A file inside the app. On iOS an app is a plain folder.
+priv fn resource(name: str) -> str needs { Native, std.sys.Fs } {
+    let app = app_path()
+    let mac = "$app/Contents/Resources/$name"
+    if is_there(mac) { mac } else { "$app/$name" }
+}
+
 /// One of the texts of `sl_update_text`.
 priv fn update_text(which: u32) -> str needs { Native } {
     let buf = Vec.filled<u8>(65536, 0)
@@ -657,7 +664,7 @@ priv fn update_text(which: u32) -> str needs { Native } {
 }
 
 /// The file exported last.
-priv fn export_path() -> str needs { Native } {
+fn export_path() -> str needs { Native } {
     let buf = Vec.filled<u8>(4096, 0)
     let n = Native.export_path(mut buf)
     text_of(buf, n)
@@ -666,7 +673,7 @@ priv fn export_path() -> str needs { Native } {
 /// Has the model turn a description into numbers, which come back with `EV_TEXT`.
 priv fn read_text(mut s: State, mut words: Option<Words>, text: str) needs { Native, std.sys.Fs } {
     if words is .None {
-        try { words = .Some(Words.new(std.sys.Fs.read_text("${app_path()}/Contents/Resources/Search-merges.txt")?)) } catch { _ => {
+        try { words = .Some(Words.new(std.sys.Fs.read_text(resource("Search-merges.txt"))?)) } catch { _ => {
             log("search words: can't be read")
             s.sight.broken = true
         } }
@@ -679,10 +686,10 @@ priv fn read_text(mut s: State, mut words: Option<Words>, text: str) needs { Nat
 }
 
 /// What was made of photos and isn't saved yet.
-priv struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [], faces: Vec<SavedSeen> = [], pets: Vec<SavedSeen> = [] }
+struct Fresh { seen: Vec<SavedSeen> = [], prints: Vec<SavedSeen> = [], faces: Vec<SavedSeen> = [], pets: Vec<SavedSeen> = [] }
 
 /// Saves what the model made of photos. Losing it only means looking at them again.
-priv fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
+fn keep_seen(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
     if fresh.seen.is_empty() { return }
     d.with { mut st => try {
         st.add_seen(SIGHT_MODEL, fresh.seen)?
@@ -721,7 +728,7 @@ priv fn take_faces(mut s: State, mut d: Disk, mut fresh: Fresh) needs { Native, 
 }
 
 /// Saves what was found. Losing them only means looking again.
-priv fn keep_faces(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
+fn keep_faces(mut d: Disk, mut fresh: Fresh) needs { Native, std.sys.Fs } {
     if fresh.faces.is_empty() && fresh.pets.is_empty() { return }
     d.with { mut st => try {
         st.add_seen(FACE_MODEL, fresh.faces)?
@@ -778,7 +785,9 @@ priv fn take_seen(mut s: State, mut d: Disk, mut fresh: Fresh) needs { Native, s
     }
 }
 
-priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Words>) needs { Native, std.sys.Fs, ui.desktop.Host } {
+/// Does what the messages left to do, and returns what only the Mac's own dialogs or Finder can, for `ask_mac`.
+fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Words>) -> Vec<Todo> needs { Native, std.sys.Fs } {
+    let left: Vec<Todo> = []
     let todo = std.mem.take(mut s.todo)
     for t in todo {
         match t {
@@ -866,8 +875,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             // An AI app may have moved one out of the archive since the click.
             .DeletePhotos { keys } => if (keys.all { k => s.archived(k) }) { Native.delete_photos(keys) } else { s.deleting = false }
             .DeleteEvent { keys } => Native.delete_photos(keys)
-            .ChooseFiles => choose_files(mut s)
-            .ChooseFolder => choose_folder(mut s)
+            .ChooseFiles | .ChooseFolder | .ShowFile => left.push(t.clone())
             .ExportOpen { key } => {
                 s.out.name = photo_name(key)
                 s.out.run = Native.export_open(key, 1)
@@ -880,10 +888,6 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .GetUpdate { version, file, bytes } => Native.update_get(std.bytes.of_str(version).view_of(), std.bytes.of_str(file).view_of(), bytes)
             .StopUpdate => Native.update_stop()
             .SwapUpdate => s.swapped(Native.update_swap() == 1)
-            .ShowFile => {
-                let path = export_path()
-                try { ui.desktop.reveal_file(path)? } catch { e => log("reveal: $e") }
-            }
             .OpenPhoto { key } => {
                 Native.photo_open(key, OPEN_EDGE)
                 s.set_steps([])
@@ -914,6 +918,19 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .DropImage { image } => Native.image_drop(image)
             _ => d.save(mut s, t.clone())
         }
+    }
+    left
+}
+
+priv fn ask_mac(mut s: State, t: Todo) needs { Native, std.sys.Fs, ui.desktop.Host } {
+    match t {
+        .ChooseFiles => choose_files(mut s)
+        .ChooseFolder => choose_folder(mut s)
+        .ShowFile => {
+            let path = export_path()
+            try { ui.desktop.reveal_file(path)? } catch { e => log("reveal: $e") }
+        }
+        _ => {}
     }
 }
 
@@ -1016,8 +1033,12 @@ priv struct Easel {
     after_of: Option<Shot> = .None, before_of: Option<Shot> = .None, counted: Option<(u32, Edit, bool)> = .None
 }
 
+/// What a turn of the loop leaves to do: draw the window again, and go round again without waiting.
+@derive(Copy)
+struct Turn { stale: bool = false, again: bool = false }
+
 /// Draws one side of the stage when it changed. True when it has to be tried again.
-priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: u32, want: Option<Shot>, mut have: Option<Shot>, mut shown: ui.ImageId, a: Asset, look: u32) -> bool needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn paint(mut win: ui.Window, mut next: Turn, slot: ui.ExternalSlot, n: u32, want: Option<Shot>, mut have: Option<Shot>, mut shown: ui.ImageId, a: Asset, look: u32) -> bool needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
     let .Some(shot) = want else {
         have = .None
         shown = ui.ImageId.none()
@@ -1032,17 +1053,15 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
     let table = curve_table(shot.edit.curve, CURVE_STEPS)
     let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part)
     if surface == 0 { return true }
-    let bound = false
-    let _ = r.with_window(ui.app.MAIN) { mut w => bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false) }
-    if !bound { return true }
+    if !win.bind_external(slot, ui.ExternalSource.Surface, surface, false) { return true }
     shown = ui.ImageId.external(slot)
     have = .Some(shot.clone())
-    r.invalidate(ui.app.MAIN)
+    next.stale = true
     false
 }
 
 /// Brings the Edit screen's pictures up to date.
-priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: Easel, mut l: Looks, mut d: Disk, scale: f32) needs { Native, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn paint_edit(mut win: ui.Window, mut next: Turn, mut s: State, mut e: Easel, mut l: Looks, mut d: Disk, scale: f32) needs { Native, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
     let a = s.asset(s.desk.key) ?? Asset {}
     let shot = s.shot(scale, false)
     let left = s.shot(scale, true)
@@ -1057,7 +1076,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
             let sun: Option<(f32, f32)> = if is == DEPTH_READY && Native.light(x.image, mut at) == 1 { .Some((at[0], at[1])) } else { .None }
             if sun != s.desk.sun {
                 s.desk.sun = sun
-                r.invalidate(ui.app.MAIN)
+                next.stale = true
             }
             if wants {
                 depth = is
@@ -1067,21 +1086,22 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     }
     if depth != s.desk.depth {
         s.desk.depth = depth
-        r.invalidate(ui.app.MAIN)
+        next.stale = true
     }
-    let again = paint(mut r, e.after, 0, shot, mut e.after_of, mut s.desk.after, a, look)
+    let again = paint(mut win, mut next, e.after, 0, shot, mut e.after_of, mut s.desk.after, a, look)
     // The left side of Compare has no adjustments, so no look either.
-    if paint(mut r, e.before, 1, left, mut e.before_of, mut s.desk.before, a, 0) { again = true }
-    if again { r.wake_now() }
+    if paint(mut win, mut next, e.before, 1, left, mut e.before_of, mut s.desk.before, a, 0) { again = true }
+    if again { next.again = true }
     let .Some(now) = shot else {
         if !(e.counted is .None) || !s.desk.histogram.is_none() {
             e.counted = .None
             s.desk.histogram = ui.ImageId.none()
-            r.invalidate(ui.app.MAIN)
+            next.stale = true
         }
         return
     }
-    if !(s.screen is .Edit) { return }
+    // There is no room for the histogram on a small screen.
+    if !(s.screen is .Edit) || s.touch { return }
     if e.counted is .Some(c) && c.0 == now.image && c.1 == now.edit && c.2 == now.depth { return }
     let g = now.edit.geometry(a.w, a.h, false)
     let (w, h) = g.fit(220)
@@ -1090,30 +1110,28 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     let hw = (s.panel_w() * 2.0).to_u64()
     let hh = (HIST_H * 2.0).to_u64()
     let picture = histogram(small, hw, hh)
-    let ok = false
-    let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.upload_external(e.histogram, picture, hw, hh, .Rgba8) }
-    if ok { s.desk.histogram = ui.ImageId.external(e.histogram) }
+    if win.upload_external(e.histogram, picture, hw, hh, .Rgba8) { s.desk.histogram = ui.ImageId.external(e.histogram) }
     e.counted = .Some((now.image, now.edit.clone(), now.depth))
-    r.invalidate(ui.app.MAIN)
+    next.stale = true
 }
 
 /// The pictures of the export dialog, in the order of `State.proof_shot`, and what each last showed.
 priv struct Proofs { slots: [ui.ExternalSlot; 3], of: [Option<Shot>; 3] = [.None, .None, .None], up: bool = false }
 
 /// Brings the export dialog's pictures up to date, and lets go of them when it closes.
-priv fn paint_proof(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut p: Proofs) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn paint_proof(mut win: ui.Window, mut next: Turn, mut s: State, mut p: Proofs) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
     let up = s.out.proof.before != 0
     if !up && !p.up { return }
     for i in 0u64..3 {
         if !up {
             p.of[i] = .None
-            let _ = r.with_window(ui.app.MAIN) { mut w => w.clear_external(p.slots[i]) }
+            win.clear_external(p.slots[i])
             Native.surface_drop(3 + i.to_u32())
             continue
         }
         let shot = s.proof_shot(i)
         let a = if shot is .Some(x) { Asset { w: x.w, h: x.h } } else { Asset {} }
-        if paint(mut r, p.slots[i], 3 + i.to_u32(), shot, mut p.of[i], mut s.out.proof.shows[i], a, 0) { r.wake_now() }
+        if paint(mut win, mut next, p.slots[i], 3 + i.to_u32(), shot, mut p.of[i], mut s.out.proof.shows[i], a, 0) { next.again = true }
     }
     p.up = up
 }
@@ -1125,8 +1143,8 @@ priv struct TileSlot { slot: ui.ExternalSlot, id: u32 = 0, of: Option<Shot> = .N
 const TILES_NS: u64 = 6_000_000
 
 /// Draws the tiles in view that are out of date. True when some are left.
-priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut slots: Vec<TileSlot>, mut l: Looks, mut d: Disk, scale: f32) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
-    if !(s.screen is .Presets) || s.desk.image == 0 { return false }
+priv fn paint_tiles(mut win: ui.Window, mut next: Turn, mut s: State, mut slots: Vec<TileSlot>, mut l: Looks, mut d: Disk, scale: f32) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
+    if !(s.screen is .Presets || s.trying()) || s.desk.image == 0 { return false }
     let .Some(a) = s.asset(s.desk.key) else { return false }
     let start = std.perf.now_ns()
     let seen = s.tiles_seen()
@@ -1146,7 +1164,7 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
             slots[at].of = .None
         }
         let w = (s.tile_w() * scale).to_u32()
-        let h = std.num.max((s.shelf.tile_h * scale).to_u32(), 1)
+        let h = std.num.max((s.tile_h() * scale).to_u32(), 1)
         let edit = s.tile_edit(ix)
         let look = l.ready(mut d, s.desk.image, edit, true)
         let depth = edit.wants_depth() && Native.depth_want(s.desk.image, 1) == DEPTH_READY
@@ -1158,13 +1176,11 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
         }
         let g = shot.edit.geometry(a.w, a.h, false)
         let px = develop(shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), w, h, shot.part)
-        let ok = false
-        if !px.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut win => ok = win.upload_external(slots[at].slot, px, w.to_u64(), h.to_u64(), .Rgba8) } }
-        if ok { s.shelf.tiles.insert(id, ui.ImageId.external(slots[at].slot)) }
+        if !px.is_empty() && win.upload_external(slots[at].slot, px, w.to_u64(), h.to_u64(), .Rgba8) { s.shelf.tiles.insert(id, ui.ImageId.external(slots[at].slot)) }
         slots[at].of = .Some(shot)
         any = true
     }
-    if any { r.invalidate(ui.app.MAIN) }
+    if any { next.stale = true }
     left
 }
 
@@ -1185,7 +1201,7 @@ priv fn edited_thumb(s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, h
 }
 
 /// Draws the waiting thumbnails whose maps are done, a few milliseconds' worth. True when some are left.
-priv fn redraw_late(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, mut deep: Vec<u32>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
+priv fn redraw_late(mut win: ui.Window, mut next: Turn, mut s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, mut deep: Vec<u32>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
     let start = std.perf.now_ns()
     while !deep.is_empty() {
         if std.perf.now_ns() - start > UPLOAD_NS { return true }
@@ -1195,11 +1211,9 @@ priv fn redraw_late(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l:
             if t.image != image { continue }
             // It may have scrolled away since, or been edited: then a new one is on its way.
             if !s.pool.image(t.key).is_none() && draw_thumb(s, mut l, mut d, t.key, image, t.w, t.h) is .Some(m) {
-                let _ = r.with_window(ui.app.MAIN) { mut w =>
-                    let id = w.upload_image(m.0, m.1.to_u64(), m.2.to_u64())
-                    if !id.is_none() { w.release_image(s.pool.replace(t.key, id, m.0.len())) }
-                }
-                r.invalidate(ui.app.MAIN)
+                let id = win.upload_image(m.0, m.1.to_u64(), m.2.to_u64())
+                if !id.is_none() { win.release_image(s.pool.replace(t.key, id, m.0.len())) }
+                next.stale = true
             }
             Native.image_drop(image)
         }
@@ -1260,7 +1274,7 @@ priv fn read_cameras(mut s: State, mut d: Disk) needs { Native, std.sys.Fs } {
     s.set_cameras(move list)
 }
 
-priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link, mut fresh: Fresh) -> bool needs { Native, std.sys.Fs } {
+fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen: Vec<u32>, mut deep: Vec<u32>, mut link: Link, mut fresh: Fresh) -> bool needs { Native, std.sys.Fs } {
     let ev = NativeEvent {}
     let any = false
     while Native.next_event(mut ev) == 1 {
@@ -1318,7 +1332,7 @@ priv fn follow(mut r: ui.app.Runner<ui.app.Main, Msg>, s: State, mut reach: Reac
 }
 
 /// Uploads finished thumbnails for a few milliseconds. True when some are left.
-priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, mut px: Vec<u8>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
+priv fn upload(mut win: ui.Window, mut next: Turn, mut s: State, mut l: Looks, mut d: Disk, mut late: Vec<Late>, mut px: Vec<u8>) -> bool needs { Native, std.sys.Fs, ui.WindowHost } {
     let start = std.perf.now_ns()
     let head = ThumbHead {}
     let any = false
@@ -1329,36 +1343,72 @@ priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Look
         let got = Native.thumb_take(mut px)
         if got < bytes || !s.pool.expects(head.key) { continue }
         let made: Option<(Vec<u8>, u32, u32)> = if s.is_edited(head.key) { edited_thumb(s, mut l, mut d, mut late, head, px[0..bytes]) } else { .None }
-        let _ = r.with_window(ui.app.MAIN) { mut w =>
-            let size = bytes
-            let image = if made is .Some(m) {
-                size = m.0.len()
-                w.upload_image(m.0, m.1.to_u64(), m.2.to_u64())
-            } else { w.upload_image(px[0..bytes], head.w.to_u64(), head.h.to_u64()) }
-            if !image.is_none() {
-                let was = s.pool.store(head.key, image, size, head.rough == 1)
-                w.release_image(was)
-                any = true
-            }
+        let size = bytes
+        let image = if made is .Some(m) {
+            size = m.0.len()
+            win.upload_image(m.0, m.1.to_u64(), m.2.to_u64())
+        } else { win.upload_image(px[0..bytes], head.w.to_u64(), head.h.to_u64()) }
+        if !image.is_none() {
+            let was = s.pool.store(head.key, image, size, head.rough == 1)
+            win.release_image(was)
+            any = true
         }
     }
-    if any { r.invalidate(ui.app.MAIN) }
+    if any { next.stale = true }
     Native.thumb_next(mut head) == 1
 }
 
 /// Asks for the thumbnails now wanted and lets go of the rest.
-priv fn load(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, wanted: [Want]) needs { Native, ui.WindowHost } {
+priv fn load(mut win: ui.Window, mut s: State, wanted: [Want]) needs { Native, ui.WindowHost } {
     let plan = s.pool.plan(wanted)
     for key in plan.cancel { Native.thumb_cancel(key) }
     if !plan.release.is_empty() {
-        let _ = r.with_window(ui.app.MAIN) { mut w => for id in plan.release { w.release_image(id) } }
+        for id in plan.release { win.release_image(id) }
     }
     for w in plan.request {
         if s.person_face(w.key) is .Some(f) { Native.face_thumb(w.key, f.photo, f.x, f.y, f.w, f.h, w.w) } else { Native.thumb_request(w.key, w.w, w.h) }
     }
 }
 
-priv fn dev_text(which: u32) -> str needs { Native } {
+/// All pictures in the window, and what is still to be drawn of them.
+struct Painter {
+    easel: Easel, proofs: Proofs, tiles: Vec<TileSlot>, sun: Sun
+    /// The thumbnails asked for last.
+    last: Vec<Want> = []
+    late: Vec<Late> = []
+    /// Pictures whose depth maps are done.
+    deep: Vec<u32> = []
+    px: Vec<u8> = []
+}
+
+/// None when there aren't enough places for pictures, which would be a mistake here.
+fn Painter.new() -> Option<Painter> {
+    let slots: Vec<ui.ExternalSlot> = []
+    for n in 1u32..8 { slots.push(ui.ExternalSlot.new(n)?) }
+    let tiles: Vec<TileSlot> = []
+    for n in 8u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
+    .Some(Painter {
+        easel: Easel { after: slots[0], before: slots[1], histogram: slots[2] }, sun: Sun { slot: slots[3] }
+        proofs: Proofs { slots: [slots[4], slots[5], slots[6]] }, tiles
+    })
+}
+
+/// Brings every picture up to date, each kind for a few milliseconds at most. `still` keeps the first screen from moving.
+fn Painter.paint(mut p: Painter, mut win: ui.Window, mut next: Turn, mut s: State, mut l: Looks, mut d: Disk, scale: f32, still: bool) needs { Native, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
+    let wanted = s.wanted(scale)
+    if wanted != p.last || s.pool.changed {
+        load(mut win, mut s, wanted)
+        p.last = move wanted
+    }
+    paint_sun(mut win, mut next, mut s, mut p.sun, scale, still)
+    paint_edit(mut win, mut next, mut s, mut p.easel, mut l, mut d, scale)
+    paint_proof(mut win, mut next, mut s, mut p.proofs)
+    if paint_tiles(mut win, mut next, mut s, mut p.tiles, mut l, mut d, scale) { next.again = true }
+    if redraw_late(mut win, mut next, mut s, mut l, mut d, mut p.late, mut p.deep) { next.again = true }
+    if upload(mut win, mut next, mut s, mut l, mut d, mut p.late, mut p.px) { next.again = true }
+}
+
+fn dev_text(which: u32) -> str needs { Native } {
     let buf = Vec.filled<u8>(1024, 0)
     let n = Native.dev_text(which, mut buf)
     text_of(buf, n)
@@ -1367,7 +1417,7 @@ priv fn dev_text(which: u32) -> str needs { Native } {
 fn log(line: str) needs { Native } { Native.log(std.bytes.of_str(line).view_of()) }
 
 /// Where the database is: Application Support, or what `-data` says in a developer run.
-priv fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
+fn data_path() -> str needs { Native, std.sys.Fs, std.sys.Env } {
     if Native.is_stock() == 1 { return dev_text(2) }
     let home = std.sys.home_dir() ?? ""
     if home.is_empty() { return "" }
@@ -1436,18 +1486,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let scene = dev_text(1)
     let settled: u32 = 0
 
-    let .Some(one) = ui.ExternalSlot.new(1) else { return 4 }
-    let .Some(two) = ui.ExternalSlot.new(2) else { return 4 }
-    let .Some(three) = ui.ExternalSlot.new(3) else { return 4 }
-    let .Some(four) = ui.ExternalSlot.new(4) else { return 4 }
-    let easel = Easel { after: one, before: two, histogram: three }
-    let tiles: Vec<TileSlot> = []
-    let sun = Sun { slot: four }
-    let .Some(five) = ui.ExternalSlot.new(5) else { return 4 }
-    let .Some(six) = ui.ExternalSlot.new(6) else { return 4 }
-    let .Some(seven) = ui.ExternalSlot.new(7) else { return 4 }
-    let proofs = Proofs { slots: [five, six, seven] }
-    for n in 8u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
+    let .Some(painter) = Painter.new() else { return 4 }
     let looks = Looks {}
     let words: Option<Words> = .None
     let fresh = Fresh {}
@@ -1455,11 +1494,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
-    let px: Vec<u8> = []
-    let last: Vec<Want> = []
     let chosen: Vec<u32> = []
-    let late: Vec<Late> = []
-    let deep: Vec<u32> = []
     let bits: (u64, u64) = (0, 0)
     let reach = Reach {}
     let calm = Native.reduce_motion() == 1
@@ -1486,7 +1521,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         |mut s, move m, mut cmds| on(mut s, move m, mut cmds),
         ) { break }
         if told == 0 && s.recalled { told = last_act(s) + 1 }
-        if drain(mut s, mut d, mut waiting, mut chosen, mut deep, mut link, mut fresh) { r.invalidate(ui.app.MAIN) }
+        if drain(mut s, mut d, mut waiting, mut chosen, mut painter.deep, mut link, mut fresh) { r.invalidate(ui.app.MAIN) }
         for item in chosen { if s.menu_msg(item) is .Some(m) { let _ = r.send(mut s, ui.app.MAIN, m.clone(), on) } }
         chosen.clear()
         if !s.to_say.is_empty() { let _ = r.send(mut s, ui.app.MAIN, .Say, on) }
@@ -1501,7 +1536,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             r.invalidate(ui.app.MAIN)
         }
         while !s.todo.is_empty() {
-            carry_out(mut s, mut d, mut looks, mut words)
+            for t in carry_out(mut s, mut d, mut looks, mut words) { ask_mac(mut s, t) }
             s.follow()  // the library may have lost the open photo
             r.invalidate(ui.app.MAIN)
         }
@@ -1592,17 +1627,10 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         }
         let aloud = s.news(mut said)
         if !aloud.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.a11y_announce(aloud, s.trouble.is_empty()) } }
-        let wanted = s.wanted(win.scale)
-        if wanted != last || s.pool.changed {
-            load(mut r, mut s, wanted)
-            last = move wanted
-        }
-        paint_sun(mut r, mut s, mut sun, win.scale, still)
-        paint_edit(mut r, mut s, mut easel, mut looks, mut d, win.scale)
-        paint_proof(mut r, mut s, mut proofs)
-        if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
-        if redraw_late(mut r, mut s, mut looks, mut d, mut late, mut deep) { r.wake_now() }
-        if upload(mut r, mut s, mut looks, mut d, mut late, mut px) { r.wake_now() }
+        let next = Turn {}
+        let _ = r.with_window(ui.app.MAIN) { mut w => painter.paint(mut w, mut next, mut s, mut looks, mut d, win.scale, still) }
+        if next.stale { r.invalidate(ui.app.MAIN) }
+        if next.again { r.wake_now() }
         if !shot.is_empty() && (s.open || settled > 0) {
             if settled == 0 { stage_scene(mut s, scene) }
             // Faces are looked for after everything else.
@@ -1633,11 +1661,11 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     }
     Native.export_stop(1)
     s.wrap_up()
-    carry_out(mut s, mut d, mut looks, mut words)
+    let _ = carry_out(mut s, mut d, mut looks, mut words)
     keep_seen(mut d, mut fresh)
     keep_faces(mut d, mut fresh)
     s.todo.push(.SavePeople)
-    carry_out(mut s, mut d, mut looks, mut words)
+    let _ = carry_out(mut s, mut d, mut looks, mut words)
     if s.open { d.save(mut s, .SavePrefs) }
     Native.update_stop()
     0
@@ -1652,13 +1680,13 @@ const FRAME_MS: i64 = 33
 priv struct Sun { slot: ui.ExternalSlot, since: u64 = 0, w: u32 = 0, h: u32 = 0, turn: f32 = 0.0 }
 
 /// Draws the eclipse of the first screen while that is up, and lets go of it after. `still` keeps it from moving.
-priv fn paint_sun(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sun: Sun, scale: f32, still: bool) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
+priv fn paint_sun(mut win: ui.Window, mut next: Turn, mut s: State, mut sun: Sun, scale: f32, still: bool) needs { Native, ui.WindowHost, ui.MacUnsafeHost } {
     if s.open {
         if s.intro.is_none() { return }
         s.intro = ui.ImageId.none()
-        let _ = r.with_window(ui.app.MAIN) { mut w => w.clear_external(sun.slot) }
+        win.clear_external(sun.slot)
         Native.surface_drop(2)
-        r.invalidate(ui.app.MAIN)
+        next.stale = true
         return
     }
     let now = std.perf.now_ns()
@@ -1673,14 +1701,12 @@ priv fn paint_sun(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sun:
     // Without a picture the tiles are plain.
     let surface = Native.eclipse(w, h, turn)
     if surface == 0 { return }
-    let bound = false
-    let _ = r.with_window(ui.app.MAIN) { mut win => bound = win.bind_external(sun.slot, ui.ExternalSource.Surface, surface, false) }
-    if !bound { return }
+    if !win.bind_external(sun.slot, ui.ExternalSource.Surface, surface, false) { return }
     s.intro = ui.ImageId.external(sun.slot)
     sun.w = w
     sun.h = h
     sun.turn = turn
-    r.invalidate(ui.app.MAIN)
+    next.stale = true
 }
 
 priv fn last_act(s: State) -> u32 { if s.acts.is_empty() { 0 } else { s.acts[s.acts.len() - 1].n } }

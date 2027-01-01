@@ -231,7 +231,7 @@ pub fn export_error(why: u64) -> str {
 
 /// Starts, once the user has said where. `stem` names the file when there is one photo.
 pub fn State.begin_export(mut s: State, move dir: str, move stem: str) {
-    if s.out.running || !(s.dialog is .Export) || s.out.keys.is_empty() { return }
+    if s.out.running || (!(s.dialog is .Export) && !s.touch) || s.out.keys.is_empty() { return }
     s.end_proof()
     let o = Outbox { format: s.out.format, span: s.out.span, quality: s.out.quality, lossless: s.out.lossless, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
     s.out = move o
@@ -356,6 +356,7 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
         .End => {
             if !s.out.over() { return }
             s.stop_export()
+            if s.touch { return s.shared(mut cmds) }
             if s.out.snags.is_empty() {
                 s.dialog = .None
                 s.say("Exported ${if s.out.keys.len() == 1 { s.out.name } else { photos_text(s.out.done) }}", mut cmds)
