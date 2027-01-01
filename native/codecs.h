@@ -1,9 +1,9 @@
-// Saves WebP and JPEG XL, which macOS only opens. Native code only.
+// Makes the files of an export. Native code only.
 #pragma once
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#include "phos.h"
 
-// A picture of sl_draw_whole as a file, nil when it failed or stopped() said so. exif: ImageIO's properties of
-// that name, of which the capture date is kept. quality: 0-1, for lossless without meaning.
-NSData *sl_webp_of(CGImageRef picture, NSDictionary *exif, float quality, BOOL lossless, BOOL (^stopped)(void));
-NSData *sl_jxl_of(CGImageRef picture, NSDictionary *exif, float quality, BOOL lossless);
+// A picture of sl_draw_whole as a file, nil when the format can't hold it. exif: ImageIO's properties of that name,
+// of which the capture date is kept. Takes well under a second even for the largest, so it can't be stopped.
+NSData *sl_file_of(CGImageRef picture, NSDictionary *exif, sl_format format);

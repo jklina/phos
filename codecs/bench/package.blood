@@ -1,0 +1,6 @@
+Package {
+    name: "trial"
+    version: "0.1.0"
+    entry: "trial.main"
+    deps: [Dep { name: "codecs", source: .Path { path: ".." }, caps: [] }]
+}

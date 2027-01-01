@@ -13,12 +13,12 @@ def run(*a):
     return r.stdout
 
 def build():
-    n = os.path.join(ROOT, 'native')
-    if not os.path.exists(f'{n}/codecs/libphoscodecs.a'): raise SystemExit('Run scripts/build-codecs.sh first.')
-    run('clang', '-O2', '-fobjc-arc', f'-I{n}/codecs/include', f'-L{n}/codecs', '-o', RIVALS, f'{HERE}/rivals.m', f'{n}/codecs.m', '-lphoscodecs',
+    n = f'{HERE}/libraries'
+    if not os.path.exists(f'{n}/libphoscodecs.a'): raise SystemExit('Run codecs/bench/build-libraries.sh first.')
+    run('clang', '-O2', '-fobjc-arc', f'-I{n}/include', f'-L{n}', '-o', RIVALS, f'{HERE}/rivals.m', f'{HERE}/libraries.m', '-lphoscodecs',
         '-lc++', '-framework', 'Foundation', '-framework', 'CoreGraphics', '-framework', 'ImageIO', '-mmacosx-version-min=15.0')
     blood = os.path.expanduser('~/.blood/bin/blood')
-    r = subprocess.run([blood, 'build', 'codecs.tool.main', '-o', BLOOD], cwd=PACKAGE, capture_output=True, text=True)
+    r = subprocess.run([blood, 'build', 'trial.main', '-o', BLOOD], cwd=ROOT, capture_output=True, text=True)
     if r.returncode: raise SystemExit(r.stdout + r.stderr)
 
 def encode(blood, fmt, raw, out, quality, lossless, times=1, exif=None):

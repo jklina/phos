@@ -1,0 +1,25 @@
+/// Makes the files of an export, with the encoders in `codecs/`. `native/codecs.m` calls it with the finished picture.
+namespace phos
+
+/// `px`: rows of `stride` bytes, 4 for each pixel, sRGB. `exif`: a small TIFF file, or empty. The file goes to
+/// `Files.made` with `to`; it is empty if the format can't hold the picture. Needs a stack as large as the main thread's.
+@export("phos_encode")
+pub fn encode_picture(to: u64, px: [u8], w: u32, h: u32, stride: u64, f: FileFormat, exif: [u8]) {
+    provide { Files } { Files.made(to, provide { std.tasks.PoolTasks } { encoded(px, w, h, stride, f, exif) }) }
+}
+
+/// What the encoders hand a file to.
+extern service Files { fn made(to: u64, file: [u8]) = "sl_file_made" }
+
+pub fn encoded(px: [u8], w: u32, h: u32, stride: u64, f: FileFormat, exif: [u8]) -> Vec<u8> needs { std.tasks.Tasks } {
+    let kind = f.kind.to_u64()
+    let longest = std.num.max(w, h)
+    if w == 0 || h == 0 || longest > most_pixels(kind) { return [] }
+    let quality = std.f64.clamp(std.f64.round(f.quality.to_f64() * 100.0), 0.0, 100.0).to_u32()
+    let lossless = f.lossless != 0
+    if kind == JPEG { return codecs.jpeg.encode(px, w, h, stride, quality, exif) }
+    if kind == PNG { return codecs.png.encode(px, w, h, stride, exif) }
+    if kind == WEBP && lossless { return codecs.vp8l.encode(px, w, h, stride, exif) }
+    if kind == WEBP { return codecs.vp8.encode(px, w, h, stride, quality, exif) }
+    codecs.jxl.encode(px, w, h, stride, if lossless { codecs.jxl.LOSSLESS } else { quality }, exif)
+}

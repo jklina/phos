@@ -1,6 +1,6 @@
-/// For the benchmark: `codecs FORMAT IN.raw OUT QUALITY LOSSLESS TIMES [EXIF]` prints each time in ms, then the size.
+/// For the benchmark: `trial FORMAT IN.raw OUT QUALITY LOSSLESS TIMES [EXIF]` prints each time in ms, then the size.
 /// EXIF: a file with the photo's data to put in.
-namespace codecs.tool
+namespace trial
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let a = std.os.args()

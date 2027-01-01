@@ -1,10 +1,10 @@
-// For the benchmark: what the app saves files with now, and ImageIO to open pictures and files.
+// For the benchmark: what the app saved files with before, and ImageIO to open pictures and files.
 //   rivals open PICTURE OUT.raw            writes 32-bit width, height, then RGBX pixels
 //   rivals date FILE                       prints when the photo was taken, from the file's Exif data
 //   rivals jpeg|png|webp|jxl IN.raw OUT QUALITY LOSSLESS TIMES   prints each time in ms, then the size
 //   rivals compare A.raw B.raw             prints the PSNR of R, G and B together, and the largest difference
 #import <ImageIO/ImageIO.h>
-#import "../../native/codecs.h"
+#import "libraries.h"
 
 static NSData *opened(CGImageSourceRef src) {
     CGImageRef im = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
@@ -59,7 +59,7 @@ int main(int n, char **a) {
             CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             CGImageRef im = CGImageCreate(w, h, 8, 32, (size_t)w * 4, srgb, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big, from, NULL, false, kCGRenderingIntentDefault);
             uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-            // The same calls as file_of in native/export.m.
+            // The calls the app made.
             if ([what isEqual:@"webp"]) file = sl_webp_of(im, exif, quality, lossless, ^BOOL { return NO; });
             else if ([what isEqual:@"jxl"]) file = sl_jxl_of(im, exif, quality, lossless);
             else {

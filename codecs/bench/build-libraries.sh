@@ -1,10 +1,10 @@
 #!/bin/sh
-# Builds what saves WebP and JPEG XL, which macOS only opens, into native/codecs/: libphoscodecs.a, its headers
-# and the licenses. Downloads libwebp, libjxl and the three libraries that libjxl needs; Xcode's tools do the
-# rest. Run it once on another Mac; run.sh does when it's missing. Not in git.
+# For the benchmark only: builds libwebp and libjxl, which the app used before its own encoders, into libraries/:
+# libphoscodecs.a, its headers and the licenses. Downloads them and the three libraries that libjxl needs; Xcode's
+# tools do the rest. Not in git.
 set -eu
-cd "$(dirname "$0")/.."
-to=$PWD/native/codecs
+cd "$(dirname "$0")/../.."
+to=$PWD/codecs/bench/libraries
 work=$PWD/build/codecs
 jobs=$(sysctl -n hw.ncpu)
 rm -rf "$work"
@@ -12,7 +12,7 @@ mkdir -p "$work/o" "$work/make/jxl"
 
 get() {  # name, checksum, address
     curl -fsSL -m 300 -o "$work/$1.tgz" "$3"
-    echo "$2  $work/$1.tgz" | shasum -a 256 -c - >/dev/null || { echo "build-codecs.sh: $1 isn't the file it should be" >&2; exit 1; }
+    echo "$2  $work/$1.tgz" | shasum -a 256 -c - >/dev/null || { echo "build-libraries.sh: $1 isn't the file it should be" >&2; exit 1; }
     mkdir "$work/$1"
     tar xzf "$work/$1.tgz" -C "$work/$1" --strip-components 1
 }
@@ -50,11 +50,11 @@ mkdir -p "$to/include/webp" "$to/include/jxl"
 cp webp/src/webp/encode.h webp/src/webp/decode.h webp/src/webp/types.h webp/src/webp/mux.h webp/src/webp/mux_types.h "$to/include/webp/"
 cp jxl/lib/include/jxl/*.h make/jxl/*.h "$to/include/jxl/"
 {
-    echo "Phos saves WebP and JPEG XL files with these libraries."
+    echo "Phos is compared with these libraries."
     for f in webp/COPYING webp/PATENTS jxl/LICENSE jxl/PATENTS highway/LICENSE-BSD3 brotli/LICENSE lcms/LICENSE; do
         printf '\n---- %s ----\n\n' "$(echo $f | sed 's|webp/|libwebp |; s|jxl/|libjxl |; s|highway/|Highway |; s|brotli/|Brotli |; s|lcms/|Little CMS |')"
         cat $f
     done
 } > "$to/Codecs-LICENSES.txt"
-cp libphoscodecs.a "$to/"   # last: run.sh looks for it
+cp libphoscodecs.a "$to/"   # last: the benchmark looks for it
 echo "built $to/libphoscodecs.a"

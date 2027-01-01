@@ -130,7 +130,7 @@ Phos is under the [MIT License](LICENSE). The models and the stock photos aren't
 | Quick repair | LaMa | [Apache 2.0](native/Repair-LICENSE.txt) |
 | Generate | FLUX.2 klein 4B by Black Forest Labs | Apache 2.0 |
 
-WebP and JPEG XL files are written by [libwebp](https://github.com/webmproject/libwebp) and [libjxl](https://github.com/libjxl/libjxl), with Highway, Brotli and Little CMS. They have BSD and MIT licenses, which are inside the app.
+Exports are written by encoders of Phos's own, in Blood, in [`codecs/`](codecs). They contain tables and methods from [libwebp](https://github.com/webmproject/libwebp) and [libjxl](https://github.com/libjxl/libjxl), whose BSD licenses are [with them](codecs/LICENSES.txt) and inside the app.
 
 The photos in the screenshots are stock photos from Unsplash and Pexels, listed in [`credits.json`](mockups/assets/stock/credits.json) and used under those sites' licenses.
 

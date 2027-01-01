@@ -130,23 +130,6 @@ uint32_t sl_export_open(uint32_t key, uint32_t awake) {
 
 static NSString *const ENDINGS[] = {@"jpg", @"png", @"webp", @"jxl"};
 
-static NSData *file_of(CGImageRef picture, NSDictionary *taken, sl_format f, BOOL (^stopped)(void)) {
-    NSDictionary *exif = taken[(id)kCGImagePropertyExifDictionary];
-    if (f.kind == SL_WEBP) return sl_webp_of(picture, exif, f.quality, f.lossless, stopped);
-    if (f.kind == SL_JXL) return sl_jxl_of(picture, exif, f.quality, f.lossless);
-    BOOL png = f.kind == SL_PNG;
-    NSMutableData *data = [NSMutableData new];
-    CGImageDestinationRef to = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,
-        png ? CFSTR("public.png") : CFSTR("public.jpeg"), 1, NULL);
-    if (!to) return nil;
-    NSMutableDictionary *props = [NSMutableDictionary dictionaryWithDictionary:taken];
-    if (!png) props[(id)kCGImageDestinationLossyCompressionQuality] = @(f.quality);
-    CGImageDestinationAddImage(to, picture, (__bridge CFDictionaryRef)props);
-    BOOL ok = CGImageDestinationFinalize(to);
-    CFRelease(to);
-    return ok ? data : nil;
-}
-
 // Creates a file under the first free name, never opening one that exists. Returns 0 or errno.
 static int write_new(NSData *data, NSString *dir, NSString *stem, NSString *ext, NSString **path) {
     int fd = -1;
@@ -176,7 +159,7 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
         NSString *name = sl_text_of(stem, stem_len);
         sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, BOOL flat) {
             if (!live(run)) return;
-            NSData *data = picture ? file_of(picture, date_now(), f, ^BOOL { return !live(run); }) : nil;
+            NSData *data = picture ? sl_file_of(picture, date_now()[(id)kCGImagePropertyExifDictionary], f) : nil;
             if (!data) { failed(run, SL_NO_PICTURE); return; }
             pthread_mutex_lock(&g_writing);
             BOOL go = live(run);
@@ -203,7 +186,7 @@ static void tell(uint32_t run, uint32_t turn, uint32_t what, uint32_t image, uin
 // The chosen format first, as it's the one that is looked at, then how large the others would be, the quick ones first.
 static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void)) {
     static const uint32_t ORDER[SL_FORMATS] = {SL_JPEG, SL_JXL, SL_PNG, SL_WEBP};
-    NSDictionary *date = date_now();
+    NSDictionary *date = date_now()[(id)kCGImagePropertyExifDictionary];
     for (uint32_t i = 0; i <= SL_FORMATS && !stale(); i++) @autoreleasepool {
         uint32_t kind = i ? ORDER[i - 1] : f.kind;
         if (i && kind == f.kind) continue;
@@ -212,7 +195,7 @@ static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void))
         BOOL known = [g_made[kind].name isEqual:name];
         NSData *file = known ? g_made[kind].file : nil;
         if (!known || (!i && !file)) {
-            file = file_of(g_drawn, date, one, stale);
+            file = sl_file_of(g_drawn, date, one);
             if (!file) { if (!stale()) tell(run, turn, kind, 0, 0); continue; }
             g_made[kind].name = name;
             g_made[kind].size = file.length;

@@ -16,7 +16,6 @@ app=$to/Phos/Phos.app
 [ -f native/search-model/Search-merges.txt ] || scripts/get-search-model.sh
 [ -f native/repair-model/Repair-LICENSE.txt ] || scripts/get-repair-model.sh
 [ -f native/face-model/Face-LICENSE.txt ] || scripts/get-face-model.sh
-[ -f native/codecs/libphoscodecs.a ] || scripts/build-codecs.sh
 rm -rf "$to"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 scripts/build-title.sh "$app/Contents/Frameworks/libPhosTitle.dylib"
@@ -27,7 +26,7 @@ cp native/Info.plist "$app/Contents/Info.plist"
 cp native/Phos.icns "$app/Contents/Resources/"
 for m in depth search repair face pet; do cp -R "native/$m-model/" "$app/Contents/Resources/"; done
 cp -R native/places/ "$app/Contents/Resources/"
-cp native/codecs/Codecs-LICENSES.txt "$app/Contents/Resources/"
+cp codecs/LICENSES.txt "$app/Contents/Resources/Codecs-LICENSES.txt"
 cp native/share-note.txt "$to/Phos/Read me first.txt"
 cp LICENSE "$to/Phos/License.txt"
 xattr -cr "$app"

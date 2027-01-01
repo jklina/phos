@@ -68,8 +68,8 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - The Events page has a heading for each month, by the first day of an event. Its right edge follows the page, not the calendar: a year with more events gets more room, so dragging never runs ahead of the photos. On a page of up to 6 windows the plain scroll bar stays. The preview's photos are loaded once the pointer waits for a moment, or passing over the years would ask for all of them.
 - "Last import" has what Phos added the last time, from a camera or dropped on the window; the preference `latest` keeps their ids. What Photos itself or iCloud adds isn't in it.
 - A camera's photos are copied one at a time to a temporary folder, checked against the size the camera gave, added, and removed from there. A RAW file and its JPEG become one photo. `sl_camera_delete` checks everything again itself: imported in this run, not protected or part of a video, and found in the library that moment. AI apps don't see cameras.
-- The export dialog really makes the files it shows. The chosen format is encoded and opened again, then the others are made for their sizes only. For a 22-megapixel photo that took about 5 seconds, 3.5 of them WebP. Several photos are estimated from the first one, by their pixels.
-- Blood's own image package can't write JPEG XL, and writes WebP without a quality setting only. In a test with five stock photos its lossless WebP files were 2 to 51% larger than libwebp's, so libwebp does both.
+- The export dialog really makes the files it shows. The chosen format is encoded and opened again, then the others are made for their sizes only. With the encoders in Blood all four take about 0.15 seconds together for a 17.6-megapixel photo, so a file being made is never stopped halfway. Several photos are estimated from the first one, by their pixels.
+- Exports are written by encoders of our own, in `codecs/`, since 31 December 2026. Before, ImageIO wrote JPEG and PNG, libwebp and libjxl the others; Blood's own image package can't write JPEG XL, and WebP only without a quality setting.
 - Out of scope for now: video, masks and local adjustments, lens corrections, Lightroom catalogs, camera RAW controls. A RAW photo can be shown and edited as the rendered image Photos supplies.
 
 ## Defaults the user can still change
@@ -85,21 +85,21 @@ Go ahead with the default if there's no answer, and mention it when it becomes v
 | Where do exports go? | Ask with a save panel; remember the last folder |
 | What happens to edits when a photo is deleted from Photos? | Kept, but hidden, in case it comes back |
 
-## Trial: export encoders in Blood (31 December 2026)
+## Export encoders in Blood (31 December 2026)
 
-`codecs/` has an encoder in Blood for every format the app exports. The app doesn't use them. Measured with `codecs/bench/run.py` on an 18-core Mac against what it does use: ImageIO for JPEG and PNG, libwebp, and libjxl at effort 7 (lossless: 4). 26 stock photos; times are for one sheet of them, 17.6 megapixels.
+Measured with `codecs/bench/run.py` on an 18-core Mac against what the app used before: ImageIO for JPEG and PNG, libwebp, and libjxl at effort 7 (lossless: 4). 26 stock photos; times are for one sheet of them, 17.6 megapixels. Processor time is for a 23-megapixel one.
 
-| | Now | Blood | Size at quality 90 | Size at the same PSNR |
-|---|---|---|---|---|
-| JPEG | 63 ms | 4 ms | −17% | −14% |
-| PNG | 572 ms | 23 ms | −2% | |
-| WebP | 839 ms | 67 ms | +1% | −3% |
-| WebP, lossless | 3,065 ms | 162 ms | +4% | |
-| JPEG XL | 470 ms | 46 ms | −3% | −1% |
-| JPEG XL, lossless | 285 ms | 69 ms | −3% | |
+| | Before | Blood | Size at quality 90 | Size at the same PSNR | Processor time |
+|---|---|---|---|---|---|
+| JPEG | 62 ms | 4 ms | −25% | −19% | 0.09 → 0.09 s |
+| PNG | 572 ms | 52 ms | −15% | | 0.81 → 1.14 s |
+| WebP | 841 ms | 38 ms | +4% | −3% | 1.18 → 0.77 s |
+| WebP, lossless | 3,060 ms | 114 ms | −14% | | 3.98 → 1.96 s |
+| JPEG XL | 467 ms | 45 ms | −1% | −5% | 5.69 → 0.95 s |
+| JPEG XL, lossless | 281 ms | 57 ms | −9% | | 5.04 → 1.06 s |
 
-- Much of the speed comes from using all cores. In processor time for one 23-megapixel export the gain is 1.2 to 1.6 times for JPEG, PNG and WebP, and 4 to 6 times for JPEG XL.
-- The stock photos were JPEGs before, which flatters JPEG here: on photos without such traces it is 2 to 3% smaller, not 14 to 17%.
-- Weaker: lossless WebP for smooth skies and dark photos (up to 23% larger, as there is no color cache), lossy JPEG XL for pages of text (about 9% larger at the same PSNR) and for hard, saturated patterns.
-- Only 8-bit sRGB without transparency. There is no way to cancel yet, which the app's preview needs.
-- Lossless files opened in macOS with every pixel the same. JPEG XL files also open in libjxl's own `djxl`.
+- The stock photos were JPEGs before, which flatters the sizes. On the same photos at half size, which nothing was tuned on, lossless files are 10% (PNG), 7% (WebP) and 4% (JPEG XL) smaller than before. Lossy ones at equal quality, by PSNR, SSIMULACRA 2 and Butteraugli: JPEG 23, 16 and 14%, WebP 4, 9 and 8%, JPEG XL 6, 8 and 8% smaller.
+- Much of the speed comes from using all cores. PNG takes more processor time than ImageIO; `TRIES` in `png.blood` trades that for size. Photos are exported one at a time, so the cores are free.
+- Weaker: smooth skies with fine grain lose the grain earlier in JPEG at quality 75 and below; JPEG XL at 75 has faint color patches there that only show with much more contrast. Lossless JPEG XL files open more slowly than libjxl's. Artificial smooth gradients are larger in lossless WebP than libwebp's.
+- Only 8-bit sRGB without transparency.
+- The encoders need more stack than the threads of dispatch queues have, so `native/codecs.m` gives each file a thread of its own.

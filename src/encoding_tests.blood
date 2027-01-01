@@ -1,0 +1,24 @@
+namespace phos
+
+priv fn made(kind: u64, lossless: u32, w: u32, h: u32) -> Vec<u8> needs { std.tasks.Tasks } {
+    let px: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 200u8)
+    encoded(px, w, h, w.to_u64() * 4, FileFormat { kind: kind.to_u32(), lossless, quality: 0.9 }, [])
+}
+
+test "each format gets its own kind of file" {
+    provide { std.tasks.PoolTasks } {
+        assert made(JPEG, 0, 30, 20)[0..3] == b"\xff\xd8\xff"
+        assert made(PNG, 0, 30, 20)[1..4] == b"PNG"
+        assert made(WEBP, 0, 30, 20)[12..16] == b"VP8 "
+        assert made(WEBP, 1, 30, 20)[12..16] == b"VP8L"
+        for lossless in 0u32..2 { assert made(JXL, lossless, 30, 20)[0..2] == b"\xff\x0a" }
+    }
+}
+
+test "a picture larger than the format holds gives no file" {
+    provide { std.tasks.PoolTasks } {
+        assert made(WEBP, 0, 16_384, 1).is_empty() && made(WEBP, 1, 1, 16_384).is_empty()
+        assert !made(JXL, 0, 16_384, 1).is_empty()
+        assert made(JPEG, 0, 0, 4).is_empty()
+    }
+}

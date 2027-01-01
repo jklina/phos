@@ -17,7 +17,6 @@ mkdir -p build
 [ -f native/search-model/Search-merges.txt ] || scripts/get-search-model.sh
 [ -f native/repair-model/Repair-LICENSE.txt ] || scripts/get-repair-model.sh
 [ -f native/face-model/Face-LICENSE.txt ] || scripts/get-face-model.sh
-[ -f native/codecs/libphoscodecs.a ] || scripts/build-codecs.sh
 scripts/build-fill.sh || echo "run.sh: phos-fill couldn't be built; Generate in Repair is an older build or missing" >&2
 # One after the other: both write the same build cache.
 blood build phos.main -o build/phos-bin
@@ -35,7 +34,7 @@ cp -R native/repair-model/ "$app/Contents/Resources/"
 cp -R native/face-model/ "$app/Contents/Resources/"
 cp -R native/pet-model/ "$app/Contents/Resources/"
 cp -R native/places/ "$app/Contents/Resources/"
-cp native/codecs/Codecs-LICENSES.txt "$app/Contents/Resources/"
+cp codecs/LICENSES.txt "$app/Contents/Resources/Codecs-LICENSES.txt"
 mkdir "$app/Contents/Frameworks"
 scripts/build-title.sh "$app/Contents/Frameworks/libPhosTitle.dylib" || { rmdir "$app/Contents/Frameworks"; echo "run.sh: events are named after place and date only; naming them by what is in their photos needs the macOS 27 SDK" >&2; }
 if [ -f build/fill/Resources/Fill-LICENSES.txt ]; then   # written last

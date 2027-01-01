@@ -1,9 +1,9 @@
 Package {
     name: "phos"
     version: "0.4.0"
-    toolchain: "0.0.26"
     entry: "phos.main"
     deps: [
+        Dep { name: "codecs", source: .Path { path: "codecs" }, caps: [] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
@@ -14,12 +14,10 @@ Package {
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
     ]
     ffi: .Some { value: Ffi {
-        symbols: ["sl_*"]
+        symbols: ["sl_*", "phos_encode"]
         macos: Link {
             c_sources: ["native/phos.m", "native/shared.m", "native/library.m", "native/camera.m", "native/render.m", "native/depth.m", "native/search.m", "native/faces.m", "native/title.m", "native/repair.m", "native/fill.m", "native/export.m", "native/codecs.m", "native/update.m"]
-            include_dirs: ["native", "native/codecs/include"]
-            lib_dirs: ["native/codecs"]
-            libs: ["phoscodecs", "c++"]
+            include_dirs: ["native"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "AVFoundation", "CoreGraphics", "CoreML", "CoreVideo", "Foundation", "ImageCaptureCore", "ImageIO", "IOSurface", "Metal", "Photos", "QuartzCore", "Security", "UniformTypeIdentifiers", "Vision"]
         }
