@@ -18,9 +18,26 @@ priv const FILM_PARTS: [(str, u64, f64); 11] = [
 pub struct Stock { pub id: str, pub name: str, pub credit: str }
 
 priv const SPEKTRAFILM: str = "Film data from spektrafilm by Andrea Volpato, CC BY-SA 4.0, modified for Phos."
-pub const STOCKS: [Stock; 3] = [
+/// In the order they are listed. Photos are saved with the ids.
+pub const STOCKS: [Stock; 19] = [
+    Stock { id: "film-portra-160", name: "Portra 160", credit: SPEKTRAFILM }
     Stock { id: "film-portra-400", name: "Portra 400", credit: SPEKTRAFILM }
+    Stock { id: "film-portra-800", name: "Portra 800", credit: SPEKTRAFILM }
+    Stock { id: "film-ektar-100", name: "Ektar 100", credit: SPEKTRAFILM }
+    Stock { id: "film-gold-200", name: "Gold 200", credit: SPEKTRAFILM }
+    Stock { id: "film-ultramax-400", name: "UltraMax 400", credit: SPEKTRAFILM }
+    Stock { id: "film-pro-400h", name: "Pro 400H", credit: SPEKTRAFILM }
+    Stock { id: "film-c200", name: "C200", credit: SPEKTRAFILM }
+    Stock { id: "film-x-tra-400", name: "X-Tra 400", credit: SPEKTRAFILM }
     Stock { id: "film-velvia-100", name: "Velvia 100", credit: SPEKTRAFILM }
+    Stock { id: "film-provia-100f", name: "Provia 100F", credit: SPEKTRAFILM }
+    Stock { id: "film-ektachrome-e100", name: "Ektachrome E100", credit: SPEKTRAFILM }
+    Stock { id: "film-kodachrome-64", name: "Kodachrome 64", credit: SPEKTRAFILM }
+    Stock { id: "film-vision3-50d", name: "Vision3 50D", credit: SPEKTRAFILM }
+    Stock { id: "film-vision3-250d", name: "Vision3 250D", credit: SPEKTRAFILM }
+    Stock { id: "film-vision3-200t", name: "Vision3 200T", credit: SPEKTRAFILM }
+    Stock { id: "film-vision3-500t", name: "Vision3 500T", credit: SPEKTRAFILM }
+    Stock { id: "film-verita-200d", name: "Verita 200D", credit: SPEKTRAFILM }
     Stock { id: "film-tri-x-400", name: "Tri-X 400", credit: "Made from Kodak’s and Ilford’s data sheets." }
 ]
 

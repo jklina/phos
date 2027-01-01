@@ -230,3 +230,27 @@ test "a film of the user's own joins the others, and can be renamed and deleted"
     s.add_import("Portra 400", "portra 400", Edit.new(), [], .Some(Table { dims: FILM, n: 2, range: [], rgb: [] }))
     assert s.presets[all + 1].name == "Portra 400 2"
 }
+
+test "gray stays gray on every film in the app, and more light is never darker" {
+    provide { std.sys.SystemFs, Native } {
+        // Eight grays side by side.
+        let px: Vec<u8> = []
+        for _ in 0..32u32 { for x in 0..256u64 { for v in [(x / 32 * 32 + 23).to_u8(), (x / 32 * 32 + 23).to_u8(), (x / 32 * 32 + 23).to_u8(), 255u8] { px.push(v) } } }
+        let image = Native.image_put(px, 256, 32)
+        for f in STOCKS {
+            let out = on_film(image, smooth(film_of(f.name)?), 100.0, 256, 32, Tile { w: 256, h: 32 })
+            let was: u8 = 0
+            for k in 0..8u64 {
+                let at = (16 * 256 + k * 32 + 16) * 4
+                let (r, g, b) = (out[at], out[at + 1], out[at + 2])
+                assert g > was
+                was = g
+                // The fourth is 119, a gray card.
+                let most: u8 = if k == 3 { 8 } else { 20 }
+                assert std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) <= most
+                if k == 3 { assert g >= 115 && g <= 123 }
+            }
+        }
+        Native.image_drop(image)
+    }
+}

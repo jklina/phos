@@ -86,6 +86,14 @@ test "only what is in view gets a tile, and the list ends where it should" {
     for ix in s.tiles_seen() { assert s.presets[ix].folder is .Mono }
     tell(mut s, .Go { to: .Library })
     assert s.tiles_seen().is_empty() && s.desk.key == 0
+    // Coming back shows the chosen one, unless it is the one it starts with.
+    pre(mut s, .Only { ix: 0 })
+    tell(mut s, .Go { to: .Presets })
+    assert s.shelf.scroll == 0.0
+    tell(mut s, .Go { to: .Library })
+    pre(mut s, .Choose { id: BUILT_IN_ID + 15 })
+    tell(mut s, .Go { to: .Presets })
+    assert s.shelf.scroll > 0.0 && s.tiles_seen().contains(15)
 }
 
 test "imports get free names, new numbers, and are chosen" {

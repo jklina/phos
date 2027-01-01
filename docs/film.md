@@ -18,9 +18,9 @@ The amount mixes the result with the photo. A film uses the light above white, s
 
 ## Where the numbers come from
 
-- **Measured:** sensitivity, dyes and curves of Portra 400, Portra Endura and Velvia 100, from spektrafilm's profiles. Tri-X's curve (D-76, 8 minutes), sensitivity and grain from Kodak F-4017, and its paper from Ilford's sheet.
-- **Estimates:** `HOLD`, `HALO`, `CLOUD`, and the grain of the color films. No maker publishes them in this form.
-- **Choices:** three quarters of a print's black counts as black, as in a scan. The lamp of the enlarger is set so that gray prints as gray, and slides are exposed so that it comes out as gray.
+- **Measured:** sensitivity, dyes and curves of the color films and their papers, from spektrafilm's profiles. Tri-X's curve (D-76, 8 minutes), sensitivity and grain from Kodak F-4017, and its paper from Ilford's sheet.
+- **Estimates:** `HOLD`, `HALO`, `CLOUD`, and the grain of the color negatives. No maker publishes them in this form. `HOLD` is the same for all negatives, and for all slides; `HALO` has two strengths, by how well the back of the film keeps light from returning.
+- **Choices:** three quarters of a print's black counts as black, as in a scan. The lamp of the enlarger is set so that gray prints as gray, and slides are exposed so that it comes out as gray. Films made for lamps (200T and 500T) get the light of lamps, so white is white on them too. Cinema films are seen as a print of them, without the grading a movie gets.
 
 spektrafilm's program is under the GPL and Phos is not: only its data is used here, under CC BY-SA 4.0, and its code was not looked at. Bloom (github.com/almonk/bloom), which does this too, was read beforehand; none of its code or data is used.
 
@@ -32,7 +32,7 @@ Text. Lines with `#` are notes, where the source and license are. `PHOS_FILM 1`,
 
 ## Adding one
 
-**To the app:** a line in `make` in `scripts/make-films.py`, which writes the file, and one in `STOCKS` in `src/films.blood`. Never change the `id` of one: photos are saved with it. Say what was changed in `films/CHANGELOG.txt`.
+**To the app:** a line in `COLOR` in `scripts/make-films.py`, which writes the file, and one in `STOCKS` in `src/films.blood`. Never change the `id` of one: photos are saved with it. Say what was changed in `films/CHANGELOG.txt`.
 
 **Of your own:** write a file as above and import it.
 

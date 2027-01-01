@@ -300,7 +300,8 @@ pub fn State.go(mut s: State, to: Screen) {
     if to is .Presets && !(s.screen is .Presets) {
         s.shelf.original = false
         s.screen = to
-        s.shelf_reveal()
+        // The preset it starts with is far down; the list starts at its top all the same.
+        if s.shelf.chosen == GOLDEN_HOUR && s.shelf.scroll == 0.0 { s.lay_shelf() } else { s.shelf_reveal() }
     }
     if to is .Edit && s.screen is .Library && s.picked.len() > 1 {
         // "Edit first photo": the first selected one in the list.

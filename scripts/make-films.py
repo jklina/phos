@@ -4,7 +4,7 @@
     python3 scripts/make-films.py FOLDER
 
 FOLDER has the profiles of spektrafilm (src/spektrafilm/data/profiles in https://github.com/andreavolpato/spektrafilm), which
-Portra and Velvia come from. Tri-X and its paper are read off Kodak's and Ilford's data sheets, below. docs/film.md explains
+the color films come from. Tri-X and its paper are read off Kodak's and Ilford's data sheets, below. docs/film.md explains
 the file and the model. Needs nothing but Python; takes a second or two.
 """
 import json, math, os, sys
@@ -129,9 +129,9 @@ def through(s, d, light):
     return [l * 10**-(b + d[0] * p + d[1] * q + d[2] * r) for l, b, p, q, r in zip(light, s["base"], *s["dye"])]
 
 
-def exposing(s):
-    """How much each layer gets of red, green and blue light; white gives each 1."""
-    sun, paint = daylight(5500), paints()
+def exposing(s, tungsten=False):
+    """How much each layer gets of red, green and blue light; white gives each 1. In the light the film is made for."""
+    sun, paint = glowing(3200) if tungsten else daylight(5500), paints()
     rows = []
     for layer in s["sees"]:
         all_of = sum(a * b for a, b in zip(layer, sun))
@@ -202,9 +202,9 @@ DERIVED = ["Derived from spektrafilm by Andrea Volpato", "https://github.com/and
            "Modified for Phos by scripts/make-films.py: see CHANGELOG.txt"]
 
 
-def negative(folder, name, film, paper, about, hold, **rest):
+def negative(folder, name, film, paper, about, hold, tungsten=False, **rest):
     f, p = sheet(folder, film), sheet(folder, paper)
-    expose = exposing(f)
+    expose = exposing(f, tungsten)
     held = f["curve"]
     # The enlarger's lamp, without the heat its glass keeps back.
     lamp = [x / (1 + math.exp((w - 710) / 12)) for x, w in zip(glowing(3200), WL)]
@@ -278,21 +278,50 @@ def silver(name, about, hold, **rest):
     write(name, about, head_of(expose, hold, top, mono=1, **rest), freed([curve] * 3, [curve] * 3, hold), [curve] * 3, cube)
 
 
+NEGATIVE = [[.1, .12, .04], [.16, .1, .16], [.05, .2, .1]]   # HOLD, see head_of
+SLIDE = [[.03, .07, .02], [.05, .03, .05], [.02, .07, .03]]
+PAPERS = {"kodak_portra_endura": "Portra Endura paper", "fujifilm_crystal_archive_typeii": "Fujicolor Crystal Archive paper", "kodak_2383": "Kodak 2383, the film cinemas show"}
+
+# Name, maker, profile, what it is printed on or None for a slide, grain of the green layer, and whether its back lets light return.
+# Grain is an estimate for negatives, by speed and age. For slides it is what the makers publish.
+COLOR = [
+    ("Portra 160", "Kodak", "kodak_portra_160", "kodak_portra_endura", .0048, False),
+    ("Portra 400", "Kodak", "kodak_portra_400", "kodak_portra_endura", .006, False),
+    ("Portra 800", "Kodak", "kodak_portra_800", "kodak_portra_endura", .0085, False),
+    ("Ektar 100", "Kodak", "kodak_ektar_100", "kodak_portra_endura", .004, False),
+    ("Gold 200", "Kodak", "kodak_gold_200", "kodak_portra_endura", .0075, True),
+    ("UltraMax 400", "Kodak", "kodak_ultramax_400", "kodak_portra_endura", .009, True),
+    ("Pro 400H", "Fujifilm", "fujifilm_pro_400h", "fujifilm_crystal_archive_typeii", .0065, False),
+    ("C200", "Fujifilm", "fujifilm_c200", "fujifilm_crystal_archive_typeii", .0075, True),
+    ("X-Tra 400", "Fujifilm", "fujifilm_xtra_400", "fujifilm_crystal_archive_typeii", .0085, True),
+    ("Velvia 100", "Fujifilm", "fujifilm_velvia_100", None, .008, False),
+    ("Provia 100F", "Fujifilm", "fujifilm_provia_100f", None, .008, False),
+    ("Ektachrome E100", "Kodak", "kodak_ektachrome_100", None, .008, False),
+    ("Kodachrome 64", "Kodak", "kodak_kodachrome_64", None, .01, True),
+    ("Vision3 50D", "Kodak", "kodak_vision3_50d", "kodak_2383", .0035, False),
+    ("Vision3 250D", "Kodak", "kodak_vision3_250d", "kodak_2383", .0055, False),
+    ("Vision3 200T", "Kodak", "kodak_vision3_200t", "kodak_2383", .005, False),
+    ("Vision3 500T", "Kodak", "kodak_vision3_500t", "kodak_2383", .007, False),
+    ("Verita 200D", "Kodak", "kodak_verita_200d", "kodak_2383", .0055, False),
+]
+
+
 def make(which):
     folder = sys.argv[1]
-    if which == 0:
-        negative(folder, "Portra 400", "kodak_portra_400", "kodak_portra_endura", "Kodak Portra 400 printed on Portra Endura paper", [[.1, .12, .04], [.16, .1, .16], [.05, .2, .1]],
-                 grain=[.005, .006, .011], cloud=6, halo=[.014, .004, 0], soft=3.2)
-    elif which == 1:
-        slide(folder, "Velvia 100", "fujifilm_velvia_100", "Fujifilm Velvia 100, a slide", [[.03, .07, .02], [.05, .03, .05], [.02, .07, .03]],
-              grain=[.008, .008, .01], cloud=5, halo=[.01, .003, 0], soft=2.6)
-    else:
+    if which == len(COLOR):
         silver("Tri-X 400", ["Kodak Tri-X 400 in D-76, printed on Ilford Multigrade IV with filter 3", "From the makers' data sheets: Kodak F-4017, and Ilford's for Multigrade IV RC. Copyright (c) 2026 Joshua Klina, MIT License"],
                [[.03, .03, .03]] * 3, grain=[.017] * 3, cloud=9, halo=[.02] * 3, soft=3.4)
+        return
+    name, maker, film, paper, grain, returns = COLOR[which]
+    if paper:
+        negative(folder, name, film, paper, "%s %s printed on %s" % (maker, name, PAPERS[paper]), NEGATIVE, tungsten=film.endswith("t"),
+                 grain=[round(grain * k, 5) for k in (5 / 6, 1, 11 / 6)], cloud=6, halo=[.045, .013, 0] if returns else [.014, .004, 0], soft=3.2)
+    else:
+        slide(folder, name, film, "%s %s, a slide" % (maker, name), SLIDE, grain=[grain, grain, 1.25 * grain], cloud=5, halo=[.03, .009, 0] if returns else [.01, .003, 0], soft=2.6)
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2: sys.exit(__doc__)
     white = daylight(6504)
     assert abs(white[18] - 100) < .01 and abs(white[8] - 117.8) < .3, "the daylight table is wrong"
-    with ProcessPoolExecutor() as pool: list(pool.map(make, range(3)))
+    with ProcessPoolExecutor() as pool: list(pool.map(make, range(len(COLOR) + 1)))
