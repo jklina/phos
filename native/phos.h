@@ -184,8 +184,9 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);
 // The same into a surface the window can show: an IOSurfaceRef that stays valid until two renders
 // later in the same slot, or 0 when it failed or the window still uses all of them. slot: 0 or 1.
+// marks 1: with what is clipped in flat red and blue. Nothing else can draw those, so they stay in the window.
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
-                           uint32_t w, uint32_t h, const sl_part *part);
+                           uint32_t w, uint32_t h, const sl_part *part, uint32_t marks);
 // The first screen's eclipse, the same way. turn: 0-1, how far around its light is.
 uint64_t sl_eclipse(uint32_t w, uint32_t h, float turn);
 void     sl_surface_drop(uint32_t slot);   // frees a slot's surfaces; the eclipse has slot 2

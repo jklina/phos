@@ -118,6 +118,15 @@ pub struct Desk {
     pub film: Vec<f64> = []
 
     pub clip: Option<Edit> = .None
+
+    /// What a click on the photo is for, and why the last one didn’t do.
+    pub spot: Spot = .None
+    pub spot_note: str = ""
+    /// Clipped areas are marked on the photo.
+    pub marks: bool = false
+    /// How much of the picture is clipped to black and to white, 0-1.
+    pub clip_dark: f32 = 0.0
+    pub clip_light: f32 = 0.0
 }
 
 pub enum EditMsg {
@@ -181,6 +190,11 @@ pub enum EditMsg {
     /// Puts look `ix` of the menu on the photo; 0 is none.
     PickLook { ix: u64 }
     LookAmount { to: f64, last: bool }
+    /// Starts and stops choosing a spot on the photo.
+    Spot { of: Spot }
+    AutoBalance
+    /// Marks what is clipped, or stops.
+    Marks
     Copy
     Paste
     Reset
@@ -315,6 +329,7 @@ pub fn State.go(mut s: State, to: Screen) {
     if s.screen is .Edit && !(to is .Edit) {
         s.wrap_up()
         s.end_mend()
+        s.end_spot()
     }
     if to is .Presets && !(s.screen is .Presets) {
         s.shelf.original = false
@@ -340,6 +355,7 @@ pub fn State.follow(mut s: State) {
     }
     s.wrap_up()
     s.end_mend()
+    s.end_spot()
     if s.desk.image != 0 { s.todo.push(.DropImage { image: s.desk.image }) }
     s.desk.image = 0
     s.desk.rough = false
@@ -519,6 +535,8 @@ pub struct Shot {
     pub image: u32, pub edit: Edit, pub whole: bool, pub w: u32, pub h: u32, pub part: Tile
     /// Drawn with a depth map; without one the depth light is missing.
     pub depth: bool = false
+    /// With clipped areas marked. Only `paint` looks at this, which draws for the window.
+    pub marks: bool = false
 }
 
 fn px(v: f32) -> u32 { std.num.max(std.f32.round(v).to_u32(), 1) }
@@ -546,7 +564,7 @@ pub fn State.shot(s: State, scale: f32, before: bool) -> Option<Shot> {
     if s.screen is .Presets { return .Some(Shot { image: s.desk.image, edit: s.previewed(), whole: false, w, h, part }) }
     let plain = before || (s.desk.original && !s.cropping())
     let edit = if plain { s.desk.edit.shape_only() } else { s.desk.edit.clone() }
-    .Some(Shot { image: s.desk.image, edit, whole: s.cropping(), w, h, part })
+    .Some(Shot { image: s.desk.image, edit, whole: s.cropping(), w, h, part, marks: !before && s.marking() })
 }
 
 pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit && !s.desk.original && !s.cropping() && !s.desk.mending }
@@ -573,6 +591,13 @@ priv fn State.slide(mut s: State, ix: u64, to: f64) {
     s.desk.edit.set(ix, to)
 }
 
+/// Sets both, as one step.
+fn State.set_balance(mut s: State, temp: f64, tint: f64, label: str) {
+    s.slide(TEMP, temp)
+    s.slide(TINT, tint)
+    s.commit(label)
+}
+
 /// A setting, or for rays that follow the photo's light, where that is.
 pub fn State.value_of(s: State, ix: u64) -> f64 {
     if (ix == RAYS_X || ix == RAYS_Y) && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .Some((x, y)) { return std.f64.round((if ix == RAYS_X { x } else { y }).to_f64() * 100.0) }
@@ -582,6 +607,7 @@ pub fn State.value_of(s: State, ix: u64) -> f64 {
 priv fn State.start_crop(mut s: State) {
     if s.cropping() || s.desk.key == 0 { return }
     s.end_mend()
+    s.end_spot()
     s.desk.crop_from = .Some(s.desk.edit.clone())
     s.desk.shape = .Free
     s.desk.across = false
@@ -627,6 +653,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
     if kind is .Start {
         s.desk.grab = if s.desk.mending { if s.start_line(x, y) { .Brush } else { .None } }
             else if s.cropping() { grab_crop(s.desk.edit.crop, x, y, w, h) }
+            else if s.picking() { if s.zoomed() { .Pan { x: s.desk.pan_x, y: s.desk.pan_y } } else { .None } }
             else if s.grab_lamp(x, y, LAMP_X) is .Some(g) { g }
             else if s.grab_lamp(x, y, RAYS_X) is .Some(g) { g }
             else if s.comparing() { .Divider }
@@ -654,6 +681,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
         if s.desk.grab is .Lamp { ix, .. } { s.commit(light_moved(ix)) }
         if s.desk.grab is .Brush { if kind is .End { s.end_line() } else { s.desk.line = [] } }
         s.desk.grab = .None
+        if kind is .End && s.picking() { s.click_spot(x, y, from_x, from_y) }
     }
 }
 
@@ -662,7 +690,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
 /// Where the handle of the lamp (`LAMP_X`) or of the rays (`RAYS_X`) is on the visible part of the photo,
 /// in points. Shown while its section is open. One outside the photo is shown at its edge.
 pub fn State.lamp_spot(s: State, ix: u64) -> Option<(f32, f32)> {
-    if !(s.screen is .Edit) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.desk.original || s.desk.image == 0 { return .None }
+    if !(s.screen is .Edit) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.picking() || s.desk.original || s.desk.image == 0 { return .None }
     let .Some(a) = s.asset(s.desk.key) else { return .None }
     if ix == RAYS_X && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .None { return .None }
     let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.value_of(ix) / 100.0, s.value_of(ix + 1) / 100.0)
@@ -1214,6 +1242,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             }
             if s.desk.key == 0 { return }
             s.menu = .None
+            s.end_spot()
             s.desk.mending = true
             s.desk.original = false
             s.desk.point = .None
@@ -1252,7 +1281,10 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.desk.edit.crop = c.pulled(false, false, if norm > 0.0 && dx == 0.0 { dy * norm } else { dx }, dy, norm)
         }
         .Shift { ix, dx, dy } => s.shift_light(ix, dx, dy)
-        .Original => if !s.cropping() { s.desk.original = !s.desk.original }
+        .Original => if !s.cropping() {
+            s.end_spot()
+            s.desk.original = !s.desk.original
+        }
         .Compare => {
             s.desk.compare = !s.desk.compare
             s.desk.original = false
@@ -1292,6 +1324,14 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.desk.edit.look = .Some(Look { amount: std.f64.clamp(std.f64.round(to), 0.0, 100.0), id: l.id.clone(), name: l.name.clone() })
             if last { s.commit("${l.name} ${number(std.f64.round(to))}%") }
         }
+        .Spot { of } => s.start_spot(of)
+        .AutoBalance => {
+            if s.cropping() || s.desk.image == 0 { return }
+            s.end_spot()
+            s.desk.original = false
+            s.todo.push(.Balance)
+        }
+        .Marks => s.desk.marks = !s.desk.marks
         .Copy => s.copy_edits(mut cmds)
         .Paste => if !s.cropping() { s.paste_edits(mut cmds) }
         .Reset => {

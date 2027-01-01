@@ -115,12 +115,36 @@ fn stage_repair(mut s: State, scene: str) {
     if scene != "editrepairing" { step(mut s, .Drag { kind: .End, x: from_x, y: from_y, from_x, from_y, w: see.w, h: see.h }) }
 }
 
+/// Once the photo is there: "editspot" waits for a click for white balance, "editspotgray" and "editspotmix" had one,
+/// "editspotnone" had one on something gray, "editspotauto" pressed Auto, "editspotclip" marks what is clipped.
+fn stage_spot(mut s: State, scene: str) {
+    let see = s.stage().see
+    s.desk.folds = [false, true, false, false, true, false, false, false, false, false, false, true]
+    if scene == "editspotclip" {
+        step(mut s, .Settle { ix: EXPOSURE, to: 1.2 })
+        step(mut s, .Settle { ix: WHITES, to: 100.0 })
+        step(mut s, .Settle { ix: BLACKS, to: -100.0 })
+        step(mut s, .Settle { ix: CONTRAST, to: 60.0 })
+        step(mut s, .Marks)
+        return
+    }
+    if scene == "editspotauto" {
+        step(mut s, .AutoBalance)
+        return
+    }
+    step(mut s, .Spot { of: if scene == "editspotmix" || scene == "editspotnone" { .Mixer } else { .Neutral } })
+    let (x, y) = if scene == "editspotmix" { (see.w * 0.62, see.h * 0.13) } else { (see.w * 0.3, see.h * 0.5) }
+    step(mut s, .Hover { at: .Some((x, y)) })
+    if scene == "editspot" { return }
+    for kind in [ui.DragKind.Start, ui.DragKind.End] { step(mut s, .Drag { kind, x, y, from_x: x, from_y: y, w: see.w, h: see.h }) }
+}
+
 /// The lake photo in Edit, as in `docs/screens` 07 to 10, and with everything in use.
 priv fn stage_edit(mut s: State, scene: str) {
     s.only(s.shown[16])
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     on(mut s, .Go { to: .Edit }, mut cmds)
-    if scene == "edit" || scene == "editagain" {
+    if scene == "edit" || scene == "editagain" || scene.starts_with("editspot") {
         if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, false, true] }
         return
     }
@@ -368,7 +392,7 @@ fn stage_pets(mut s: State, scene: str) needs { Native } {
 }
 
 /// Scenes that wait for a model or a camera, by how they begin.
-priv const SLOW: [str; 13] = ["twins", "similar", "screenshots", "camera", "pe", "event", "editdepth", "editrepair", "editfog", "editcloud", "editrays", "editlamp", "editlean"]
+priv const SLOW: [str; 14] = ["twins", "similar", "screenshots", "camera", "pe", "event", "editdepth", "editrepair", "editfog", "editcloud", "editrays", "editlamp", "editlean", "editspot"]
 
 /// How many frames to draw before the picture is taken.
 fn scene_wait(scene: str) -> u64 { if (SLOW.any { x => scene.starts_with(x) }) { 480 } else { 90 } }

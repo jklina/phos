@@ -68,6 +68,16 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
 19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.
 
+## Measuring colors
+
+`src/picking.blood`. A click on the photo looks at a square of 4 points of the screen: the picture is drawn there with only the steps up to the one in question, and the pixels are averaged in linear light.
+
+- **Mixer.** Drawn with everything from step 14 on switched off, so the color is the one the mixer gets, not the one on screen. The color whose center is nearer has the larger weight; halfway they are equal. Below a saturation of .082, where the mixer's gate is open by a tenth, or a value of .05, the spot counts as gray and nothing is chosen.
+- **Gray spot.** Drawn with only noise reduction, sharpening, clarity, dehaze, fog and low clouds, 1.5 stops darker so that RAW values above 1 aren't bent, then once more at a brightness that uses the 8 bits. With that `R, G, B`: `t = (B − R) / (.38R + .42B)`, `K = R(1 + .38t)`, `u = (G(1 + .03t) − K) / (.1K + .2G)`, which makes all three equal in step 7. Both are clipped to −1 to 1 and rounded to whole numbers; where `t` was clipped, `K` is the middle of red and blue. Depth light, toning and looks can still color it afterward. Burnt-out and nearly black spots are turned down.
+- **Auto.** The whole photo, 300 pixels long and without its crop, drawn in the same way. Without what is burnt out or black, each channel's mean to the 14th power is taken for white. As many photos have no white in them, only part of it is used: `.85 / (1 + 4·(ln²(R/G) + ln²(B/G)))`, and of the part from green to pink 60%. On the 26 stock photos with six colors added to each, it brought 117 of 156 nearer to how they were, on average by 30%. Without an added color it moved them by about half as much as those colors did: it takes some warmth out of sunsets.
+
+**Clipped** means 255 in at least one color, or 0 in all three, in the finished picture. The histogram's corners fill from 0.05% of the picture on. The marks are drawn by `develop` only when `sl_render_surface` asks for them, which draws for the window; thumbnails, exports and pictures for AI apps come from other functions that can't.
+
 ## Repairs
 
 They come before everything else, so all adjustments, thumbnails, exports and the depth map see the repaired photo. Not in the mockup. A patch is made once, when the user lets go of the brush, by a large model (Generate, `native/fill.m`) or a small one (Quick, `native/repair.m`); `native/render.m` (`sl_image_mend`) lays saved patches over the photo.
