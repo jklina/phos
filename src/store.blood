@@ -348,7 +348,7 @@ pub fn Store.set_edits(mut s: Store, edits: [SavedEdit]) needs { std.sys.Fs } fa
 
 pub fn Store.presets(mut s: Store) -> Vec<SavedPreset> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = s.db.query("SELECT id, name, kind, edit FROM preset ORDER BY id")?
-    [SavedPreset { id: int_at(r, 0).to_u32(), name: text_at(r, 1), kind: std.num.clamp(int_at(r, 2), 0, 2).to_u32(), edit: text_at(r, 3) } for r in rows.rows]
+    [SavedPreset { id: int_at(r, 0).to_u32(), name: text_at(r, 1), kind: std.num.clamp(int_at(r, 2), 0, 3).to_u32(), edit: text_at(r, 3) } for r in rows.rows]
 }
 
 /// Saves a preset, and with it the color table of a new look, `look` being its number.
@@ -425,20 +425,23 @@ pub fn Store.set_subject(mut s: Store, x: SavedSubject) needs { std.sys.Fs } fai
 
 // ---- looks ----
 
-priv fn packed(v: [f32]) -> Vec<u8> {
+fn packed(v: [f32]) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(v.len() * 4)
     for x in v { out.push_u32_le(std.f32.to_bits(x)) }
     std.bytes.Bytes.into_vec(move out)
 }
 
 priv fn unpacked(v: bsqlite.OwnedVal) -> Vec<f32> {
+    if v is .Blob(b) { floats_of(b) } else { [] }
+}
+
+/// `packed` the other way round.
+fn floats_of(b: [u8]) -> Vec<f32> {
     let out: Vec<f32> = []
-    if v is .Blob(b) {
-        let i: u64 = 0
-        while i + 3 < b.len() {
-            out.push(std.f32.from_bits(b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)))
-            i += 4
-        }
+    let i: u64 = 0
+    while i + 3 < b.len() {
+        out.push(std.f32.from_bits(b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24)))
+        i += 4
     }
     out
 }

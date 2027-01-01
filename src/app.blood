@@ -90,7 +90,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, DeleteEvent, Updates, Taken, PasteSome }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, DeleteEvent, Updates, Taken, PasteSome, PresetsSent }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -189,6 +189,8 @@ pub enum Todo {
     SavePreset { id: u32, name: str, kind: u32, text: str, look: u32, table: Option<Table> }
     RenamePreset { id: u32, name: str }
     DropPreset { id: u32 }
+    /// Asks where to save these as files, and does.
+    ExportPresets { ids: Vec<u32> }
     /// Asks which files to import, then calls `State.take_files`.
     ChooseFiles
     /// Asks where to export to, then calls `State.begin_export`.
@@ -440,6 +442,9 @@ pub struct State {
     pub presets: Vec<Preset> = built_in()
     pub shelf: Shelf = Shelf {}
     pub intake: Intake = Intake {}
+    /// Presets that couldn't be saved as files, or not all of them, and how many were.
+    pub sent: Vec<Snag> = []
+    pub sent_done: u64 = 0
     pub cams: Cameras = Cameras {}
     pub out: Outbox = Outbox {}
     pub update: Update = Update {}

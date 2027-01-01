@@ -110,6 +110,10 @@ test "looks are kept with their numbers exact, for as long as something uses the
         assert s.look(3)? == .Some(t.clone()) && s.look(9)? is .None && s.last_look()? == 3
         s.rename_preset(1, "blue")?
         assert s.presets()?[0].name == "blue" && s.presets()?[0].kind == 2
+        // An imported film is still one the next time.
+        s.add_preset(SavedPreset { id: 9, name: "film", kind: 3, edit: Edit.new().to_text() }, 0, .None)?
+        assert s.presets()?[3].kind == 3
+        s.drop_preset(9)?
         for i in 1u32..=3u32 { s.drop_preset(i)? }
         s.set_edits([SavedEdit { photo: "A", at: 0, edit: Edit.new().to_text() }])?
         s.tidy_looks()?

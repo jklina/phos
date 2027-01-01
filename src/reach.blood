@@ -105,7 +105,7 @@ pub fn State.news(s: State, mut was: Said) -> str {
 // ---- the menu bar ----
 
 /// Items are numbered from 1, the same as in `sl_menu_bar` in `native/phos.m`.
-pub const MENU_ITEMS: u32 = 41
+pub const MENU_ITEMS: u32 = 43
 
 /// What a menu item does right now, or none when it's grayed out.
 pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
@@ -147,6 +147,8 @@ pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
         30 => (s.screen is .Presets && some, .Preset { do: .Apply })
         31 => (own, .Preset { do: .Rename { id: s.shelf.chosen } })
         32 => (own, .Preset { do: .Delete { id: s.shelf.chosen } })
+        42 => (own && s.preset_ix(s.shelf.chosen) is .Some(i) && s.presets[i].can_leave(), .Preset { do: .Export { id: s.shelf.chosen } })
+        43 => (s.presets.any { p => p.can_leave() }, .Preset { do: .ExportAll })
         34 => (some && !s.cropping(), .Archive)
         35 => (s.active != 0 && (s.screen is .Edit || s.picked.len() == 1), .Ask { dialog: .Title })
         38 => (s.active != 0 && !s.cropping(), .Edit { do: .Mend })

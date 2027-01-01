@@ -228,6 +228,10 @@ priv fn stage_presets(mut s: State, scene: str) {
         if scene == "presetslist" { for f in ["luts/bad-row.cube", "lightroom/bad-old-format.lrtemplate", "lightroom/dusk-and-film.xmp", "lightroom/child-elements.xmp", "README.md"] { files.push("fixtures/$f") } }
         s.take_files(files)
         if scene == "presetsmenu" { s.menu = .Tile { id: 1 } }
+    } else if scene == "presetsfile" {
+        s.take_files(["fixtures/blue-evening.phospreset"])
+    } else if scene == "presetssent" {
+        s.presets_left(3, 2, 1, "", [Snag { name: "Matinee evening", note: "Its film, “Matinee”, isn’t in the file. It has to be imported separately." }, Snag { name: "Teal", error: "Its look is missing." }])
     } else if scene == "presetsfolders" { s.menu = .Folder }
     else if scene == "presetsrename" || scene == "presetsdelete" {
         s.take_files(["fixtures/lightroom/mono.xmp"])
