@@ -866,6 +866,9 @@ priv fn facts(s: State, mut v: ui.View<Msg>, a: Asset, room: f32) {
     let tags = s.shared_tags([a.key])
     if !tags.is_empty() { fact(mut v, "Tags", joined(tags)) }
     fact(mut v, "Edits", if s.saved(a.key) is .Some(e) { e.edit.summary() } else { "None" })
+    // Until the next photo's are read, a moment later, the lines stay and are empty, so that the buttons below don't jump.
+    let known = s.facts_key == a.key
+    for (name, text) in s.facts.lines() { fact(mut v, name, if known { text } else { " " }) }
     v.spacer("gap2", .Fill, pt(4.0))
 }
 

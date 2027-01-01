@@ -90,6 +90,7 @@ pub extern service Native {
     fn album_keys(ix: u32, mut out: [u32]) -> u64 = "sl_album_keys"
     fn info_request(key: u32) = "sl_info_request"
     fn info_text(which: u32, mut out: [u8]) -> u64 = "sl_info_text"
+    fn file_facts(path: [u8], mut out: [u8]) -> u64 = "sl_file_facts"
     fn key_of(id: [u8]) -> u32 = "sl_key_of"
     fn id_of(key: u32, mut out: [u8]) -> u64 = "sl_id_of"
     fn photo_name(key: u32, mut out: [u8]) -> u64 = "sl_photo_name"

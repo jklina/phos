@@ -8,7 +8,7 @@ enum {
     SL_EV_ACCESS = 1,    // status: the new access
     SL_EV_READING = 2,   // count of total photos read; status: albums
     SL_EV_LIBRARY = 3,   // a new snapshot is ready: sl_library_copy, sl_album_*
-    SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date
+    SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date, or a moment later, with count 1, its facts
     SL_EV_NAMES = 5,     // count: names read; status 1 when all are, and sl_names_order works
     SL_EV_THUMBS = 6,    // sl_thumb_next has something
     SL_EV_PHOTO = 7,     // status: key; count: the image, yours to drop; total 1: a sharper one follows
@@ -74,7 +74,10 @@ uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap);
 uint64_t sl_album_lid(uint32_t ix, uint8_t *out, uint64_t cap);  // what Photos calls it, for good
 uint64_t sl_album_keys(uint32_t ix, uint32_t *out, uint64_t cap);
 void     sl_info_request(uint32_t key);
-uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken
+uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken, 2 facts, as sl_file_facts
+// What a photo's file says about the camera, for src/facts.blood, and for tests also its date, copyright and place: a line
+// each, such as "iso 100". In the library, "cloud" when the file is only in iCloud: nothing is downloaded for this.
+uint64_t sl_file_facts(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap);
 uint32_t sl_key_of(const uint8_t *id, uint64_t len);        // 0 when Photos hasn't shown this photo
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap);   // its localIdentifier
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap);   // its original filename

@@ -1,0 +1,40 @@
+namespace phos
+
+/// What the info panel shows for a file's facts, each as "Name: text".
+priv fn facts_shown(text: str) -> str { std.text.join(["$name: $line" for (name, line) in read_facts(text).lines()], "; ") }
+
+test "the camera's facts as people say them, and only those that are there" {
+    assert facts_shown("") == ""
+    assert facts_shown("make NIKON CORPORATION\nmodel NIKON D750\nlens 35.0 mm f/1.8\niso 100.000000\naperture 2.800000\nseconds 0.004000\nfocal 35.000000\nfocal35 35.000000\n")
+        == "Camera: NIKON D750; Lens: 35.0 mm f/1.8; Shot at: 35 mm, f/2.8, 1/250 s, ISO 100"
+    assert facts_shown("make Apple\nmodel iPhone 15 Pro\nlens iPhone 15 Pro back triple camera 6.765mm f/1.78\nfocal 6.765\nfocal35 24\naperture 1.78\n")
+        == "Camera: Apple iPhone 15 Pro; Lens: back triple camera 6.765mm f/1.78; Shot at: 6.8 mm (like 24 mm), f/1.8"
+    assert facts_shown("make SONY\nmodel ILCE-7M4\nseconds 0.5\n") == "Camera: SONY ILCE-7M4; Shot at: 0.5 s"
+    assert facts_shown("make LEICA CAMERA AG\nmodel M11\nseconds 30\n") == "Camera: LEICA M11; Shot at: 30 s"
+    assert facts_shown("make Phase One\nmodel IQ4 150MP\n") == "Camera: Phase One IQ4 150MP"
+    assert facts_shown("model Scanner\niso 0\naperture 0\nseconds 0\nfocal 0\n") == "Camera: Scanner"
+    assert facts_shown("taken 2026:12:31 12:00:00\n") == ""
+    assert facts_shown("cloud\n") == "Camera: Only in iCloud"
+}
+
+priv fn facts_in(path: str) -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Native.file_facts(std.bytes.of_str(path), mut buf)
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+test "the camera's facts are read from a file, and a broken or missing one has none" {
+    provide { Native } {
+        assert facts_shown(facts_in("fixtures/camera/shot.png")) == "Camera: Canon EOS R5; Lens: RF35mm F1.8 MACRO IS STM; Shot at: 35 mm, f/2.8, 1/250 s, ISO 100"
+        for path in ["fixtures/README.md", "fixtures/gone.jpg", "fixtures/hdr/pq.png"] { assert facts_shown(facts_in(path)) == "" }
+    }
+}
+
+test "facts that come late belong to their photo" {
+    let s = photos_for_edit(3)
+    s.facts = read_facts("iso 100\n")
+    s.apply(NativeEvent { kind: EV_INFO, status: 2, count: 1 })
+    assert s.facts_key == 2 && s.info_key != 2
+    s.apply(NativeEvent { kind: EV_INFO, status: 1 })
+    assert s.facts_key == 2 && s.info_key == 1
+}

@@ -1342,7 +1342,11 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_UPDATE { s.update_event(ev, if ev.status == UP_INFO { update_text(2) } else { "" }) }
         if ev.kind == EV_REPAIRING { s.repairing(ev.status, ev.count.to_u32(), ev.total.to_u32()) }
         if ev.kind == EV_PEEK { link.peeked(ev) }
-        if ev.kind == EV_INFO {
+        if ev.kind == EV_INFO && ev.count == 1 {
+            let buf = Vec.filled<u8>(4096, 0)
+            let n = Native.info_text(2, mut buf)
+            s.facts = read_facts(text_of(buf, n))
+        } else if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
             let n = Native.info_text(0, mut buf)
             s.info_name = text_of(buf, n)
