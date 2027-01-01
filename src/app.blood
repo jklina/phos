@@ -90,7 +90,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, DeleteEvent, Updates, Taken }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, DeleteEvent, Updates, Taken, PasteSome }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -423,6 +423,9 @@ pub struct State {
     /// The same for changes that aren't edits, and for what an AI app did, the act's number.
     pub undo_changes: Vec<Change> = []
     pub undo_ai: u32 = 0
+
+    /// What Paste some edits has ticked.
+    pub pasting: Vec<Group> = groups_at_first()
 
     /// Repair with the small model, and whether the large one can be used on this Mac.
     pub quick: bool = false

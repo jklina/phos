@@ -62,6 +62,7 @@ The model that tells people apart, AuraFace by fal, is under the Apache License 
 - The prompt that connects an AI app names no app or model, as every app adds MCP servers its own way.
 - Faces and the names of people and pets stay in Phos's own data. AI apps get neither, and can't search by them.
 - Repairs belong to one photo, like its crop: copying, pasting and presets leave them out, and an AI app can't add or remove them.
+- Paste some edits (⇧⌘V) goes by group; `setting_group` in `src/paste.blood` says which setting is in which, and tests fail for a setting or a part of `Edit` that has none. A crop is pasted as fractions of the photo, so a square one isn't square on a photo of another shape. What isn't ticked is saved, so a group that comes later starts ticked.
 - For the user's own Mac. No App Store, accounts, sync or cloud.
 - Originals and Photos data are never modified, except that the user can move archived photos, or all photos of an event, to Recently Deleted, and add photos by dropping them on the window or importing them from a camera.
 - Albums have a page of covers instead of a line each in the sidebar; the user can pin some there. The preference `pins` keeps the number of a Phos album, and what Photos calls one of its own.

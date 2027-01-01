@@ -1,0 +1,123 @@
+namespace phos
+
+priv fn paste(mut s: State, move m: EditMsg) { tell(mut s, .Edit { do: move m }) }
+
+/// An edit in which nothing is as it was.
+priv fn all_changed() -> Edit {
+    let e = Edit.new()
+    for ix in 0..SETTINGS { e.p[ix] = if setting_default(ix) == setting_max(ix) { setting_min(ix) } else { setting_max(ix) } }
+    e.curve = [CurvePoint { x: 0.0, y: 0.1 }, CurvePoint { x: 1.0, y: 0.9 }]
+    e.crop = Crop { x: 0.1, y: 0.2, w: 0.5, h: 0.5 }
+    e.angle = 3.0
+    e.rot = 1
+    e.flip = true
+    e.preset = "Golden Hour"
+    e.strength = 60.0
+    e.look = .Some(Look { id: "film-portra-400", name: "Portra 400" })
+    e.repairs = [Repair { id: 7, x: 0.1, y: 0.1, w: 0.1, h: 0.1 }]
+    e
+}
+
+test "every setting belongs to a group, and every group has something" {
+    for ix in 0..SETTINGS {
+        // Named, so that the failure says which one `setting_group` lacks.
+        let without = if setting_group(ix) is .None { setting_key(ix) } else { "" }
+        assert without == ""
+    }
+    let e = all_changed()
+    for g in GROUPS { assert e.uses(g) && !Edit.new().uses(g) }
+}
+
+test "every other part of an edit is pasted too" {
+    provide { std.sys.SystemFs } {
+        // Blood can't list a struct's fields, so this reads them from the source.
+        let parts = std.text.split(std.text.split(std.sys.Fs.read_text("src/edit.blood")?, "pub struct Edit {")[1], "\n}")[0]
+        let paste = std.sys.Fs.read_text("src/paste.blood")?
+        let n: u64 = 0
+        let missing = ""
+        for line in std.text.lines(parts) {
+            let t = std.text.trim(line)
+            if !t.starts_with("pub ") { continue }
+            let name = t[4..t.len()].clone()
+            name = std.text.split(name, ":")[0].clone()
+            n += 1
+            if name != "repairs" && !std.text.contains(paste, "out.$name") { missing = name.clone() }
+        }
+        assert n >= 10 && missing == ""
+    }
+}
+
+test "groups change what they say and nothing else" {
+    let from = all_changed()
+    let plain = Edit.new()
+    for g in GROUPS {
+        let got = plain.with_groups(from, [g])
+        for ix in 0..SETTINGS { assert got.p[ix] == if setting_group(ix) == .Some(g) { from.p[ix] } else { plain.p[ix] } }
+        assert (got.curve == from.curve) == (g == .Curve) && (got.look == from.look) == (g == .Look)
+        let turned = g == .Shape
+        assert (got.crop == from.crop) == turned && (got.angle == 3.0) == turned && (got.rot == 1) == turned && got.flip == turned
+        assert got.preset.is_empty() && got.repairs.is_empty()
+    }
+    assert from.with_groups(plain, []) == from
+}
+
+test "all groups but the crop are what plain pasting does" {
+    let from = all_changed()
+    let mine = Edit { angle: -2.0, repairs: [Repair { id: 3, x: 0.5, y: 0.5, w: 0.1, h: 0.1 }], ..Edit.new() }
+    assert mine.with_groups(from, groups_at_first()) == mine.with_looks(from)
+    assert from.with_groups(mine, groups_at_first()) == from.with_looks(mine)
+    // With the crop too, only the repairs stay.
+    assert mine.with_groups(from, GROUPS) == Edit { repairs: mine.repairs.clone(), ..from.clone() }
+}
+
+test "what is ticked is remembered" {
+    assert groups_from("") == groups_at_first() && groups_text(groups_at_first()) == "crop"
+    for ticked in [GROUPS.to_vec(), [], [Group.Light, Group.Shape]] { assert groups_from(groups_text(ticked)) == ticked }
+    assert groups_from("nonsense") == GROUPS.to_vec()
+}
+
+test "the ticked edits go on all chosen photos at once, and come off at once" {
+    let s = photos_for_edit(4)
+    s.only(1)
+    paste(mut s, .PasteAsk)
+    assert s.dialog is .None  // nothing was copied
+    let edit = Edit.new()
+    edit.set(EXPOSURE, 1.0)
+    edit.set(TEMP, 30.0)
+    let _ = s.record([1], "x", [edit])
+    paste(mut s, .Copy)
+    let other = Edit.new()
+    other.set(TEMP, -50.0)
+    other.set(GRAIN, 20.0)
+    let _ = s.record([2], "x", [other.clone()])
+    s.only(2)
+    s.pick(3, .Toggle)
+    paste(mut s, .PasteAsk)
+    assert s.dialog is .PasteSome
+    paste(mut s, .PasteTickAll)
+    assert s.pasting.len() == GROUPS.len()
+    paste(mut s, .PasteTickAll)
+    paste(mut s, .PasteTicked)
+    assert s.dialog is .PasteSome && s.edit_of(2) == other  // nothing ticked, nothing done
+    paste(mut s, .PasteTick { ix: 0 })
+    s.todo = []
+    paste(mut s, .PasteTicked)
+    assert s.dialog is .None && s.todo.contains(.SavePrefs) && s.pasting == [Group.Light]
+    for k in [2u32, 3u32] { assert s.edit_of(k).p[EXPOSURE] == 1.0 }
+    assert s.edit_of(2).p[TEMP] == -50.0 && s.edit_of(2).p[GRAIN] == 20.0 && s.edit_of(3).p[TEMP] == 0.0 && s.edit_of(4) == Edit.new()
+    assert s.toast == "Pasted some edits to 2 photos"
+    tell(mut s, .UndoBatch)
+    assert s.edit_of(2) == other && s.edit_of(3) == Edit.new()
+    // In Edit it is one step in the history.
+    s.only(2)
+    tell(mut s, .Go { to: .Edit })
+    paste(mut s, .PasteAsk)
+    paste(mut s, .PasteTicked)
+    assert s.desk.edit.p[EXPOSURE] == 1.0 && s.desk.edit.p[GRAIN] == 20.0
+    // Plain pasting still takes everything.
+    paste(mut s, .Paste)
+    assert s.desk.edit.p[GRAIN] == 0.0 && s.desk.edit.p[TEMP] == 30.0
+    paste(mut s, .Crop)
+    paste(mut s, .PasteAsk)
+    assert s.dialog is .None
+}

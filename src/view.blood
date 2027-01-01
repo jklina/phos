@@ -164,6 +164,7 @@ priv fn marking_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'e' }, ui.Mods {}, .Go { to: .Edit })
     v.key(.Char { ch: 'd' }, ui.Mods {}, .Go { to: .Presets })
     v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Edit { do: .Paste })
+    v.key(.Char { ch: 'v' }, ui.Mods { cmd: true, shift: true }, .Edit { do: .PasteAsk })
     for n in 0u8..6u8 { v.key(.Char { ch: 48 + n.to_u32() }, ui.Mods {}, .Rate { n }) }
     v.key(.Char { ch: 'p' }, ui.Mods {}, .SetFlag { flag: .Pick })
     v.key(.Char { ch: 'x' }, ui.Mods {}, .SetFlag { flag: .Reject })
@@ -899,4 +900,5 @@ priv fn actions(s: State, mut v: ui.View<Msg>, one: bool) {
         button(mut v, "a", "Copy edits", ButtonLook { off: !one, fill: true }, .Edit { do: .Copy })
         button(mut v, "b", "Paste edits", ButtonLook { off: s.desk.clip is .None, fill: true }, .Edit { do: .Paste })
     }
+    button(mut v, "some", "Paste some edits…", ButtonLook { off: s.desk.clip is .None, fill: true }, .Edit { do: .PasteAsk })
 }

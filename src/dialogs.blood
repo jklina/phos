@@ -39,6 +39,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .Ai => ai_access(s, mut v)
                     .Updates => updates(s, mut v)
                     .Taken => camera_result(s, mut v)
+                    .PasteSome => paste_some(s, mut v)
                     .None => {}
                 }
             }
@@ -312,6 +313,35 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
+/// The groups of the copied edit, to tick.
+priv fn paste_some(s: State, mut v: ui.View<Msg>) {
+    let .Some(clip) = s.desk.clip.clone() else { return }
+    title(mut v, "Paste some edits")
+    note(mut v, "what", "What you tick replaces that part of the edit on ${photos_text(s.chosen().len())}. It is reset if you didn’t change it on the photo you copied.", MUTED)
+    v.col("groups", ui.Box { h: .Hug }) { mut v =>
+        for ix in 0..GROUPS.len() {
+            let on = s.pasting.contains(GROUPS[ix])
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: v.scope_id().index(ix) })
+            v.row_ix(ix, ui.Box { h: pt(30.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+                v.on_click(.Edit { do: .PasteTick { ix } })
+                tick_box(mut v, on)
+                words(mut v, GROUPS[ix].title(), 13.0, ui.FACE_REGULAR, TEXT)
+                v.space()
+                if on && !clip.uses(GROUPS[ix]) { words(mut v, "Resets", 13.0, ui.FACE_REGULAR, MUTED) }
+            }
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+    let go: Msg = .Edit { do: .PasteTicked }
+    v.key(.Enter, ui.Mods {}, go.clone())
+    v.row("ends", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "all", if s.pasting.len() == GROUPS.len() { "Untick all" } else { "Tick all" }, ButtonLook { plain: true }, .Edit { do: .PasteTickAll })
+        v.space()
+        button(mut v, "cancel", "Cancel", ButtonLook {}, .Ask { dialog: .None })
+        button(mut v, "ok", "Paste", ButtonLook { primary: true, off: s.pasting.is_empty() }, go)
+    }
+}
+
 /// Which version this is, the newer one if there is one, and whether to look for them.
 priv fn updates(s: State, mut v: ui.View<Msg>) {
     let u = s.update.stage
@@ -346,7 +376,7 @@ priv fn updates(s: State, mut v: ui.View<Msg>) {
 
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 21] = [
+    let rows: [(str, str); 22] = [
         ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Library: select more photos")
@@ -358,6 +388,7 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("\\", "Show the original")
         ("⌘Z / ⇧⌘Z", "Undo, redo")
         ("⌘C / ⌘V", "Copy and paste edits")
+        ("⇧⌘V", "Paste some edits")
         ("Double-click", "Open a photo in Edit")
         ("⌘A", "Select all shown")
         ("⌘F", "Search")

@@ -245,7 +245,7 @@ void sl_menu_bar(uint64_t on, uint64_t marks) {
         about.target = g_menus;
         [app insertItem:about atIndex:0];
         FILL(app, 1, {40, @"Check for Updates…"}, {0}, {37, @"AI Access…"}, {0});
-        FILL(edit, edit.numberOfItems, {0}, {26, @"Copy Edits"}, {27, @"Paste Edits"}, {28, @"Reset Edits"}, {0}, {8, @"Find", @"f", CMD});
+        FILL(edit, edit.numberOfItems, {0}, {26, @"Copy Edits"}, {27, @"Paste Edits"}, {41, @"Paste Some Edits…"}, {28, @"Reset Edits"}, {0}, {8, @"Find", @"f", CMD});
         FILL(view, 0, {4, @"Library", @"1", CMD}, {5, @"Edit", @"2", CMD}, {6, @"Presets", @"3", CMD}, {0},
              {7, @"Sidebar", @"s", CMD | OPT}, {9, @"Original"}, {10, @"Compare"}, {11, @"Zoom In", @"+", CMD}, {39, @"Zoom Out", @"-", CMD}, {0});
         FILL(add_menu(bar, 1, @"File"), 0, {1, @"Import Presets and Looks…", @"i", CMD}, {2, @"New Album…", @"n", CMD | SHIFT}, {0}, {3, @"Export…", @"e", CMD});

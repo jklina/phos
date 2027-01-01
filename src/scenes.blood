@@ -159,13 +159,16 @@ priv fn stage_edit(mut s: State, scene: str) {
         step(mut s, .Settle { ix: RAYS_SHADOWS, to: 50.0 })
         return
     }
-    if scene == "editdepth" || scene == "editdepthlibrary" {
+    if scene.starts_with("editdepth") {
         s.desk.folds = [false, false, false, false, false, false, true, false, false, false, false, false]
         step(mut s, .Settle { ix: NEAR_LIGHT, to: 40.0 })
         step(mut s, .Settle { ix: NEAR_WARMTH, to: 40.0 })
         step(mut s, .Settle { ix: FAR_LIGHT, to: -70.0 })
         step(mut s, .Settle { ix: FAR_WARMTH, to: -30.0 })
-        if scene == "editdepth" { step(mut s, .Compare) } else {
+        if scene == "editdepth" { step(mut s, .Compare) } else if scene == "editdepthpaste" {
+            step(mut s, .Copy)
+            step(mut s, .PasteAsk)
+        } else {
             step(mut s, .Copy)
             on(mut s, .Go { to: .Library }, mut cmds)
             s.pick(s.shown[0], .Range)

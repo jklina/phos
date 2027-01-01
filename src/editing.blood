@@ -164,6 +164,11 @@ pub enum EditMsg {
     LookAmount { to: f64, last: bool }
     Copy
     Paste
+    /// Asks which edits to paste, ticks one group or all of them, and pastes those.
+    PasteAsk
+    PasteTick { ix: u64 }
+    PasteTickAll
+    PasteTicked
     Reset
 }
 
@@ -1224,6 +1229,10 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Copy => s.copy_edits(mut cmds)
         .Paste => if !s.cropping() { s.paste_edits(mut cmds) }
+        .PasteAsk => if s.can_paste() { s.open_dialog(.PasteSome, mut cmds) }
+        .PasteTick { ix } => s.tick_group(ix)
+        .PasteTickAll => s.tick_groups()
+        .PasteTicked => s.paste_some(mut cmds)
         .Reset => {
             if s.cropping() || s.desk.key == 0 { return }
             s.batch([s.desk.key], "Reset", [Edit.new()], "Edits removed", mut cmds)
