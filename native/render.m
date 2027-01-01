@@ -59,6 +59,7 @@ struct Job {
     float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed, rays_shadows;
     float hdr;
     float mid_hue, mid_amt, all_hue, all_amt;
+    float fade;
     float look_amount;
     uint look;
     uint mended;
@@ -401,6 +402,8 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     c = j.contrast > 0 ? mix(c, c * c * (3 - 2 * c), j.contrast) : mix(c, .5 + (c - .5) * .55, -j.contrast);
     // 13. Curve
     c = float3(curve_at(curve, c.r), curve_at(curve + 1024, c.g), curve_at(curve + 2048, c.b));
+    // 13b. Fade
+    c += j.fade * (.16 * (1 - c) * (1 - c) - .05 * c * c);
     // 14. Color mixer
     float3 h = hsv(c), shift = 0;
     float deg = h.x * 360;

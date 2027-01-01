@@ -470,6 +470,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                 match i {
                     0 => {
                         for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
+                        adjust(s, mut v, FADE, w)
                         if s.desk.hdr { adjust(s, mut v, HDR, w) }
                     }
                     1 => for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }

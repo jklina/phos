@@ -30,7 +30,7 @@ A RAW file comes in with values up to about 1.2, where other photos end at 1. St
 | `contrast` `highlights` `shadows` `whites` `blacks` | −100 to 100 | 0 |
 | `temp` `tint` `vibrance` `saturation` | −100 to 100 | 0 |
 | `clarity` `dehaze` `vignette` | −100 to 100 | 0 |
-| `sharpen` `noise` `grain` | 0 to 100 | 0 |
+| `sharpen` `noise` `grain` `fade` | 0 to 100 | 0 |
 | `shAmt` `hiAmt` `midAmt` `allAmt` | 0 to 100 | 0 |
 | `shHue`, `hiHue`, `midHue`, `allHue` | 0 to 360 | 220, 45, 30, 45 |
 | `m0h` `m0s` `m0l` … `m7l` | −100 to 100 | 0 |
@@ -56,6 +56,7 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 11. **Soft highlight edge**, only when exposure is above 0 and only where `c ≥ .8`: `c = mix(c, 1 − .2·e^(−5(c−.8)), min(exposure, 1))`. Clip to 0–1.
 12. **Contrast.** Positive: `mix(c, c²(3−2c), contrast)`. Negative: `mix(c, .5 + .55(c−.5), −contrast)`
 13. **Curves.** First `curve`, the same for R, G and B, then `red`, `green` and `blue`, each for its color only. Each is a monotone cubic through the points, flat beyond the ends. Slopes are harmonic means of neighboring segments, 0 where the direction changes. See `curve_table` in `src/edit.blood`; `Edit.curves` puts the two together, so the shader gets one table of 1024 steps for each color.
+    - **Fade** comes right after it. It is not in the mockup: `c += fade · (.16(1−c)² − .05c²)`, which lifts black to .16 and lowers white to .95.
 14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S.
 15. **Vibrance, saturation.** With `g = lum(c)` and `s` the HSV saturation, both taken once here: `c = mix(g, c, 1 + .9·vibrance·(1−s))`, then `c = mix(g, c, 1 + saturation)`
 16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. Then, not in the mockup, midtones: `c += (color(midHue) − .5) · .28·midAmt · ss(0, .5, g)·(1 − ss(.5, 1, g))`, and everything: `c += (color(allHue) − .5) · .24·allAmt`. `color` is the fully saturated hue.

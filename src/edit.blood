@@ -61,7 +61,9 @@ pub const MIDTONE_HUE: u64 = 68
 pub const MIDTONE_AMOUNT: u64 = 69
 pub const OVERALL_HUE: u64 = 70
 pub const OVERALL_AMOUNT: u64 = 71
-pub const SETTINGS: u64 = 72
+/// Lifts the blacks and softens contrast, like an old print.
+pub const FADE: u64 = 72
+pub const SETTINGS: u64 = 73
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -76,7 +78,7 @@ pub fn setting_key(ix: u64) -> str {
         50 => "fog", 51 => "fogStart", 52 => "lamp", 53 => "lampWarm", 54 => "lampSpread", 55 => "lampDepth", 56 => "lampX", 57 => "lampY"
         58 => "cloud", 59 => "cloudHeight"
         60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows", 67 => "hdr"
-        68 => "midHue", 69 => "midAmt", 70 => "allHue", 71 => "allAmt"
+        68 => "midHue", 69 => "midAmt", 70 => "allHue", 71 => "allAmt", 72 => "fade"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -341,7 +343,7 @@ pub fn setting_label(ix: u64) -> str {
         50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
         58 => "Low clouds", 59 => "Cloud height"
         60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows", 67 => "HDR"
-        68 => "Midtone color", 69 => "Midtone amount", 70 => "Overall color", 71 => "Overall amount"
+        68 => "Midtone color", 69 => "Midtone amount", 70 => "Overall color", 71 => "Overall amount", 72 => "Fade"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }

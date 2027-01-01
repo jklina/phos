@@ -143,7 +143,7 @@ uint32_t sl_text_take(uint32_t ask, float *out, uint64_t cap);  // 0 when it cou
 
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
-    float v[72];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float v[73];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
     uint32_t mended;     // 1: with the patches of sl_image_mend
