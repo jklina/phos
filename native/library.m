@@ -756,17 +756,19 @@ CGImageRef sl_item_picture(SLItem *it, uint32_t edge) {
 static _Atomic uint64_t g_turn;  // counts sl_photo_open and _close; older results are dropped
 static _Atomic int32_t g_full = PHInvalidImageRequestID;
 
-static void hand_over(uint32_t key, uint64_t turn, uint32_t image, BOOL rough) {
+static void hand_over(uint32_t key, uint64_t turn, uint32_t image, BOOL rough, BOOL raw) {
     if (image && atomic_load(&g_turn) == turn)
-        sl_push_event((sl_event){.kind = SL_EV_PHOTO, .status = key, .count = image, .total = rough});
+        sl_push_event((sl_event){.kind = SL_EV_PHOTO, .status = key, .count = image, .total = (rough ? SL_PHOTO_ROUGH : 0) | (raw ? SL_PHOTO_RAW : 0)});
     else if (image) sl_image_drop(image);
     else if (!rough && atomic_load(&g_turn) == turn) sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key});
 }
 
-static void decode(uint32_t key, uint64_t turn, uint32_t edge, CGImageSourceRef src) {
+static void decode(uint32_t key, uint64_t turn, uint32_t edge, BOOL camera, BOOL has_raw, NSData *file) {
     @autoreleasepool {
-        if (atomic_load(&g_turn) == turn) hand_over(key, turn, src ? sl_image_load(src, edge, NULL) : 0, NO);
-        if (src) CFRelease(src);
+        if (atomic_load(&g_turn) != turn) return;
+        sl_loaded got = {0};
+        uint32_t image = sl_image_load(file, edge, camera, &got);
+        hand_over(key, turn, image, NO, got.raw || has_raw);
     }
 }
 
@@ -782,13 +784,31 @@ static void ask_rough(SLItem *it, uint64_t turn, int k) {
         contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
         if (atomic_load(&g_turn) != turn) return;
         if (!img) { ask_rough(it, turn, k + 1); return; }
-        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), YES); });
+        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), YES, NO); });
     }];
 }
 
-static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL network) {
+BOOL sl_has_raw(SLItem *it) {
+    // Of a photo edited in Photos, only the picture Photos made shows those edits.
+    if (!it->asset || it->asset.hasAdjustments) return NO;
+    for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:it->asset]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"  // its replacement needs macOS 26
+        NSString *kind = r.uniformTypeIdentifier;
+#pragma clang diagnostic pop
+        if ((r.type != PHAssetResourceTypePhoto && r.type != PHAssetResourceTypeAlternatePhoto)
+            || ![[UTType typeWithIdentifier:kind] conformsToType:UTTypeRAWImage]) continue;
+        // A camera set to another shape, like 16:9, crops only the JPEG next to it. Crops and repairs wouldn't fit both.
+        double a = MAX(r.pixelWidth, r.pixelHeight), b = MIN(r.pixelWidth, r.pixelHeight), c = MAX(it->w, it->h), d = MIN(it->w, it->h);
+        return b < 1 || d < 1 || fabs(a / b - c / d) < .02 * c / d;
+    }
+    return NO;
+}
+
+static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL camera, BOOL network) {
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
-    ro.version = PHImageRequestOptionsVersionCurrent;
+    BOOL has_raw = sl_has_raw(it);
+    ro.version = has_raw && !camera ? PHImageRequestOptionsVersionOriginal : PHImageRequestOptionsVersionCurrent;
     ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
     ro.networkAccessAllowed = network;  // the user opened this photo, and it may be only in iCloud
     if (network) ro.progressHandler = ^(double p, NSError *e, BOOL *stop, NSDictionary *info) {
@@ -799,13 +819,13 @@ static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL network) {
         resultHandler:^(NSData *data, NSString *uti, CGImagePropertyOrientation o, NSDictionary *info) {
         if (atomic_load(&g_turn) != turn) return;
         if (data) {
-            dispatch_async(g_pix_q, ^{ decode(it->key, turn, edge, CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL)); });
+            dispatch_async(g_pix_q, ^{ decode(it->key, turn, edge, camera, has_raw, data); });
         } else if (network) {
             sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = it->key});
         } else {
             sl_push_event((sl_event){.kind = SL_EV_PROGRESS, .status = it->key});
             ask_rough(it, turn, 0);
-            ask_full(it, turn, edge, YES);
+            ask_full(it, turn, edge, camera, YES);
         }
     }];
     if (atomic_load(&g_turn) == turn) atomic_store(&g_full, rid);
@@ -817,16 +837,16 @@ void sl_photo_close(void) {
     if (rid != PHInvalidImageRequestID) @autoreleasepool { [PHImageManager.defaultManager cancelImageRequest:rid]; }
 }
 
-void sl_photo_open(uint32_t key, uint32_t long_edge) {
+void sl_photo_open(uint32_t key, uint32_t long_edge, uint32_t camera) {
     setup();
     sl_photo_close();
     uint64_t turn = atomic_load(&g_turn);
     SLItem *it = sl_item(key);
     if (!it) { sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key}); return; }
     @autoreleasepool {
-        if (!it->path) { ask_full(it, turn, long_edge, NO); return; }
+        if (!it->path) { ask_full(it, turn, long_edge, camera, NO); return; }
         dispatch_async(g_pix_q, ^{
-            decode(key, turn, long_edge, CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL));
+            decode(key, turn, long_edge, camera, NO, [NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil]);
         });
     }
 }
@@ -861,9 +881,8 @@ void sl_peek(uint32_t key, uint32_t long_edge) {
     @autoreleasepool {
         if (!it->path) { ask_peek(it, long_edge, -1); return; }
         dispatch_async(g_pix_q, ^{ @autoreleasepool {
-            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL);
-            peeked(key, src ? sl_image_load(src, long_edge, NULL) : 0, NO);
-            if (src) CFRelease(src);
+            // As PhotoKit would answer.
+            peeked(key, sl_image_load([NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil], long_edge, YES, NULL), NO);
         } });
     }
 }

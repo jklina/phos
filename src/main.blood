@@ -870,9 +870,9 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .ChooseFolder => choose_folder(mut s)
             .ExportOpen { key } => {
                 s.out.name = photo_name(key)
-                s.out.run = Native.export_open(key, 1)
+                s.out.run = Native.export_open(key, 1, if s.edit_of(key).camera { 1 } else { 0 })
             }
-            .ProofOpen { key } => s.out.proof.run = Native.export_open(key, 0)
+            .ProofOpen { key } => s.out.proof.run = Native.export_open(key, 0, if s.edit_of(key).camera { 1 } else { 0 })
             .ProofMake => proof_make(mut s, mut d, mut l)
             .ExportSave { image, w, h } => export_save(mut s, mut d, mut l, image, w, h)
             .ExportStop => Native.export_stop(0)
@@ -885,10 +885,11 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 try { ui.desktop.reveal_file(path)? } catch { e => log("reveal: $e") }
             }
             .OpenPhoto { key } => {
-                Native.photo_open(key, OPEN_EDGE)
+                Native.photo_open(key, OPEN_EDGE, if s.desk.camera { 1 } else { 0 })
                 s.set_steps([])
                 d.with { mut st => try { recall_steps(mut s, mut st, key)? } catch { e => log("history: $e") } }
             }
+            .ReopenPhoto { key } => if key == s.desk.key { Native.photo_open(key, OPEN_EDGE, if s.desk.camera { 1 } else { 0 }) }
             .ClosePhoto => {
                 Native.photo_close()
                 Native.repair_rest()

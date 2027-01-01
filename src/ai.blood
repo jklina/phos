@@ -512,7 +512,7 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     for k in keys {
         let e = s.edit_of(k)
         // The user made the repairs by hand, and an app can't make them again.
-        if reset { e = Edit { repairs: e.repairs.clone(), ..Edit.new() } }
+        if reset { e = Edit { repairs: e.repairs.clone(), camera: e.camera, ..Edit.new() } }
         if preset is .Some(i) { e = e.applied(s.presets[i], strength) }
         for (ix, to) in sets { e.set(ix, to) }
         if curve is .Some(c) { e.curve = c.clone() }

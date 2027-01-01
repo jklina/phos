@@ -85,7 +85,7 @@ test "an export makes its own depth map" {
         let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let run = Native.export_open(999, 1)
+        let run = Native.export_open(999, 1, 0)
         let e = Edit.new()
         for name in ["plain", "dark"] {
             let image = Native.image_put(field_scene(480, 360), 480, 360)

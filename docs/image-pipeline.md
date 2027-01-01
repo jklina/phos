@@ -18,7 +18,9 @@ An edit is a small record. The photo itself is never changed.
 }
 ```
 
-`crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `look` can be null, and `repairs` is left out when there are none; `patch` is a number in the database's `patch` table, the rest is where it lies on the photo before turning and cropping. Store a version number with each saved edit so formulas can change later without altering old photos.
+`crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `look` can be null, and `repairs` is left out when there are none; `patch` is a number in the database's `patch` table, the rest is where it lies on the photo before turning and cropping. `camera` is true when the edit of a RAW file starts from the camera's own picture; left out otherwise, except that edits of version 1 all have it. Store a version number with each saved edit so formulas can change later without altering old photos.
+
+A RAW file comes in with values up to about 1.2, where other photos end at 1. Step 11 bends .8 to 1.2 into .8 to 1 for those, so what is brighter than white is still there for the steps before it.
 
 | Setting | Range | Default |
 |---|---|---|

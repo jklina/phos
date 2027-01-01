@@ -9,9 +9,10 @@
 
 uint32_t sl_image_adopt(CGImageRef img);  // an upright picture
 
-typedef struct { uint32_t w, h, smaller; } sl_loaded;
-// The photo in src, upright and at most edge pixels long.
-uint32_t sl_image_load(CGImageSourceRef src, uint32_t edge, sl_loaded *out);
+typedef struct { uint32_t w, h, smaller, raw; } sl_loaded;  // raw: 1 for a RAW file, whichever picture was taken
+// The photo in file, upright and at most edge pixels long. Of a RAW file: developed from it, or with camera the
+// picture ImageIO gives, mostly the one the camera put in it.
+uint32_t sl_image_load(NSData *file, uint32_t edge, BOOL camera, sl_loaded *out);
 
 // For repair.m. The photo with its patches, and part of one (in its pixels) as w by h RGBA, 0-1, yours to free.
 id sl_image_texture(uint32_t image, uint32_t *w, uint32_t *h);

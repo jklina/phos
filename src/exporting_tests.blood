@@ -299,7 +299,7 @@ test "a file that exists is never replaced, and a folder that's gone is an error
         let dir = std.r#test.TempDir.path(tmp)
         std.sys.Fs.write("$dir/lake.jpg", std.bytes.of_str("mine"))?
         // No such photo, but it gives a number to save under.
-        let run = Native.export_open(999, 1)
+        let run = Native.export_open(999, 1, 0)
         assert wait_for(run).total == 1
         assert save_flat(run, dir, "lake", FileFormat {}).kind == EV_EXPORT_SAVED
         assert save_flat(run, dir, "lake", FileFormat {}).kind == EV_EXPORT_SAVED
@@ -318,7 +318,7 @@ test "every format is saved with the size and date, and lossless is exact" {
         let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let run = Native.export_open(997, 1)
+        let run = Native.export_open(997, 1, 0)
         assert wait_for(run).total == 1
         let e = Edit.new()
         let px = detail_picture(301, 200)
@@ -346,7 +346,7 @@ priv fn wait_proof(run: u32) -> (u64, u64, u32) needs { Native, std.sys.Clock } 
 test "the preview shows each file as it opens, and says how large all are" {
     provide { std.sys.Clock.Live, Native } {
         let _ = Native.init()
-        let run = Native.export_open(996, 0)
+        let run = Native.export_open(996, 0, 0)
         assert wait_for(run).total == 1
         let e = Edit.new()
         let px = detail_picture(301, 200)

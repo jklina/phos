@@ -139,6 +139,9 @@ pub struct Edit {
     pub look: Option<Look> = .None
     /// In the order they were made. They belong to this photo, like its crop.
     pub repairs: Vec<Repair> = []
+    /// Of a RAW file: starts from the picture the camera made, not from what its sensor saw. Edits from
+    /// before version 2 all do, and nothing looks at it for other files.
+    pub camera: bool = false
 }
 
 pub fn Edit.new() -> Edit {
@@ -161,7 +164,7 @@ pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
 pub fn Edit.is_plain(e: Edit) -> bool {
     let plain = Edit.new()
     e.p == plain.p && e.curve == plain.curve && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip
-        && e.look is .None && e.repairs.is_empty()
+        && e.look is .None && e.repairs.is_empty() && !e.camera
 }
 
 /// Whether drawing it takes a depth map.
@@ -323,7 +326,7 @@ pub fn number(v: f64) -> str {
 // ---- saving ----
 
 /// Raise this when a formula changes, so older edits can be told apart.
-pub const EDIT_VERSION: u64 = 1
+pub const EDIT_VERSION: u64 = 2
 
 /// The edit as JSON, in the form `docs/image-pipeline.md` shows. Settings at their default are left out.
 pub fn Edit.to_text(e: Edit) -> str {
@@ -347,7 +350,7 @@ pub fn Edit.to_text(e: Edit) -> str {
         repairs.push("{\"patch\":${r.id},\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}")
     }
     let crop = "{\"x\":${e.crop.x},\"y\":${e.crop.y},\"w\":${e.crop.w},\"h\":${e.crop.h}}"
-    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip},\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}}"
+    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip},\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}${if e.camera { ",\"camera\":true" } else { "" }}}"
 }
 
 /// Reads `to_text` back. Unknown settings are skipped and values are held to their ranges.
@@ -368,6 +371,7 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
     e.angle = std.f64.clamp(doc.f64_or("angle", 0.0)?, -ANGLE_MAX, ANGLE_MAX)
     e.rot = (doc.u64_or("rot", 0)? % 4).to_u32()
     e.flip = doc.bool_or("flip", false)?
+    e.camera = doc.bool_or("camera", doc.u64_or("v", 1)? < 2)?
     e.preset = doc.str_or("preset", "")?
     e.strength = doc.f64_or("strength", 100.0)?
     if doc.opt_field("look")? is .Some(l) && !(l.kind()? is .Null) {
@@ -384,9 +388,9 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
 
 // ---- parts that go together ----
 
-/// `e` with everything but crop, straighten, rotate, flip and repairs taken from `from`.
+/// `e` with everything but crop, straighten, rotate, flip, repairs and what a RAW file starts from taken from `from`.
 pub fn Edit.with_looks(e: Edit, from: Edit) -> Edit {
-    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, repairs: e.repairs.clone(), ..from.clone() }
+    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, repairs: e.repairs.clone(), camera: e.camera, ..from.clone() }
 }
 
 /// Only the crop, straighten, rotate and flip of `e`: the photo without adjustments and repairs.

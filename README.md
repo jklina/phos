@@ -19,6 +19,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Events.** Photos are grouped by when and where they were taken, and named after the place, the date and what they show. Rename, merge or divide them as you like, or pick photos and make your own.
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
 - **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
+- **RAW files.** Edits start from what the sensor saw, so blown-out highlights can come back. One click switches to the camera's own picture.
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
 - **Presets.** 16 are built in, and you can import Lightroom `.xmp` presets and `.cube` looks.

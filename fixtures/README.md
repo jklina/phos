@@ -8,6 +8,7 @@ All made for this project; no real photos, commercial LUTs or presets.
 | `color-expected.json` | 76 edits applied to 15 flat colors, with the mockup's exact output |
 | `detail-expected.json` | The mockup's output for a textured picture: the detail steps and geometry |
 | `import-expected.json` | What importing each file below should give |
+| `raw/` | `steps.dng`, a RAW file with known steps of light up to two stops above white, and `make.py`, which makes it. macOS doesn't open one much smaller |
 | `luts/` | Good `.cube` files, and `bad-*` ones that must be refused |
 | `lightroom/` | Good `.xmp` files, and `bad-*` ones that must be refused |
 

@@ -45,6 +45,9 @@ pub struct Desk {
     /// The picture for the image engine, 0 until it's loaded; `rough` while a sharper one is coming.
     pub image: u32 = 0
     pub rough: bool = false
+    /// It is a RAW file, and which of its pictures was asked for: see `Edit.camera`.
+    pub raw: bool = false
+    pub camera: bool = false
     /// Percent of the original downloaded from iCloud.
     pub percent: Option<u64> = .None
     pub failed: bool = false
@@ -117,6 +120,8 @@ pub enum EditMsg {
     Type { ix: u64, text: str }
     Typed
     Fold { ix: u64 }
+    /// Starts a RAW file from its own data, or from the camera's picture.
+    Source
     Mix { ix: u64 }
     Undo
     Redo
@@ -204,6 +209,11 @@ priv fn State.has_step(s: State, at: u64, later: bool) -> bool {
 /// for Done and becomes one step.
 priv fn State.commit(mut s: State, label: str) {
     if s.cropping() || s.desk.key == 0 { return }
+    // For a photo that isn't a RAW file, only this would be left of an older edit that was put back.
+    if !s.desk.raw && s.desk.image != 0 && !s.desk.rough {
+        let rest = Edit { camera: false, ..s.desk.edit.clone() }
+        if rest.is_plain() { s.desk.edit = move rest }
+    }
     let edit = s.desk.edit.clone()
     let _ = s.record([s.desk.key], label, [edit])
 }
@@ -312,6 +322,7 @@ pub fn State.follow(mut s: State) {
     if s.screen is .Presets { s.lay_shelf() }
     if want == s.desk.key {
         if want == 0 { s.screen = .Library }
+        s.take_source()
         return
     }
     s.wrap_up()
@@ -333,6 +344,8 @@ pub fn State.follow(mut s: State) {
     s.desk.before = ui.ImageId.none()
     s.desk.key = want
     s.desk.edit = s.edit_of(want)
+    s.desk.raw = false
+    s.desk.camera = s.desk.edit.camera
     if want == 0 {
         s.todo.push(.ClosePhoto)
         s.screen = .Library
@@ -340,6 +353,15 @@ pub fn State.follow(mut s: State) {
     }
     s.todo.push(.OpenPhoto { key: want })
     s.film_reveal()
+}
+
+/// Loads the other picture of a RAW file when the edit starts from that one now: after the switch, undo, or an AI app.
+priv fn State.take_source(mut s: State) {
+    if !s.desk.raw || s.desk.edit.camera == s.desk.camera { return }
+    s.desk.camera = s.desk.edit.camera
+    // The one there stays until the other comes.
+    s.desk.rough = true
+    s.todo.push(.ReopenPhoto { key: s.desk.key })
 }
 
 /// Finishes whatever is half done, so that it's saved: a typed number, a crop, a drag.
@@ -1111,6 +1133,11 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Typed => {}
         .Fold { ix } => s.desk.folds[ix] = !s.desk.folds[ix]
+        .Source => {
+            if !s.desk.raw || s.cropping() || s.desk.fixing != 0 { return }
+            s.desk.edit.camera = !s.desk.edit.camera
+            s.commit(if s.desk.edit.camera { "Use camera picture" } else { "Use RAW file" })
+        }
         .Mix { ix } => s.desk.mix = std.num.min(ix, 7)
         .Undo => if s.can_undo() { s.jump(s.step_at() - 1) }
         .Redo => if s.can_redo() { s.jump(s.step_at() + 1) }

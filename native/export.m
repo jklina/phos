@@ -42,7 +42,8 @@ static NSDictionary *taken(NSDictionary *from, NSDate *date) {
     return when ? @{(id)kCGImagePropertyExifDictionary: exif} : @{};
 }
 
-static void decode(uint32_t run, SLItem *it, CGImageSourceRef src) {
+static void decode(uint32_t run, SLItem *it, BOOL camera, NSData *file) {
+    CGImageSourceRef src = file ? CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL) : NULL;
     uint32_t image = 0;
     sl_loaded got = {0};
     if (src && live(run)) {
@@ -50,7 +51,7 @@ static void decode(uint32_t run, SLItem *it, CGImageSourceRef src) {
         pthread_mutex_lock(&g_writing);
         if (live(run)) g_taken = date;
         pthread_mutex_unlock(&g_writing);
-        image = sl_image_load(src, MAX_SIDE, &got);
+        image = sl_image_load(file, MAX_SIDE, camera, &got);
     }
     if (src) CFRelease(src);
     if (image && live(run)) sl_push_event((sl_event){.kind = SL_EV_EXPORT_READY, .status = run, .count = image,
@@ -66,9 +67,9 @@ static NSDictionary *date_now(void) {
     return date;
 }
 
-static void ask(uint32_t run, SLItem *it) {
+static void ask(uint32_t run, SLItem *it, BOOL camera) {
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
-    ro.version = PHImageRequestOptionsVersionCurrent;
+    ro.version = !camera && sl_has_raw(it) ? PHImageRequestOptionsVersionOriginal : PHImageRequestOptionsVersionCurrent;
     ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
     ro.networkAccessAllowed = YES;  // the user is exporting this photo, and it may be only in iCloud
     ro.progressHandler = ^(double p, NSError *e, BOOL *stop, NSDictionary *info) {
@@ -79,7 +80,7 @@ static void ask(uint32_t run, SLItem *it) {
         resultHandler:^(NSData *data, NSString *uti, CGImagePropertyOrientation o, NSDictionary *info) {
         if (!data) { failed(run, SL_NO_ORIGINAL); return; }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            @autoreleasepool { decode(run, it, CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL)); }
+            @autoreleasepool { decode(run, it, camera, data); }
         });
     }];
     if (live(run)) atomic_store(&g_request, rid);
@@ -112,7 +113,7 @@ static void forget(void) {
     for (int i = 0; i < SL_FORMATS; i++) { g_made[i].name = nil; g_made[i].file = nil; }
 }
 
-uint32_t sl_export_open(uint32_t key, uint32_t awake) {
+uint32_t sl_export_open(uint32_t key, uint32_t awake, uint32_t camera) {
     @autoreleasepool {
         give_up();
         dispatch_async(trying(), ^{ forget(); });
@@ -120,9 +121,9 @@ uint32_t sl_export_open(uint32_t key, uint32_t awake) {
         if (awake && !g_awake) g_awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Exporting photos"];
         SLItem *it = sl_item(key);
         if (!it) failed(run, SL_NO_PHOTO);
-        else if (!it->path) ask(run, it);
+        else if (!it->path) ask(run, it, camera);
         else dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            @autoreleasepool { decode(run, it, CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:it->path], NULL)); }
+            @autoreleasepool { decode(run, it, camera, [NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil]); }
         });
         return run;
     }
@@ -204,9 +205,7 @@ static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void))
         uint32_t image = 0;
         if (!i && !stale()) {
             // Opened again as any app would, so what shows is what the file has.
-            CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL);
-            image = src ? sl_image_load(src, MAX_SIDE, NULL) : 0;
-            if (src) CFRelease(src);
+            image = sl_image_load(file, MAX_SIDE, YES, NULL);
         }
         tell(run, turn, kind, image, g_made[kind].size);
     }

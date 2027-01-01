@@ -1,0 +1,81 @@
+namespace phos
+
+priv const STEPS: str = "fixtures/raw/steps.dng"
+
+/// Brightness of the sixteen gray columns of the test file, 0-255, left to right.
+priv fn grays(e: Edit, camera: bool) -> Vec<u32> needs { Native } {
+    let image = Native.image_file(std.bytes.of_str(STEPS), 4096, if camera { 1 } else { 0 })
+    if image == 0 { return [] }
+    let px = develop(image, e.recipe(e.geometry(192, 128, false), 0), curve_table(e.curve, CURVE_STEPS), 192, 128, Tile { x: 0, y: 0, w: 192, h: 128 })
+    Native.image_drop(image)
+    [px[(16 * 192 + i * 12 + 6) * 4 + 1].to_u32() for i in 0u64..16]
+}
+
+test "a RAW file looks as macOS shows it, until something is changed" {
+    provide { Native } {
+        let raw = grays(Edit.new(), false)
+        let camera = grays(Edit.new(), true)
+        assert raw.len() == 16 && camera.len() == 16
+        for i in 0u64..16 { assert std.num.max(raw[i], camera[i]) - std.num.min(raw[i], camera[i]) <= 8 }
+        assert raw[15] >= 250 && raw[11] < raw[12] && raw[12] < raw[13]
+    }
+}
+
+test "darkening a RAW file brings back what was brighter than white" {
+    provide { Native } {
+        let e = Edit.new()
+        e.set(HIGHLIGHTS, -100.0)
+        let raw = grays(e, false)
+        let camera = grays(e, true)
+        // Between white and two stops above it more is left to see.
+        assert raw[13] - raw[11] > camera[13] - camera[11]
+    }
+}
+
+test "older edits keep the picture they were made on, and that is kept with the edit" {
+    let old = Edit.from_text("{\"v\":1,\"p\":{\"contrast\":20},\"curve\":[[0,0],[1,1]],\"crop\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}}")?
+    assert old.camera && Edit.from_text(old.to_text())? == old
+    assert !Edit.new().camera && Edit.from_text(Edit.new().to_text())? == Edit.new()
+    // A copied edit leaves that to the photo it lands on.
+    assert !Edit.new().with_looks(old).camera && old.with_looks(Edit.new()).camera
+    assert !(Edit { camera: true, ..Edit.new() }).is_plain()
+}
+
+priv fn opened(raw: bool) -> State {
+    let s = State { access: .Allowed }
+    s.set_library([Asset { key: 1, w: 1500, h: 1000 }], [])
+    tell(mut s, .OpenIn { key: 1 })
+    s.follow()
+    s.set_steps([])
+    s.apply(NativeEvent { kind: EV_PHOTO, status: 1, count: 9, total: if raw { PHOTO_RAW } else { 0 } })
+    s.todo.clear()
+    s
+}
+
+test "the switch loads the other picture, and so does undo" {
+    let s = opened(true)
+    assert s.desk.raw && !s.desk.camera
+    tell(mut s, .Edit { do: .Source })
+    s.follow()
+    assert s.desk.edit.camera && s.desk.camera && s.desk.rough && s.todo.contains(Todo.ReopenPhoto { key: 1 }) && s.is_edited(1)
+    s.todo.clear()
+    s.apply(NativeEvent { kind: EV_PHOTO, status: 1, count: 10, total: PHOTO_RAW })
+    assert s.desk.image == 10 && !s.desk.rough && s.todo.contains(Todo.DropImage { image: 9 })
+    s.todo.clear()
+    tell(mut s, .Edit { do: .Undo })
+    s.follow()
+    assert !s.desk.camera && s.todo.contains(Todo.ReopenPhoto { key: 1 }) && !s.is_edited(1)
+}
+
+test "other photos have no such switch, and an older edit put back leaves nothing" {
+    let s = opened(false)
+    tell(mut s, .Edit { do: .Source })
+    assert !s.desk.edit.camera
+    s.desk.edit = Edit { camera: true, ..Edit.new() }
+    s.desk.edit.set(EXPOSURE, 1.0)
+    tell(mut s, .Edit { do: .Settle { ix: EXPOSURE, to: 1.0 } })
+    assert s.is_edited(1)
+    s.desk.edit.camera = true
+    tell(mut s, .Edit { do: .Settle { ix: EXPOSURE, to: 0.0 } })
+    assert !s.is_edited(1)
+}

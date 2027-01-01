@@ -11,7 +11,7 @@ enum {
     SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date
     SL_EV_NAMES = 5,     // count: names read; status 1 when all are, and sl_names_order works
     SL_EV_THUMBS = 6,    // sl_thumb_next has something
-    SL_EV_PHOTO = 7,     // status: key; count: the image, yours to drop; total 1: a sharper one follows
+    SL_EV_PHOTO = 7,     // status: key; count: the image, yours to drop; total: SL_PHOTO_*
     SL_EV_PROGRESS = 8,  // status: key; count: percent of the original downloaded from iCloud
     SL_EV_FAILED = 9,    // status: key; the photo couldn't be opened
     SL_EV_DROP = 10,     // status 1: files are being dragged over the window; 0: they left
@@ -47,6 +47,7 @@ enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 
 
 enum { SL_NO_PHOTO = 1, SL_NO_ORIGINAL = 2, SL_NO_PICTURE = 3, SL_NO_SPACE = 4, SL_NO_PERMISSION = 5, SL_NO_FOLDER = 6, SL_NO_WRITE = 7 };
 
+enum { SL_PHOTO_ROUGH = 1, SL_PHOTO_RAW = 2 };  // a sharper one follows; it is a RAW file
 typedef struct { uint32_t kind, status; uint64_t count, total; } sl_event;
 
 int32_t  sl_init(void);                       // read end of the wake pipe, or -1
@@ -92,7 +93,8 @@ uint64_t sl_thumb_take(uint8_t *out, uint64_t cap);         // its RGBA pixels; 
 
 // Opens one photo for editing, long_edge pixels at most, and stops opening the one before. The
 // original is downloaded when it is only in iCloud. Results come as SL_EV_PHOTO.
-void     sl_photo_open(uint32_t key, uint32_t long_edge);
+// camera: of a RAW file, take the picture the camera made.
+void     sl_photo_open(uint32_t key, uint32_t long_edge, uint32_t camera);
 void     sl_photo_close(void);
 // The one call that changes the Photos library. macOS asks the user first, every time, and Photos keeps
 // the photos in Recently Deleted. Ends with SL_EV_DELETED. Stock photos only leave the pretend library.
@@ -150,6 +152,8 @@ typedef struct {
 typedef struct { uint32_t x, y, w, h; } sl_part;
 
 uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);  // sRGB, upright
+// A photo file, for tests: as sl_photo_open loads it. 0 when it can't be read.
+uint32_t sl_image_file(const uint8_t *path, uint64_t len, uint32_t edge, uint32_t camera);
 void     sl_image_drop(uint32_t image);
 // dims 3: n*n*n rows of red, green, blue with red changing fastest. dims 1: n rows, a curve per
 // channel. range: 3 minimums, 3 maximums.
@@ -204,7 +208,7 @@ typedef struct { uint32_t kind, lossless; float quality; } sl_format;
 // Loads the original at full size, from iCloud if need be, and returns a number for this export.
 // The size comes as width, plus height * 2^16, plus 2^32 when it was too large and got smaller.
 // awake 1: keeps the Mac from sleeping until sl_export_stop.
-uint32_t sl_export_open(uint32_t key, uint32_t awake);
+uint32_t sl_export_open(uint32_t key, uint32_t awake, uint32_t camera);
 // Draws the image as w by h pixels and saves it as "stem.jpg" in dir, with the ending of its format, or
 // "stem 2.jpg" and so on when that exists. Takes the image.
 void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,

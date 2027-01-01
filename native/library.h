@@ -17,6 +17,9 @@
 @end
 
 SLItem *sl_item(uint32_t key);         // nil when it isn't in the library any more
+// Whether the photo has a RAW file to start from. Only PHImageRequestOptionsVersionOriginal gives that one: Current is a
+// JPEG even when the RAW file is all there is.
+BOOL sl_has_raw(SLItem *it);
 NSArray<SLItem *> *sl_items(void);     // all of them, oldest first
 NSString *sl_item_name(SLItem *it);    // its original filename
 // Its picture, about edge pixels, or the largest smaller one on this Mac: nothing is downloaded. Waits for
