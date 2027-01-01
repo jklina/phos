@@ -120,9 +120,8 @@ priv fn stage_edit(mut s: State, scene: str) {
     s.only(s.shown[16])
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     on(mut s, .Go { to: .Edit }, mut cmds)
-    // With a RAW file in that place: as it is, darker, and the same two from the camera's picture.
+    // With a RAW file in that place: as it is, darker, and brighter.
     if scene.starts_with("editraw") {
-        if scene.contains("camera") { s.desk.edit.camera = true }
         if scene.contains("dark") {
             s.desk.edit.set(EXPOSURE, -1.0)
             s.desk.edit.set(HIGHLIGHTS, -100.0)

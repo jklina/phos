@@ -688,7 +688,7 @@ static uint32_t load_raw(NSData *file, CGImageSourceRef src, uint32_t edge, sl_l
     if (!p) return 0;
     p->raw = YES;
     p->given = sl_depth_given(src, CGImageSourceGetPrimaryImageIndex(src), (double)w / h);
-    if (out) *out = (sl_loaded){w, h, smaller, 1};
+    if (out) *out = (sl_loaded){w, h, smaller};
     return image;
 }
 
@@ -704,7 +704,7 @@ static uint32_t load_plain(CGImageSourceRef src, uint32_t edge, sl_loaded *out) 
     if (out) {
         NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, ix, NULL));
         BOOL smaller = MAX([props[(id)kCGImagePropertyPixelWidth] doubleValue], [props[(id)kCGImagePropertyPixelHeight] doubleValue]) > edge;
-        *out = (sl_loaded){(uint32_t)CGImageGetWidth(img), (uint32_t)CGImageGetHeight(img), smaller, sl_raw_is(src)};
+        *out = (sl_loaded){(uint32_t)CGImageGetWidth(img), (uint32_t)CGImageGetHeight(img), smaller};
     }
     uint32_t image = sl_image_adopt(img);
     SLPhoto *p = image ? held(image, SLPhoto.class) : nil;

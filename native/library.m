@@ -9,6 +9,7 @@
 #include <stdatomic.h>
 #include "phos.h"
 #import "library.h"
+#import "raw.h"
 #import "shared.h"
 #import "render.h"
 
@@ -134,6 +135,15 @@ static void read_library(void) {
                                      .count = items.count, .total = g_all.count});
         }
     }];
+    // Photos keeps the list itself; asking each photo takes a millisecond. Also those where the RAW file goes with a JPEG.
+    PHAssetCollection *raws = [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeSmartAlbum
+                                                                       subtype:PHAssetCollectionSubtypeSmartAlbumRAW options:nil].firstObject;
+    if (raws) for (PHAsset *a in [PHAsset fetchAssetsInAssetCollection:raws options:nil]) {
+        NSNumber *k;
+        LOCKED(k = g_key_of[a.localIdentifier]);
+        SLItem *it = k ? by[k] : nil;
+        if (it) it->raw = YES;
+    }
     double photos_ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000;
 
     NSMutableArray<SLAlbum *> *albums = [NSMutableArray new];
@@ -231,9 +241,11 @@ static SLItem *file_item(NSString *path) {
     CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
     if (!src) return nil;
     NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+    BOOL raw = sl_raw_is(src);
     CFRelease(src);
     SLItem *it = [SLItem new];
     it->path = path;
+    it->raw = raw;
     it->w = [p[(id)kCGImagePropertyPixelWidth] unsignedIntValue];
     it->h = [p[(id)kCGImagePropertyPixelHeight] unsignedIntValue];
     if ([p[(id)kCGImagePropertyOrientation] intValue] > 4) { uint32_t t = it->w; it->w = it->h; it->h = t; }
@@ -271,7 +283,7 @@ static BOOL read_stock(void) {
     NSMutableDictionary *by = [NSMutableDictionary dictionaryWithCapacity:n];
     for (NSUInteger i = 0; i < n; i++) {
         SLItem *b = base[i % base.count], *it = [SLItem new];
-        it->path = b->path; it->date = b->date; it->favorite = b->favorite; it->name = b->name; it->shot = b->shot;
+        it->path = b->path; it->date = b->date; it->favorite = b->favorite; it->name = b->name; it->shot = b->shot; it->raw = b->raw;
         it->w = b->w; it->h = b->h; it->lat = b->lat; it->lon = b->lon;
         it->lid = [NSString stringWithFormat:@"stock/%lu", i];
         it->key = id_for(g_key_of, it->lid);
@@ -335,7 +347,7 @@ uint64_t sl_library_copy(sl_asset *out, uint64_t cap) {
     uint64_t i = 0;
     for (SLItem *it in items) {
         if (i >= cap) break;
-        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite, it->shot, it->shared, it->lat, it->lon};
+        out[i++] = (sl_asset){it->key, it->w, it->h, it->favorite, it->shot, it->shared, it->raw, it->lat, it->lon};
     }
     return items.count;
 }
@@ -756,19 +768,16 @@ CGImageRef sl_item_picture(SLItem *it, uint32_t edge) {
 static _Atomic uint64_t g_turn;  // counts sl_photo_open and _close; older results are dropped
 static _Atomic int32_t g_full = PHInvalidImageRequestID;
 
-static void hand_over(uint32_t key, uint64_t turn, uint32_t image, BOOL rough, BOOL raw) {
+static void hand_over(uint32_t key, uint64_t turn, uint32_t image, BOOL rough) {
     if (image && atomic_load(&g_turn) == turn)
-        sl_push_event((sl_event){.kind = SL_EV_PHOTO, .status = key, .count = image, .total = (rough ? SL_PHOTO_ROUGH : 0) | (raw ? SL_PHOTO_RAW : 0)});
+        sl_push_event((sl_event){.kind = SL_EV_PHOTO, .status = key, .count = image, .total = rough});
     else if (image) sl_image_drop(image);
     else if (!rough && atomic_load(&g_turn) == turn) sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key});
 }
 
-static void decode(uint32_t key, uint64_t turn, uint32_t edge, BOOL camera, BOOL has_raw, NSData *file) {
+static void decode(uint32_t key, uint64_t turn, uint32_t edge, NSData *file) {
     @autoreleasepool {
-        if (atomic_load(&g_turn) != turn) return;
-        sl_loaded got = {0};
-        uint32_t image = sl_image_load(file, edge, camera, &got);
-        hand_over(key, turn, image, NO, got.raw || has_raw);
+        if (atomic_load(&g_turn) == turn) hand_over(key, turn, sl_image_load(file, edge, NO, NULL), NO);
     }
 }
 
@@ -784,7 +793,7 @@ static void ask_rough(SLItem *it, uint64_t turn, int k) {
         contentMode:PHImageContentModeAspectFit options:ro resultHandler:^(NSImage *img, NSDictionary *info) {
         if (atomic_load(&g_turn) != turn) return;
         if (!img) { ask_rough(it, turn, k + 1); return; }
-        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), YES, NO); });
+        dispatch_async(g_pix_q, ^{ hand_over(it->key, turn, sl_image_adopt([img CGImageForProposedRect:NULL context:nil hints:nil]), YES); });
     }];
 }
 
@@ -805,10 +814,9 @@ BOOL sl_has_raw(SLItem *it) {
     return NO;
 }
 
-static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL camera, BOOL network) {
+static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL network) {
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
-    BOOL has_raw = sl_has_raw(it);
-    ro.version = has_raw && !camera ? PHImageRequestOptionsVersionOriginal : PHImageRequestOptionsVersionCurrent;
+    ro.version = sl_has_raw(it) ? PHImageRequestOptionsVersionOriginal : PHImageRequestOptionsVersionCurrent;
     ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
     ro.networkAccessAllowed = network;  // the user opened this photo, and it may be only in iCloud
     if (network) ro.progressHandler = ^(double p, NSError *e, BOOL *stop, NSDictionary *info) {
@@ -819,13 +827,13 @@ static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL camera, BOOL
         resultHandler:^(NSData *data, NSString *uti, CGImagePropertyOrientation o, NSDictionary *info) {
         if (atomic_load(&g_turn) != turn) return;
         if (data) {
-            dispatch_async(g_pix_q, ^{ decode(it->key, turn, edge, camera, has_raw, data); });
+            dispatch_async(g_pix_q, ^{ decode(it->key, turn, edge, data); });
         } else if (network) {
             sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = it->key});
         } else {
             sl_push_event((sl_event){.kind = SL_EV_PROGRESS, .status = it->key});
             ask_rough(it, turn, 0);
-            ask_full(it, turn, edge, camera, YES);
+            ask_full(it, turn, edge, YES);
         }
     }];
     if (atomic_load(&g_turn) == turn) atomic_store(&g_full, rid);
@@ -837,16 +845,16 @@ void sl_photo_close(void) {
     if (rid != PHInvalidImageRequestID) @autoreleasepool { [PHImageManager.defaultManager cancelImageRequest:rid]; }
 }
 
-void sl_photo_open(uint32_t key, uint32_t long_edge, uint32_t camera) {
+void sl_photo_open(uint32_t key, uint32_t long_edge) {
     setup();
     sl_photo_close();
     uint64_t turn = atomic_load(&g_turn);
     SLItem *it = sl_item(key);
     if (!it) { sl_push_event((sl_event){.kind = SL_EV_FAILED, .status = key}); return; }
     @autoreleasepool {
-        if (!it->path) { ask_full(it, turn, long_edge, camera, NO); return; }
+        if (!it->path) { ask_full(it, turn, long_edge, NO); return; }
         dispatch_async(g_pix_q, ^{
-            decode(key, turn, long_edge, camera, NO, [NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil]);
+            decode(key, turn, long_edge, [NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil]);
         });
     }
 }

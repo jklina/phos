@@ -72,6 +72,7 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 - **Slider:** label left, value right in a 52-wide field, track below. Track 3 high in `#5e5e5e`, filled `#e4e4e4` from zero to the value. Handle 14 across, `#f2f2f2`.
 - **Selected photo:** 3-point accent outline outside the photo. Among several, only the active one has the warm and cool edges.
 - **Check button:** 24 circle, 6 from the top left. Shown on hover, and on every selected photo when several are selected. Always shown in the Presets filmstrip.
+- **RAW badge:** 32 × 16, 6 from the top right, `RAW` at 10 semibold on 85% of the background color. Not on photos too narrow for stars.
 - **Focus:** 2-point accent ring, 2 outside. White on photos.
 - **Crop:** 1.5-point white border, thirds at 40% white, outside dimmed with `#161616` at 72%, corner marks 4 thick with a 28 × 28 grab area.
 - **Message (toast):** `#f0f0f0` with dark text, bottom center. 4 seconds, or 7 with an action.

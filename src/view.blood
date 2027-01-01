@@ -671,6 +671,17 @@ fn check(mut v: ui.View<Msg>, on: bool) {
     }
 }
 
+/// "RAW" in the top right corner of a photo.
+priv fn raw_badge(mut v: ui.View<Msg>) {
+    v.row("raw", ui.Box { pad: ui.Insets.all(EDGE + 6.0), justify: .End, ..ui.Box.fill() }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 0.85)), radius: 3.0 })
+        v.col("back", ui.Box { align: .Center, justify: .Center, style: st, ..fixed(32.0, 16.0) }) { mut v =>
+            v.text("raw", "RAW", v.style(ui.Style { font: ui.Font { line_height: 14.0, ..ui.Font.sized(10.0, ui.FACE_SEMIBOLD) }, color: .Some(rgb(TEXT)) }))
+            v.decorative()
+        }
+    }
+}
+
 /// Clicks on a photo `h` tall: the check button and ⌘ toggle, ⇧ extends, twice opens Edit. The stars
 /// under it rate it when `stars` is on. One control instead of six keeps Tab and VoiceOver quick.
 fn pick_on_click(mut v: ui.View<Msg>, key: u32, h: f32, stars: bool) {
@@ -701,6 +712,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     v.col_at("tile", key.to_u64(), ui.Box { w: pt(w + 2.0 * EDGE), h: .Hug, style: ring(mut v, v.id_at("tile", key.to_u64())) }) { mut v =>
         v.stack("pic", fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
             framed(s, mut v, key, w, h, on, !many || key == s.active, s.mark(key).flag is .Reject, (over || many) && (over || on))
+            if w > STARS_MIN && s.is_raw(key) { raw_badge(mut v) }
         }
         under(s, mut v, key, w)
     }
@@ -741,6 +753,7 @@ fn spoken(s: State, key: u32, i: u64) -> str {
     out.push(if m.rating == 0 { ", no rating" } else if m.rating == 1 { ", 1 star" } else { ", ${m.rating} stars" })
     match m.flag { .Pick => out.push(", pick"), .Reject => out.push(", rejected"), .None => {} }
     if s.favorite(key) { out.push(", favorite") }
+    if s.is_raw(key) { out.push(", RAW") }
     if s.is_edited(key) { out.push(", edited") }
     if s.archived(key) { out.push(", archived") }
     if s.source is .Pet { id } && s.pets.was_added(id, key) { out.push(", added by Phos") }

@@ -192,7 +192,7 @@ test "a real repair takes the thing away, only there, and at any size" {
         let tmp = std.r#test.TempDir.with_prefix("phos")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let run = Native.export_open(998, 1, 0)
+        let run = Native.export_open(998, 1)
         // Saving lets go of the photo.
         for (name, photo) in [("with", small), ("bare", Native.image_put(spotted(300), 300, 300))] {
             Native.export_save(run, photo, e.recipe(e.geometry(300, 300, false), 0), curve_table(e.curve, CURVE_STEPS), 300, 300, std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { kind: 1 })

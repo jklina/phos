@@ -170,8 +170,6 @@ pub enum Todo {
     SaveCamera { id: u32 }
     /// Loads the photo for editing, and its history.
     OpenPhoto { key: u32 }
-    /// Its edit starts from the other picture of a RAW file now.
-    ReopenPhoto { key: u32 }
     ClosePhoto
     /// Gets the model for repairs ready.
     WarmRepair
@@ -1217,8 +1215,7 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
     } else if ev.kind == EV_LIBRARY {
         if !s.cancelled && s.access.can_read() { s.todo.push(.ReadLibrary) }
     } else if ev.kind == EV_PHOTO {
-        if ev.status == s.desk.key && ev.total & PHOTO_ROUGH == 0 { s.desk.raw = ev.total & PHOTO_RAW != 0 }
-        let old = s.set_image(ev.status, ev.count.to_u32(), ev.total & PHOTO_ROUGH != 0)
+        let old = s.set_image(ev.status, ev.count.to_u32(), ev.total == 1)
         if old != 0 { s.todo.push(.DropImage { image: old }) }
     } else if ev.kind == EV_PROGRESS {
         if ev.status == s.desk.key { s.desk.percent = .Some(std.num.min(ev.count, 100)) }

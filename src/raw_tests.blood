@@ -32,50 +32,9 @@ test "darkening a RAW file brings back what was brighter than white" {
     }
 }
 
-test "older edits keep the picture they were made on, and that is kept with the edit" {
-    let old = Edit.from_text("{\"v\":1,\"p\":{\"contrast\":20},\"curve\":[[0,0],[1,1]],\"crop\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}}")?
-    assert old.camera && Edit.from_text(old.to_text())? == old
-    assert !Edit.new().camera && Edit.from_text(Edit.new().to_text())? == Edit.new()
-    // A copied edit leaves that to the photo it lands on.
-    assert !Edit.new().with_looks(old).camera && old.with_looks(Edit.new()).camera
-    assert !(Edit { camera: true, ..Edit.new() }).is_plain()
-}
-
-priv fn opened(raw: bool) -> State {
+test "the library knows which photos have a RAW file" {
     let s = State { access: .Allowed }
-    s.set_library([Asset { key: 1, w: 1500, h: 1000 }], [])
-    tell(mut s, .OpenIn { key: 1 })
-    s.follow()
-    s.set_steps([])
-    s.apply(NativeEvent { kind: EV_PHOTO, status: 1, count: 9, total: if raw { PHOTO_RAW } else { 0 } })
-    s.todo.clear()
-    s
-}
-
-test "the switch loads the other picture, and so does undo" {
-    let s = opened(true)
-    assert s.desk.raw && !s.desk.camera
-    tell(mut s, .Edit { do: .Source })
-    s.follow()
-    assert s.desk.edit.camera && s.desk.camera && s.desk.rough && s.todo.contains(Todo.ReopenPhoto { key: 1 }) && s.is_edited(1)
-    s.todo.clear()
-    s.apply(NativeEvent { kind: EV_PHOTO, status: 1, count: 10, total: PHOTO_RAW })
-    assert s.desk.image == 10 && !s.desk.rough && s.todo.contains(Todo.DropImage { image: 9 })
-    s.todo.clear()
-    tell(mut s, .Edit { do: .Undo })
-    s.follow()
-    assert !s.desk.camera && s.todo.contains(Todo.ReopenPhoto { key: 1 }) && !s.is_edited(1)
-}
-
-test "other photos have no such switch, and an older edit put back leaves nothing" {
-    let s = opened(false)
-    tell(mut s, .Edit { do: .Source })
-    assert !s.desk.edit.camera
-    s.desk.edit = Edit { camera: true, ..Edit.new() }
-    s.desk.edit.set(EXPOSURE, 1.0)
-    tell(mut s, .Edit { do: .Settle { ix: EXPOSURE, to: 1.0 } })
-    assert s.is_edited(1)
-    s.desk.edit.camera = true
-    tell(mut s, .Edit { do: .Settle { ix: EXPOSURE, to: 0.0 } })
-    assert !s.is_edited(1)
+    s.set_library([Asset { key: 1, w: 1500, h: 1000, raw: 1 }, Asset { key: 2, w: 1500, h: 1000 }], [])
+    assert s.is_raw(1) && !s.is_raw(2) && !s.is_raw(3)
+    assert spoken(s, 1, 0).ends_with(", RAW") && !spoken(s, 2, 0).contains("RAW")
 }
