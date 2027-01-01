@@ -69,7 +69,7 @@ static NSDictionary *date_now(void) {
 
 static void ask(uint32_t run, SLItem *it) {
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
-    ro.version = sl_has_raw(it) ? PHImageRequestOptionsVersionOriginal : PHImageRequestOptionsVersionCurrent;
+    ro.version = sl_item_version(it);
     ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
     ro.networkAccessAllowed = YES;  // the user is exporting this photo, and it may be only in iCloud
     ro.progressHandler = ^(double p, NSError *e, BOOL *stop, NSDictionary *info) {
@@ -124,7 +124,7 @@ uint32_t sl_export_open(uint32_t key, uint32_t awake) {
         if (!it) failed(run, SL_NO_PHOTO);
         else if (!it->path) ask(run, it);
         else dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            @autoreleasepool { decode(run, it, [NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil]); }
+            @autoreleasepool { decode(run, it, sl_item_file(it)); }
         });
         return run;
     }
@@ -159,7 +159,7 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
         sl_format f = *format;
         NSString *folder = sl_text_of(dir, dir_len);
         NSString *name = sl_text_of(stem, stem_len);
-        sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, ^BOOL { return !live(run); }, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
+        sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, f.kind == SL_JPEG && f.hdr, ^BOOL { return !live(run); }, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
             if (!live(run)) return;
             NSData *data = picture ? sl_file_of(picture, stops, date_now()[(id)kCGImagePropertyExifDictionary], f) : nil;
             if (!data) { failed(run, SL_NO_PICTURE); return; }
@@ -192,7 +192,7 @@ static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void))
     for (uint32_t i = 0; i <= SL_FORMATS && !stale(); i++) @autoreleasepool {
         uint32_t kind = i ? ORDER[i - 1] : f.kind;
         if (i && kind == f.kind) continue;
-        sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality, f.hdr};
+        sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality, kind == SL_JPEG && g_stops && f.hdr};
         NSString *name = [NSString stringWithFormat:@"%u %u %.2f", one.hdr, one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
         BOOL known = [g_made[kind].name isEqual:name];
         NSData *file = known ? g_made[kind].file : nil;
@@ -230,7 +230,7 @@ void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe 
         // A size being typed changes with every key.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (g_drawn ? 200 : 0) * NSEC_PER_MSEC), trying(), ^{
             if (stale()) return;
-            sl_draw_whole(held, &recipe, steps.bytes, curve_len, w, h, stale, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
+            sl_draw_whole(held, &recipe, steps.bytes, curve_len, w, h, YES, stale, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
                 if (stale()) return;
                 if (!picture) { tell(run, turn, SL_PROOF_FAILED, 0, 0); return; }
                 CGImageRetain(picture);

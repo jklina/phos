@@ -5,13 +5,13 @@ namespace phos
 /// `Table.dims` of a film. `rgb` has the numbers of `FILM_PARTS` in order, then `FILM_STEPS` rows of six, then the colors.
 /// `range` is three times 0, then how dense each layer can get. native/render.m reads it.
 pub const FILM: u32 = 4
-pub const FILM_STEPS: u64 = 128
-pub const FILM_HEAD: u64 = 32
+priv const FILM_STEPS: u64 = 128
+priv const FILM_HEAD: u64 = 32
 
-/// A line of the file: its name, how many numbers it has, and how large they can be. All from 0.
-priv const FILM_PARTS: [(str, u64, f64); 11] = [
-    ("EXPOSE", 9, 4.0), ("HOLD", 9, 1.0), ("GRAIN", 3, 0.1), ("CLOUD", 1, 50.0), ("HALO", 3, 0.9), ("HALO_SIZE", 1, 200.0)
-    ("SOFT", 1, 50.0), ("REACH", 1, 100.0), ("FRAME", 1, 300000.0), ("MONO", 1, 1.0), ("TOP", 3, 10.0)
+/// A line of the file: its name, how many numbers it has, and how small and large they can be.
+priv const FILM_PARTS: [(str, u64, f64, f64); 11] = [
+    ("EXPOSE", 9, 0.0, 4.0), ("HOLD", 9, 0.0, 1.0), ("GRAIN", 3, 0.0, 0.1), ("CLOUD", 1, 0.0, 50.0), ("HALO", 3, 0.0, 0.9), ("HALO_SIZE", 1, 0.0, 200.0)
+    ("SOFT", 1, 0.0, 50.0), ("REACH", 1, 0.0, 100.0), ("FRAME", 1, 1000.0, 300000.0), ("MONO", 1, 0.0, 1.0), ("TOP", 3, 0.1, 10.0)
 ]
 
 /// A film inside the app, as `films/` and its name. Looks in the database have numbers for ids, so these never meet those.
@@ -58,7 +58,7 @@ pub fn read_film(file: [u8]) -> FoundFilm fails { Refused } {
     for line in std.text.lines(text) {
         let t = std.text.trim(line)
         if t.is_empty() || t.starts_with("#") { continue }
-        let words = [w.clone() for w in std.text.split(t, " ") if !w.is_empty()]
+        let words = std.text.split_whitespace(t)
         let c = std.bytes.of_str(words[0])[0]
         if (c >= '0' && c <= '9') || c == '.' || c == '-' {
             let want: u64 = if rows.len() < FILM_STEPS * 6 { 6 } else { 3 }
@@ -80,7 +80,7 @@ pub fn read_film(file: [u8]) -> FoundFilm fails { Refused } {
             parts[i] = []
             for k in 1..words.len() {
                 let x = std.num.parse_f64(words[k]) ?? std.f64.NAN
-                if !(x >= 0.0 && x <= FILM_PARTS[i].2) { fail .Because { why: damaged } }
+                if !(x >= FILM_PARTS[i].2 && x <= FILM_PARTS[i].3) { fail .Because { why: damaged } }
                 parts[i].push(x.to_f32())
             }
         }
@@ -99,10 +99,6 @@ pub fn read_film(file: [u8]) -> FoundFilm fails { Refused } {
     while rgb.len() < FILM_HEAD { rgb.push(0.0f32) }
     for x in rows { rgb.push(x) }
     let range: Vec<f32> = [0.0f32, 0.0f32, 0.0f32]
-    for x in parts[10] {
-        if x < 0.1f32 { fail .Because { why: damaged } }
-        range.push(x)
-    }
-    if parts[8][0] < 1000.0f32 { fail .Because { why: damaged } }
+    for x in parts[FILM_PARTS.len() - 1] { range.push(x) }
     FoundFilm { name, table: Table { dims: FILM, n: side.to_u32(), range, rgb } }
 }

@@ -797,7 +797,7 @@ static void ask_rough(SLItem *it, uint64_t turn, int k) {
     }];
 }
 
-BOOL sl_has_raw(SLItem *it) {
+static BOOL has_raw(SLItem *it) {
     // Of a photo edited in Photos, only the picture Photos made shows those edits.
     if (!it->asset || it->asset.hasAdjustments) return NO;
     for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:it->asset]) {
@@ -814,9 +814,13 @@ BOOL sl_has_raw(SLItem *it) {
     return NO;
 }
 
+PHImageRequestOptionsVersion sl_item_version(SLItem *it) { return has_raw(it) ? PHImageRequestOptionsVersionOriginal : PHImageRequestOptionsVersionCurrent; }
+
+NSData *sl_item_file(SLItem *it) { return [NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil]; }
+
 static void ask_full(SLItem *it, uint64_t turn, uint32_t edge, BOOL network) {
     PHImageRequestOptions *ro = [PHImageRequestOptions new];
-    ro.version = sl_has_raw(it) ? PHImageRequestOptionsVersionOriginal : PHImageRequestOptionsVersionCurrent;
+    ro.version = sl_item_version(it);
     ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
     ro.networkAccessAllowed = network;  // the user opened this photo, and it may be only in iCloud
     if (network) ro.progressHandler = ^(double p, NSError *e, BOOL *stop, NSDictionary *info) {
@@ -854,7 +858,7 @@ void sl_photo_open(uint32_t key, uint32_t long_edge) {
     @autoreleasepool {
         if (!it->path) { ask_full(it, turn, long_edge, NO); return; }
         dispatch_async(g_pix_q, ^{
-            decode(key, turn, long_edge, [NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil]);
+            decode(key, turn, long_edge, sl_item_file(it));
         });
     }
 }
@@ -890,7 +894,7 @@ void sl_peek(uint32_t key, uint32_t long_edge) {
         if (!it->path) { ask_peek(it, long_edge, -1); return; }
         dispatch_async(g_pix_q, ^{ @autoreleasepool {
             // As PhotoKit would answer.
-            peeked(key, sl_image_load([NSData dataWithContentsOfFile:it->path options:NSDataReadingMappedIfSafe error:nil], long_edge, YES, NULL), NO);
+            peeked(key, sl_image_load(sl_item_file(it), long_edge, YES, NULL), NO);
         } });
     }
 }

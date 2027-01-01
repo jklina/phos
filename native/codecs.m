@@ -49,12 +49,12 @@ static void *work(void *arg) {
     @autoreleasepool {
         struct job *j = arg;
         CFDataRef px = CGDataProviderCopyData(CGImageGetDataProvider(j->picture));
-        CFDataRef map = j->stops && j->format.kind == SL_JPEG && j->format.hdr ? CGDataProviderCopyData(CGImageGetDataProvider(j->stops)) : NULL;
+        CGImageRef stops = j->format.kind == SL_JPEG && j->format.hdr ? j->stops : NULL;
+        NSData *map = stops ? CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(stops))) : nil;
         size_t w = CGImageGetWidth(j->picture), h = CGImageGetHeight(j->picture), row = CGImageGetBytesPerRow(j->picture);
         if (px && w && h && (size_t)CFDataGetLength(px) >= row * (h - 1) + w * 4)
             phos_encode((uintptr_t)j, CFDataGetBytePtr(px), CFDataGetLength(px), (uint32_t)w, (uint32_t)h, row, &j->format, j->exif.bytes, j->exif.length,
-                        map ? CFDataGetBytePtr(map) : NULL, map ? CFDataGetLength(map) : 0, map ? (uint32_t)CGImageGetWidth(j->stops) : 0, map ? (uint32_t)CGImageGetHeight(j->stops) : 0);
-        if (map) CFRelease(map);
+                        map.bytes, map.length, (uint32_t)CGImageGetWidth(stops), (uint32_t)CGImageGetHeight(stops));
         if (px) CFRelease(px);
     }
     return NULL;

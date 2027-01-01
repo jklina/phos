@@ -152,9 +152,17 @@ def freed(curves, held, hold):
     return out
 
 
-def solve(f, x=(0., 0., 0.)):
+def halved(low, high, more):
+    """Where more, of a number, turns from true to false."""
+    for _ in range(40):
+        mid = (low + high) / 2
+        low, high = (mid, high) if more(mid) else (low, mid)
+    return mid
+
+
+def solve(f):
     """Where f, of three numbers, is 0."""
-    x = list(x)
+    x = [0.] * 3
     for _ in range(60):
         r = f(x)
         if max(map(abs, r)) < 1e-9: break
@@ -205,19 +213,16 @@ DERIVED = ["Derived from spektrafilm by Andrea Volpato", "https://github.com/and
 def negative(folder, name, film, paper, about, hold, tungsten=False, **rest):
     f, p = sheet(folder, film), sheet(folder, paper)
     expose = exposing(f, tungsten)
-    held = f["curve"]
     # The enlarger's lamp, without the heat its glass keeps back.
     lamp = [x / (1 + math.exp((w - 710) / 12)) for x, w in zip(glowing(3200), WL)]
     see = seen_under(daylight(5000))
 
     def caught(d):
-        light = through(f, d, lamp)
-        return [sum(a * b for a, b in zip(layer, light)) for layer in p["sees"]]
+        return times(p["sees"], through(f, d, lamp))
     gray = caught([value(c, 0) for c in f["curve"]])
 
     def seen(x):
-        light = through(p, [value(c, v) for c, v in zip(p["curve"], x)], [1] * len(WL))
-        return [sum(a * b for a, b in zip(s, light)) for s in see]
+        return times(see, through(p, [value(c, v) for c, v in zip(p["curve"], x)], [1] * len(WL)))
     clear = seen([LOW] * 3)
 
     def bare(x): return [a / b for a, b in zip(seen(x), clear)]
@@ -225,25 +230,19 @@ def negative(folder, name, film, paper, about, hold, tungsten=False, **rest):
     lights = solve(lambda x: [a - GREY for a in print_of(x)])  # as a lab sets its filters: gray prints gray
     top = [1.12 * max(c) for c in f["curve"]]
     cube = grid(top, lambda d: print_of([x + math.log10(c / g) for x, c, g in zip(lights, caught(d), gray)]))
-    write(name, [about] + DERIVED, head_of(expose, hold, top, **rest), freed(f["curve"], held, hold), held, cube)
+    write(name, [about] + DERIVED, head_of(expose, hold, top, **rest), freed(f["curve"], f["curve"], hold), f["curve"], cube)
 
 
 def slide(folder, name, film, about, hold, **rest):
     f = sheet(folder, film)
     see = seen_under(daylight(5000))
 
-    def look(d):
-        light = through(f, d, [1] * len(WL))
-        return [sum(a * b for a, b in zip(s, light)) for s in see]
+    def look(d): return times(see, through(f, d, [1] * len(WL)))
     clear = look([0, 0, 0])
 
     def color(d): return [a / b for a, b in zip(look(d), clear)]
     # A photographer exposes a slide so that gray comes out as gray: there is no print to put it right.
-    low, high = -3., 3.
-    for _ in range(40):
-        mid = (low + high) / 2
-        y = sum(a * b for a, b in zip((.2126, .7152, .0722), color([value(c, mid) for c in f["curve"]])))
-        low, high = (mid, high) if y < GREY else (low, mid)
+    mid = halved(-3., 3., lambda x: sum(a * b for a, b in zip((.2126, .7152, .0722), color([value(c, x) for c in f["curve"]]))) < GREY)
     curves = [[value(c, x + mid) for x in AXIS] for c in f["curve"]]
     held = [[max(c) - v for v in c] for c in curves]
     top = [1.05 * max(c) for c in curves]
@@ -269,10 +268,7 @@ def silver(name, about, hold, **rest):
     paper = [(1.5 + .1 * i, d) for i, d in enumerate(GRADE_3)]
     tone = scanned(lambda x: [10**-(along(paper, x) - paper[0][1])] * 3, [10**-(paper[-1][1] - paper[0][1])])
     gray = value(curve, 0)
-    low, high = 1.5, 3.3
-    for _ in range(40):
-        mid = (low + high) / 2
-        low, high = (mid, high) if tone(mid)[0] > GREY else (low, mid)
+    mid = halved(1.5, 3.3, lambda x: tone(x)[0] > GREY)
     top = [1.12 * max(curve)] * 3
     cube = grid(top, lambda d: tone(mid + gray - sum(d) / 3))
     write(name, about, head_of(expose, hold, top, mono=1, **rest), freed([curve] * 3, [curve] * 3, hold), [curve] * 3, cube)

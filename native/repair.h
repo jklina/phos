@@ -16,6 +16,6 @@ typedef struct {
 sl_hole sl_hole_of(uint32_t pw, uint32_t ph, const float *spots, uint64_t n, double view, double least, double most);
 uint8_t *sl_brushed(const float *spots, uint64_t n, BOOL fill, CGRect area, CGSize photo, int w, int h, double grow, int steps);
 // got: RGB, 0-1, gw by gh, what the model made of at.see. copy: take fine detail from the photo.
-NSData *sl_patch_from(id tex, sl_hole at, BOOL fill, const float *got, int gw, int gh, BOOL copy);
+NSData *sl_patch_from(SLSource *src, sl_hole at, BOOL fill, const float *got, int gw, int gh, BOOL copy);
 NSData *sl_brush_of(const float *spots, uint64_t len);  // nil when they make no sense
 void sl_repair_done(uint32_t ask, NSData *patch);       // nil: it failed

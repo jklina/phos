@@ -133,11 +133,9 @@ static NSMutableArray<NSString *> *g_files;
 }
 @end
 
-extern void *blood_mac_nswindow(uint64_t host);
-
 void sl_drops_allow(uint64_t host, uint32_t allow) {
     static __weak SLDropView *view;
-    NSView *all = host ? ((__bridge NSWindow *)blood_mac_nswindow(host)).contentView : nil;
+    NSView *all = sl_window(host).contentView;
     if (!all) return;
     if (view.superview != all) {
         SLDropView *v = [[SLDropView alloc] initWithFrame:all.bounds];

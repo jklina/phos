@@ -1,14 +1,15 @@
 /// Makes the files of an export, with the encoders in `codecs/`. `native/codecs.m` calls it with the finished picture.
 namespace phos
 
-/// `px`: rows of `stride` bytes, 4 for each pixel, sRGB. `exif`: a small TIFF file, or empty. The file goes to
-/// `Files.made` with `to`. `stops`, or nothing: a gray picture of how much brighter than white it is, black for not at all and
-/// white for `HDR_STOPS` doublings. It is empty if the format can't hold the picture. Needs a stack as large as the main thread's.
+/// `px`: rows of `stride` bytes, 4 for each pixel, sRGB. `exif`: a small TIFF file, or empty. `stops`, or nothing: a gray
+/// picture of how much brighter than white it is, black for not at all and white for `HDR_STOPS` doublings. The file goes to
+/// `Files.made` with `to`, and is empty if the format can't hold the picture. Needs a stack as large as the main thread's.
 @export("phos_encode")
 pub fn encode_picture(to: u64, px: [u8], w: u32, h: u32, stride: u64, f: FileFormat, exif: [u8], stops: [u8], stops_w: u32, stops_h: u32) {
     provide { Files } { Files.made(to, provide { std.tasks.PoolTasks } { encoded(px, w, h, stride, f, exif, stops, stops_w, stops_h) }) }
 }
 
+/// As in `native/hdr.h`.
 pub const HDR_STOPS: f64 = 4.0
 
 /// What the encoders hand a file to.

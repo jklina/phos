@@ -1,10 +1,10 @@
 namespace phos
 
-/// The RAW test file exported as a JPEG, opened again with what it has above white.
-priv fn saved_hdr(run: u32, dir: str, name: str, e: Edit, hdr: u32) -> u32 needs { Native, std.sys.Clock } {
+/// The RAW test file exported as a JPEG with an edit and a look, opened again with what it has above white.
+priv fn saved_hdr(run: u32, dir: str, name: str, e: Edit, hdr: u32, look: u32) -> u32 needs { Native, std.sys.Clock } {
     let image = Native.image_file(std.bytes.of_str("fixtures/raw/steps.dng"), 4096, 0)
     assert Native.image_hdr(image) == 1
-    Native.export_save(run, image, e.recipe(e.geometry(384, 256, false), 0), curve_table(e.curve, CURVE_STEPS), 384, 256, std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { hdr })
+    Native.export_save(run, image, e.recipe(e.geometry(384, 256, false), look), curve_table(e.curve, CURVE_STEPS), 384, 256, std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { hdr })
     assert wait_for(run).kind == EV_EXPORT_SAVED
     Native.image_file(std.bytes.of_str("$dir/$name.jpg"), 4096, 0)
 }
@@ -18,8 +18,8 @@ test "a JPEG keeps what is brighter than white, as macOS reads it, unless told n
         let run = Native.export_open(995, 0)
         assert wait_for(run).total == 1
         let e = Edit.new()
-        let with = saved_hdr(run, dir, "with", e, 1)
-        let bare = saved_hdr(run, dir, "bare", e, 0)
+        let with = saved_hdr(run, dir, "with", e, 1, 0)
+        let bare = saved_hdr(run, dir, "bare", e, 0, 0)
         assert with != 0 && bare != 0
         assert Native.image_hdr(with) == 1 && Native.image_hdr(bare) == 0
         // Any other program sees the same picture in both, though macOS smooths colors a little differently.
@@ -27,10 +27,10 @@ test "a JPEG keeps what is brighter than white, as macOS reads it, unless told n
         let table = curve_table(Edit.new().curve, CURVE_STEPS)
         let whole = Tile { x: 0, y: 0, w: 384, h: 256 }
         let (one, two) = (develop(with, r, table, 384, 256, whole), develop(bare, r, table, 384, 256, whole))
-        for i in 0..one.len() { assert std.num.max(one[i], two[i]) - std.num.min(one[i], two[i]) <= 20 }
+        for i in 0..one.len() { assert off_by(one[i], two[i].to_f64()) <= 20.0 }
         // The slider takes it out too.
         e.set(HDR, 0.0)
-        assert Native.image_hdr(saved_hdr(run, dir, "none", e, 1)) == 0
+        assert Native.image_hdr(saved_hdr(run, dir, "none", e, 1, 0)) == 0
         Native.image_drop(with)
         Native.image_drop(bare)
     }
@@ -50,4 +50,68 @@ test "presets leave HDR alone, and older edits have it" {
     e.set(HDR, 30.0)
     assert e.applied(built_in()[0], 50.0).p[HDR] == 30.0
     assert Edit.from_text(e.to_text())?.p[HDR] == 30.0
+}
+
+test "a photo in PQ has what is brighter than white" {
+    provide { Native } {
+        let image = Native.image_file(std.bytes.of_str("fixtures/hdr/pq.png"), 2048, 0)
+        assert image != 0 && Native.image_hdr(image) == 1
+        Native.image_drop(image)
+    }
+}
+
+/// A repair of a small spot, as Quick makes it, laid over the photo.
+priv fn mended(image: u32, x: f32, y: f32, ask: u32) -> Repair needs { Native, std.sys.Clock } {
+    Native.repair(image, [x, y, 0.02f32, 0.0f32], 0, ask)
+    let ev = wait_event(EV_REPAIR)
+    assert ev.status == ask && ev.count > 0
+    let at = Vec.filled<f32>(4, 0.0)
+    let data = Vec.filled<u8>(ev.count, 0)
+    assert Native.repair_take(ask, mut at, mut data) == ev.count
+    assert Native.image_mend(image, [Native.patch_put(data)], 1) == 1
+    Repair { id: 1, x: at[0].to_f64(), y: at[1].to_f64(), w: at[2].to_f64(), h: at[3].to_f64() }
+}
+
+test "a repair takes the light only from where it is" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(994, 0)
+        assert wait_for(run).total == 1
+        // So dark that what shines is a middle gray.
+        let e = Edit.new()
+        e.curve = [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 255.0, y: 100.0 }]
+        let image = saved_hdr(run, dir, "dark", e, 1, 0)
+        assert Native.image_hdr(image) == 1
+        let r = Edit { repairs: [mended(image, 0.1, 0.5, 61)], ..Edit.new() }
+        Native.export_save(run, image, r.recipe(r.geometry(384, 256, false), 0), curve_table(r.curve, CURVE_STEPS), 384, 256, std.bytes.of_str(dir), std.bytes.of_str("mended"), FileFormat { hdr: 1 })
+        assert wait_for(run).kind == EV_EXPORT_SAVED
+        let back = Native.image_file(std.bytes.of_str("$dir/mended.jpg"), 4096, 0)
+        assert Native.image_hdr(back) == 1
+        Native.image_drop(back)
+    }
+}
+
+test "a repair where a RAW photo is brighter than white can't be seen, at any exposure" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        for (k, ask) in [(13u64, 62u32), (15u64, 63u32)] {
+            let image = Native.image_file(std.bytes.of_str(STEPS), 4096, 0)
+            let x = (k.to_f32() + 0.5) / 16.0
+            let spot = mended(image, x, 0.125, ask)
+            for stops in [0.0f64, -1.0] {
+                let e = Edit.new()
+                e.set(EXPOSURE, stops)
+                let was = draw_at(image, e, 384, 256)
+                e.repairs = [spot.clone()]
+                let now = draw_at(image, e, 384, 256)
+                let i = (32u64 * 384 + k * 24 + 12) * 4 + 1
+                dbg("column $k at $stops: ${was[i]} then ${now[i]}")
+                assert off_by(now[i], was[i].to_f64()) <= 6.0
+            }
+            Native.image_drop(image)
+        }
+    }
 }

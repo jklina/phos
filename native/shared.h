@@ -21,6 +21,10 @@ static inline uint8_t sl_byte(float v) { return (uint8_t)(MIN(MAX(v, 0), 1) * 25
 void sl_buffer_fill(CVPixelBufferRef to, const float *rgba, int w, int h);
 // Where photos are looked at in the background, as many at once as suits this Mac right now.
 NSOperationQueue *sl_seen_work(void);
+// Draws Core Image pictures, in 16-bit float.
+@class CIContext, NSWindow;
+CIContext *sl_ci(void);
+NSWindow *sl_window(uint64_t host);  // nil when it is gone
 int sl_by_size(const void *a, const void *b);  // for qsort: floats, smallest first
 // Text for Blood: as much of s as fits, in whole characters, and how many bytes that is. 0 for nil.
 uint64_t sl_put_text(NSString *s, uint8_t *out, uint64_t cap);

@@ -9,6 +9,7 @@ All made for this project; no real photos, commercial LUTs or presets.
 | `detail-expected.json` | The mockup's output for a textured picture: the detail steps and geometry |
 | `import-expected.json` | What importing each file below should give |
 | `raw/` | `steps.dng`, a RAW file with known steps of light up to two stops above white, and `make.py`, which makes it. macOS doesn't open one much smaller |
+| `hdr/` | `pq.png`, a gray picture in PQ with a patch four times as bright as white, and `make.py`, which makes it |
 | `luts/` | Good `.cube` files, and `bad-*` ones that must be refused |
 | `lightroom/` | Good `.xmp` files, and `bad-*` ones that must be refused |
 

@@ -124,8 +124,8 @@ test "one LUT brought into Edit goes on the photo, and can be undone and removed
     edit(mut s, .LookAmount { to: 60.0, last: true })
     assert s.desk.steps.len() == 3 && s.desk.steps[2].label == "Teal 60%"
     // Deleting the look leaves it on this photo, still in its menu.
-    pre(mut s, .Delete { id: s.presets[16 + STOCKS.len()].id })
-    assert s.presets.len() == 16 + STOCKS.len() && s.look_ix() == STOCKS.len() + 1 && s.looks().len() == STOCKS.len() + 1
+    pre(mut s, .Delete { id: s.presets[built_in().len()].id })
+    assert s.presets.len() == built_in().len() && s.look_ix() == STOCKS.len() + 1 && s.looks().len() == STOCKS.len() + 1
     edit(mut s, .PickLook { ix: 0 })
     assert s.desk.edit.look is .None && s.desk.steps[3].label == "Remove look" && s.looks().len() == STOCKS.len()
     edit(mut s, .Undo)
@@ -142,13 +142,13 @@ test "renaming checks names, built-in presets stay, and deleting the chosen one 
     s.rename_preset(id, "Film", "matinee")
     assert s.dialog is .None
     s.rename_preset(id, "Golden Hour", "golden hour")
-    assert !s.album_error.is_empty() && s.presets[16 + STOCKS.len()].name == "Film"
-    assert s.presets[16 + STOCKS.len()].edit.look is .Some(l) && l.name == "Film"
+    assert !s.album_error.is_empty() && s.presets[built_in().len()].name == "Film"
+    assert s.presets[built_in().len()].edit.look is .Some(l) && l.name == "Film"
     pre(mut s, .Rename { id: GOLDEN_HOUR })
     pre(mut s, .Delete { id: GOLDEN_HOUR })
-    assert s.presets.len() == 17 + STOCKS.len()
+    assert s.presets.len() == built_in().len() + 1
     pre(mut s, .Delete { id })
-    assert s.presets.len() == 16 + STOCKS.len() && s.shelf.chosen == GOLDEN_HOUR
+    assert s.presets.len() == built_in().len() && s.shelf.chosen == GOLDEN_HOUR
 }
 
 /// Hands the photos of a drop over to macOS.

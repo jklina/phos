@@ -451,7 +451,7 @@ static float cubic(float t) {  // Catmull-Rom
     return t < 1 ? 1 + t * t * (1.5f * t - 2.5f) : t < 2 ? 2 + t * (-4 + t * (2.5f - .5f * t)) : 0;
 }
 
-NSData *sl_patch_from(id tex, sl_hole at, BOOL fill, const float *got, int gw, int gh, BOOL copy) {
+NSData *sl_patch_from(SLSource *src, sl_hole at, BOOL fill, const float *got, int gw, int gh, BOOL copy) {
     CGSize photo = CGSizeMake(at.pw, at.ph);
     CGRect see = at.see, box = at.box;
     const float *spots = at.spots;
@@ -468,7 +468,7 @@ NSData *sl_patch_from(id tex, sl_hole at, BOOL fill, const float *got, int gw, i
     double kx = box.size.width / w, ky = box.size.height / h;
     CGRect near = CGRectMake(box.origin.x - nl * kx, box.origin.y - nt * ky, nw * kx, nh * ky);
 
-    float *around = sl_texture_part(tex, near, nw, nh);
+    float *around = sl_source_part(src, near, nw, nh);
     uint8_t *edge = sl_brushed(spots, n, fill, box, photo, w, h, soft, 8);
     uint8_t *not = sl_brushed(spots, n, fill, near, photo, nw, nh, soft, 1);
     uint8_t *rgb = around && edge && not ? malloc((size_t)w * h * 4) : NULL;
@@ -521,14 +521,14 @@ NSData *sl_patch_from(id tex, sl_hole at, BOOL fill, const float *got, int gw, i
     return out;
 }
 
-static NSData *repair(id tex, uint32_t pw, uint32_t ph, const float *spots, uint64_t n, BOOL fill) {
+static NSData *repair(SLSource *src, uint32_t pw, uint32_t ph, const float *spots, uint64_t n, BOOL fill) {
     sl_hole at = sl_hole_of(pw, ph, spots, n, VIEW, SIDE, SIDE);
     if (CGRectIsEmpty(at.box)) return nil;
-    float *in = sl_texture_part(tex, at.see, SIDE, SIDE);
+    float *in = sl_source_part(src, at.see, SIDE, SIDE);
     uint8_t *hole = sl_brushed(spots, n, fill, at.see, CGSizeMake(pw, ph), SIDE, SIDE, at.soft, 1);
     float *got = in && hole ? fill_in(in, hole) : NULL;
     if (got) settle(got, in, hole);
-    NSData *out = got ? sl_patch_from(tex, at, fill, got, SIDE, SIDE, YES) : nil;
+    NSData *out = got ? sl_patch_from(src, at, fill, got, SIDE, SIDE, YES) : nil;
     free(in); free(hole); free(got);
     return out;
 }
@@ -568,10 +568,10 @@ void sl_repair_done(uint32_t ask, NSData *patch) {
 
 void sl_repair(uint32_t image, const float *spots, uint64_t len, uint32_t fill, uint32_t ask) {
     uint32_t w = 0, h = 0;
-    id tex = sl_image_texture(image, &w, &h);  // taken now, as the photo may change or close
-    NSData *brush = tex ? sl_brush_of(spots, len) : nil;
+    SLSource *src = sl_image_source(image, &w, &h);  // taken now, as the photo may change or close
+    NSData *brush = src ? sl_brush_of(spots, len) : nil;
     dispatch_async(queue(), ^{
-        @autoreleasepool { sl_repair_done(ask, brush ? repair(tex, w, h, brush.bytes, len / 4, fill != 0) : nil); }
+        @autoreleasepool { sl_repair_done(ask, brush ? repair(src, w, h, brush.bytes, len / 4, fill != 0) : nil); }
     });
 }
 

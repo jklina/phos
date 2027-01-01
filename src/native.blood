@@ -106,7 +106,7 @@ pub extern service Native {
     fn thumb_next(mut out: ThumbHead) -> u32 = "sl_thumb_next"
     fn thumb_take(mut out: [u8]) -> u64 = "sl_thumb_take"
     fn image_put(rgba: [u8], w: u32, h: u32) -> u32 = "sl_image_put"
-    fn image_file(path: [u8], edge: u32, camera: u32) -> u32 = "sl_image_file"
+    fn image_file(path: [u8], edge: u32, plain: u32) -> u32 = "sl_image_file"
     fn image_drop(image: u32) = "sl_image_drop"
     fn image_hdr(image: u32) -> u32 = "sl_image_hdr"
     fn glow(host: u64, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, room: f32, left: f32, top: f32, wide: f32, high: f32) -> u32 = "sl_glow"

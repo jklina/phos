@@ -924,7 +924,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
     }
 }
 
-/// Color tables on the graphics chip, read from the database when first needed.
+/// Color tables on the graphics chip, read when first needed: from the database, or the app's own films from their files.
 priv struct LookSlot { id: str, handle: u32, bytes: u64, turn: u64 }
 @derive(Copy)
 priv struct PatchSlot { id: u32, handle: u32, bytes: u64, turn: u64 }
@@ -942,23 +942,21 @@ fn Looks.find(mut l: Looks, mut d: Disk, e: Edit) -> u32 needs { Native, std.sys
             return l.slots[i].handle
         }
     }
-    let handle: u32 = 0
-    let bytes: u64 = 0
+    let table: Option<Table> = .None
     if stock_of(look.id) is .Some(i) {
-        try {
-            let t = read_film(std.sys.Fs.read("${app_path()}/Contents/Resources/films/${STOCKS[i].name}.phosfilm")?)?.table.clone()
-            handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
-            bytes = t.rgb.len() * 8 / 3
-        } catch {
+        try { table = .Some(read_film(std.sys.Fs.read("${app_path()}/Contents/Resources/films/${STOCKS[i].name}.phosfilm")?)?.table.clone()) } catch {
             Refused.Because { why } => log("film: $why")
             std.sys.IoError { .. } => log("film: it isn't in the app")
         }
-    } else { d.with { mut st => try {
-        if st.look(std.num.parse_u32(look.id) ?? 0)? is .Some(t) {
-            handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
-            bytes = t.rgb.len() * 8 / 3
-        }
-    } catch { why => log("look: $why") } } }
+    } else {
+        d.with { mut st => try { table = st.look(std.num.parse_u32(look.id) ?? 0)? } catch { why => log("look: $why") } }
+    }
+    let handle: u32 = 0
+    let bytes: u64 = 0
+    if table is .Some(t) {
+        handle = Native.look_put(t.rgb, t.dims, t.n, t.range)
+        bytes = t.rgb.len() * 8 / 3
+    }
     if handle == 0 { log("no table for a look") }
     l.slots.push(LookSlot { id: look.id.clone(), handle, bytes, turn: l.turn })
     let sum: u64 = 0
@@ -1064,14 +1062,10 @@ priv struct Glow { shot: Shot, room: f32, x: f32, y: f32, w: f32, h: f32 }
 /// Lays the light above white over the photo, which Blood can't draw. It lies over everything, so it is only there while
 /// nothing but the lamp's and rays' handles is drawn on the photo. True when it has to be tried again.
 priv fn paint_glow(host: u64, s: State, want: Option<Shot>, mut have: Option<Glow>, a: Asset, look: u32) -> bool needs { Native } {
-    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && s.dialog is .None && s.menu is .None
+    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && s.dialog is .None && s.menu is .None && !s.intake.over
     let room = if free { Native.glow_room(host) } else { 0.0 }
-    let .Some(shot) = want else {
-        if !(have is .None) { Native.glow_off() }
-        have = .None
-        return false
-    }
-    if room <= 0.0 || shot.edit.p[HDR] == 0.0 {
+    let show: Option<Shot> = if want is .Some(x) && room > 0.0 && x.edit.p[HDR] != 0.0 { .Some(x.clone()) } else { .None }
+    let .Some(shot) = show else {
         if !(have is .None) { Native.glow_off() }
         have = .None
         return false
@@ -1199,7 +1193,6 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
         let w = (s.tile_w() * scale).to_u32()
         let h = std.num.max((s.shelf.tile_h * scale).to_u32(), 1)
         let edit = s.tile_edit(ix)
-        let look = l.ready(mut d, s.desk.image, edit, true)
         let depth = edit.wants_depth() && Native.depth_want(s.desk.image, 1) == DEPTH_READY
         let shot = Shot { image: s.desk.image, edit, whole: false, w, h, part: Tile { w, h }, depth }
         if slots[at].of is .Some(was) && was == shot { continue }
@@ -1207,6 +1200,7 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
             left = true
             break
         }
+        let look = l.ready(mut d, shot.image, shot.edit, true)
         let g = shot.edit.geometry(a.w, a.h, false)
         let px = develop(shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), w, h, shot.part)
         let ok = false

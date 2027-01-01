@@ -6,6 +6,7 @@
 #import "shared.h"
 
 #define SIDE 2048  // the gain maps of cameras aren't larger either
+#define FLOATS ((CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder16Little)
 
 static BOOL has_hdr(CGImageSourceRef src, size_t ix) {
     for (id kind in @[(id)kCGImageAuxiliaryDataTypeISOGainMap, (id)kCGImageAuxiliaryDataTypeHDRGainMap]) {
@@ -17,6 +18,19 @@ static BOOL has_hdr(CGImageSourceRef src, size_t ix) {
     BOOL is = space && CGColorSpaceUsesITUR_2100TF(space);
     if (img) CGImageRelease(img);
     return is;
+}
+
+// plain at w by h, drawn as render.m does: in PQ and HLG it would still have its light above white.
+static CGImageRef tamed(CGImageRef plain, size_t w, size_t h) {
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef cx = CGBitmapContextCreate(NULL, w, h, 16, w * 8, srgb, FLOATS);
+    CGColorSpaceRelease(srgb);
+    if (!cx) return NULL;
+    CGContextSetInterpolationQuality(cx, kCGInterpolationHigh);
+    CGContextDrawImage(cx, CGRectMake(0, 0, w, h), plain);
+    CGImageRef out = CGBitmapContextCreateImage(cx);
+    CGContextRelease(cx);
+    return out;
 }
 
 static float bright(const __fp16 *p) { return MAX(.2126f * p[0] + .7152f * p[1] + .0722f * p[2], 0.f); }
@@ -32,17 +46,14 @@ __fp16 *sl_hdr_read(NSData *file, CGImageSourceRef src, size_t ix, CGImageRef pl
     size_t gw = MAX(1, (size_t)round(pw * f)), gh = MAX(1, (size_t)round(ph * f)), n = gw * gh;
     __fp16 *hdr = calloc(n, 8), *out = malloc(n * 2);
     CGColorSpaceRef linear = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
-    CGContextRef cx = CGBitmapContextCreate(NULL, gw, gh, 16, gw * 8, linear, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapFloatComponents | kCGBitmapByteOrder16Little);
-    BOOL ok = hdr && out && cx;
+    CGContextRef cx = CGBitmapContextCreate(NULL, gw, gh, 16, gw * 8, linear, FLOATS);
+    CGImageRef normal = tamed(plain, gw, gh);
+    BOOL ok = hdr && out && cx && normal;
     if (ok) {
-        static dispatch_once_t once;
-        static CIContext *ci;
-        dispatch_once(&once, ^{ ci = [CIContext contextWithOptions:@{kCIContextWorkingFormat: @(kCIFormatRGBAh), kCIContextCacheIntermediates: @NO}]; });
         img = [img imageByApplyingTransform:CGAffineTransformMakeTranslation(-all.origin.x, -all.origin.y)];
         img = [[img imageByClampingToExtent] imageByApplyingTransform:CGAffineTransformMakeScale(gw / all.size.width, gh / all.size.height) highQualityDownsample:YES];
-        [ci render:img toBitmap:hdr rowBytes:(ptrdiff_t)gw * 8 bounds:CGRectMake(0, 0, gw, gh) format:kCIFormatRGBAh colorSpace:linear];
-        CGContextSetInterpolationQuality(cx, kCGInterpolationHigh);
-        CGContextDrawImage(cx, CGRectMake(0, 0, gw, gh), plain);
+        [sl_ci() render:img toBitmap:hdr rowBytes:(ptrdiff_t)gw * 8 bounds:CGRectMake(0, 0, gw, gh) format:kCIFormatRGBAh colorSpace:linear];
+        CGContextDrawImage(cx, CGRectMake(0, 0, gw, gh), normal);
         const uint8_t *base = CGBitmapContextGetData(cx);
         size_t row = CGBitmapContextGetBytesPerRow(cx);
         float top = 0;
@@ -57,6 +68,7 @@ __fp16 *sl_hdr_read(NSData *file, CGImageSourceRef src, size_t ix, CGImageRef pl
         ok = top > .15f;  // less than that is only rounding
     }
     if (cx) CGContextRelease(cx);
+    CGImageRelease(normal);
     CGColorSpaceRelease(linear);
     free(hdr);
     if (!ok) { free(out); return NULL; }
@@ -73,12 +85,9 @@ __fp16 *sl_hdr_read(NSData *file, CGImageSourceRef src, size_t ix, CGImageRef pl
 - (BOOL)isAccessibilityElement { return NO; }
 @end
 
-extern void *blood_mac_nswindow(uint64_t host);
 static __weak SLGlowView *g_glow;
 
-static NSWindow *window_of(uint64_t host) { return host ? (__bridge NSWindow *)blood_mac_nswindow(host) : nil; }
-
-float sl_hdr_room(uint64_t host) {
+float sl_glow_room(uint64_t host) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         // How much room there is changes with the screen's brightness, and grows once something needs it.
@@ -86,7 +95,7 @@ float sl_hdr_room(uint64_t host) {
             [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *x) { sl_push_event((sl_event){.kind = SL_EV_SCREEN}); }];
     });
-    NSScreen *on = window_of(host).screen;
+    NSScreen *on = sl_window(host).screen;
     if (!on || on.maximumPotentialExtendedDynamicRangeColorComponentValue < 1.2) return 0;
     // Until the first light is there macOS gives next to none. In steps, as it grows little by little.
     return MAX(1.f, roundf(log2f(on.maximumExtendedDynamicRangeColorComponentValue) * 10) / 10);
@@ -98,7 +107,7 @@ void sl_hdr_lay(uint64_t host, IOSurfaceRef surface, CGRect at) {
         if (v && !v.hidden) { v.hidden = YES; v.layer.contents = nil; }
         return;
     }
-    NSView *all = window_of(host).contentView;
+    NSView *all = sl_window(host).contentView;
     if (!all) return;
     if (!v || v.superview != all) {
         v = [[SLGlowView alloc] initWithFrame:NSZeroRect];

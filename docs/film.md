@@ -32,7 +32,7 @@ Text. Lines with `#` are notes, where the source and license are. `PHOS_FILM 1`,
 
 ## Adding one
 
-**To the app:** a line in `COLOR` in `scripts/make-films.py`, which writes the file, and one in `STOCKS` in `src/films.blood`. Never change the `id` of one: photos are saved with it. Say what was changed in `films/CHANGELOG.txt`.
+**To the app:** a line in `COLOR` in `scripts/make-films.py`, which writes the file, and one in `STOCKS` in `src/films.blood`. Never change the `id` of one: photos are saved with it. Add it to the table in `films/README.md`, and say what was changed in `films/CHANGELOG.txt`.
 
 **Of your own:** write a file as above and import it.
 

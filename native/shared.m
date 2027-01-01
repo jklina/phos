@@ -1,4 +1,6 @@
 #import "shared.h"
+#import <AppKit/AppKit.h>
+#import <CoreImage/CoreImage.h>
 
 dispatch_queue_t sl_queue(const char *name, qos_class_t how) {
     return dispatch_queue_create(name, dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, how, 0));
@@ -59,3 +61,14 @@ uint64_t sl_put_text(NSString *s, uint8_t *out, uint64_t cap) {
 NSString *sl_text_of(const uint8_t *s, uint64_t len) {
     return [[NSString alloc] initWithBytes:s length:len encoding:NSUTF8StringEncoding];
 }
+
+CIContext *sl_ci(void) {
+    static dispatch_once_t once;
+    static CIContext *cx;
+    dispatch_once(&once, ^{ cx = [CIContext contextWithOptions:@{kCIContextWorkingFormat: @(kCIFormatRGBAh), kCIContextCacheIntermediates: @NO}]; });
+    return cx;
+}
+
+extern void *blood_mac_nswindow(uint64_t host);
+
+NSWindow *sl_window(uint64_t host) { return host ? (__bridge NSWindow *)blood_mac_nswindow(host) : nil; }

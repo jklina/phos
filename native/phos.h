@@ -151,8 +151,8 @@ typedef struct {
 typedef struct { uint32_t x, y, w, h; } sl_part;
 
 uint32_t sl_image_put(const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);  // sRGB, upright
-// A photo file, for tests: as sl_photo_open loads it, or of a RAW file the camera's own picture. 0 when it can't be read.
-uint32_t sl_image_file(const uint8_t *path, uint64_t len, uint32_t edge, uint32_t camera);
+// A photo file, for tests: as sl_photo_open loads it, or with plain as an ordinary program shows it. 0 when it can't be read.
+uint32_t sl_image_file(const uint8_t *path, uint64_t len, uint32_t edge, uint32_t plain);
 void     sl_image_drop(uint32_t image);
 uint32_t sl_image_hdr(uint32_t image);  // 1 when it has something brighter than white
 // Draws the light the picture has above white and lays it over the window, for screens that can show it: w, h and part as

@@ -210,12 +210,12 @@ done:
     free(near);
 }
 
-static NSData *fill_in(id tex, uint32_t pw, uint32_t ph, const float *spots, uint64_t n, BOOL fill, uint32_t seed, uint32_t ask) {
+static NSData *fill_in(SLSource *src, uint32_t pw, uint32_t ph, const float *spots, uint64_t n, BOOL fill, uint32_t seed, uint32_t ask) {
     sl_hole at = sl_hole_of(pw, ph, spots, n, 2, MOST, MOST);
     if (CGRectIsEmpty(at.box)) return nil;
     double k = MIN(1, MOST / MAX(at.see.size.width, at.see.size.height));
     int w = MAX(64, (int)lround(at.see.size.width * k / 16) * 16), h = MAX(64, (int)lround(at.see.size.height * k / 16) * 16);
-    float *seen = sl_texture_part(tex, at.see, w, h), *got = NULL;
+    float *seen = sl_source_part(src, at.see, w, h), *got = NULL;
     uint8_t *hole = sl_brushed(spots, n, fill, at.see, CGSizeMake(pw, ph), w, h, at.soft, 1);
     NSMutableData *ask_for = [NSMutableData dataWithLength:16 + (size_t)w * h * 3];
     NSData *out = nil;
@@ -238,7 +238,7 @@ static NSData *fill_in(id tex, uint32_t pw, uint32_t ph, const float *spots, uin
             const uint8_t *from = body.bytes;
             for (size_t i = 0; i < body.length; i++) got[i] = from[i] / 255.f;
             match(got, seen, hole, w, h);
-            out = sl_patch_from(tex, at, fill, got, w, h, NO);
+            out = sl_patch_from(src, at, fill, got, w, h, NO);
         }
     }
     free(seen); free(hole); free(got);
@@ -269,11 +269,11 @@ void sl_fill_stop(void) {
 
 void sl_fill(uint32_t image, const float *spots, uint64_t len, uint32_t fill, uint32_t seed, uint32_t ask) {
     uint32_t w = 0, h = 0, n = stops();
-    id tex = sl_image_texture(image, &w, &h);  // taken now, as the photo may change or close
-    NSData *brush = tex ? sl_brush_of(spots, len) : nil;
+    SLSource *src = sl_image_source(image, &w, &h);  // taken now, as the photo may change or close
+    NSData *brush = src ? sl_brush_of(spots, len) : nil;
     dispatch_async(queue(), ^{
         @autoreleasepool {
-            NSData *patch = brush && begin(n) ? fill_in(tex, w, h, brush.bytes, len / 4, fill != 0, seed, ask) : nil;
+            NSData *patch = brush && begin(n) ? fill_in(src, w, h, brush.bytes, len / 4, fill != 0, seed, ask) : nil;
             if (patch) rest_later();
             else if (n == stops()) end();  // whatever went wrong, start over
             sl_repair_done(ask, patch);

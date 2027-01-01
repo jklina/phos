@@ -1,7 +1,7 @@
 #import "raw.h"
+#import "shared.h"
 #import <CoreImage/CoreImage.h>
 #import <CoreImage/CIRAWFilter.h>
-#import <Metal/Metal.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 BOOL sl_raw_is(CGImageSourceRef src) {
@@ -10,13 +10,6 @@ BOOL sl_raw_is(CGImageSourceRef src) {
 }
 
 __fp16 *sl_raw_develop(NSData *file, CGImageSourceRef src, uint32_t edge, uint32_t *w, uint32_t *h, uint32_t *smaller) {
-    static dispatch_once_t once;
-    static CIContext *cx;
-    dispatch_once(&once, ^{
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        NSDictionary *how = @{kCIContextWorkingFormat: @(kCIFormatRGBAh), kCIContextCacheIntermediates: @NO};
-        cx = dev ? [CIContext contextWithMTLDevice:dev options:how] : [CIContext contextWithOptions:how];
-    });
     CIRAWFilter *f = [CIRAWFilter filterWithImageData:file identifierHint:(__bridge NSString *)CGImageSourceGetType(src)];
     double whole = f ? MAX(f.nativeSize.width, f.nativeSize.height) : 0;
     if (!(whole >= 1)) return NULL;
@@ -30,7 +23,7 @@ __fp16 *sl_raw_develop(NSData *file, CGImageSourceRef src, uint32_t edge, uint32
     __fp16 *px = malloc((size_t)pw * ph * 8);
     if (!px) return NULL;
     CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
-    [cx render:img toBitmap:px rowBytes:(ptrdiff_t)pw * 8 bounds:CGRectMake(ceil(img.extent.origin.x - .01), ceil(img.extent.origin.y - .01), pw, ph)
+    [sl_ci() render:img toBitmap:px rowBytes:(ptrdiff_t)pw * 8 bounds:CGRectMake(ceil(img.extent.origin.x - .01), ceil(img.extent.origin.y - .01), pw, ph)
         format:kCIFormatRGBAh colorSpace:srgb];
     CGColorSpaceRelease(srgb);
     BOOL drawn = NO;

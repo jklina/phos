@@ -350,11 +350,8 @@ test "a 2,500 px preview with everything on: time on the graphics chip" {
 /// What a flat picture of `rgb` becomes with only this LUT on it.
 priv fn through(file: str, rgb: [u8; 3], amount: f64) -> [u8; 3] needs { std.sys.Fs, Native } fails { std.sys.IoError, Refused } {
     let t = read_cube(std.sys.Fs.read("fixtures/luts/$file")?)?
-    let look = Native.look_put(t.rgb, t.dims, t.n, t.range)
     let image = Native.image_put(flat(rgb[0], rgb[1], rgb[2], 8, 8), 8, 8)
-    let e = Edit { look: .Some(Look { id: "1", name: "x", amount }), ..Edit.new() }
-    let px = develop(image, e.recipe(e.geometry(8, 8, false), look), curve_table(e.curve, CURVE_STEPS), 8, 8, Tile { w: 8, h: 8 })
-    Native.look_drop(look)
+    let px = with_look(image, t, amount, 8, 8, Tile { w: 8, h: 8 })
     Native.image_drop(image)
     [px[0], px[1], px[2]]
 }
