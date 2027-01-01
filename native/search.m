@@ -1,6 +1,6 @@
 // Runs MobileCLIP, which turns photos and descriptions into numbers that are alike when they fit
 // together. What the numbers are used for is in src/sight.blood. READ ONLY towards Photos.
-#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
 #import <CoreML/CoreML.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ImageIO/ImageIO.h>

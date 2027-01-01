@@ -1,0 +1,222 @@
+/// The window on an iPhone or iPad: the library with its lists below, and one photo with its adjustments.
+namespace phos
+
+fn draw_touch(s: State, mut v: ui.View<Msg>) {
+    let _ = v.width()  // rebuild when the screen turns
+    let root = v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(TEXT)), font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+    v.col("root", ui.Box { style: root, ..ui.Box.fill() }) { mut v =>
+        v.stack("all", ui.Box.fill()) { mut v =>
+            v.col("page", ui.Box.fill()) { mut v => if !s.open { touch_connect(s, mut v) } else if s.screen is .Edit { touch_edit(s, mut v) } else { touch_library(s, mut v) } }
+            if !s.toast.is_empty() || !s.trouble.is_empty() { toast(s, mut v) }
+        }
+    }
+}
+
+/// A button to tap: at least 44 points each way, as Apple asks.
+priv fn tap(mut v: ui.View<Msg>, key: str, symbol: str, label: str, color: u32, off: bool, msg: Msg) {
+    let st = v.style(ui.Style { opacity: if off { OFF } else { 1.0 }, pressed_bg: .Some(rgb(RAISE)), radius: 8.0 })
+    v.col(key, ui.Box { align: .Center, justify: .Center, style: st, ..fixed(44.0, 44.0) }) { mut v =>
+        if !off { v.on_click(msg.clone()) }
+        glyph(mut v, "icon", symbol, 24.0, 19.0, color)
+    }
+    v.describe_label(label)
+    if off { v.describe(ui.DISABLED, "") }
+}
+
+priv fn top(mut v: ui.View<Msg>, inside: |mut ui.View<Msg>| -> ()) {
+    v.row("top", ui.Box { h: pt(TOP_H), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => inside(mut v) }
+}
+
+// ---- the first screen ----
+
+priv fn touch_connect(s: State, mut v: ui.View<Msg>) {
+    let size = s.mosaic_size()
+    mosaic(mut v, s.intro, size.w, size.h)
+    v.col("words", ui.Box { w: .Fill, h: .Fill, gap: 20.0, pad: ui.Insets.xy(24.0, 24.0) }) { mut v =>
+        if s.reading > 0 {
+            headline(s, mut v, "Reading your library")
+            progress(mut v, std.num.min(400.0, s.win.w - 48.0), s.reading.to_f32() / std.num.max(1, s.reading_of).to_f32(), "Reading your library")
+            body(mut v, "count", "${grouped(s.reading)} of ${photos_text(s.reading_of)}")
+        } else if s.access is .Denied | .Restricted {
+            headline(s, mut v, "Phos can’t see your photos yet.")
+            body(mut v, "body", "Turn on Photos for Phos in Settings, then come back.")
+            big_button(mut v, "settings", "Open Settings", true, .Settings)
+        } else {
+            headline(s, mut v, "Let’s tame that photo pile.")
+            body(mut v, "body", "Edit your Apple Photos library with light that knows near from far. Your originals are never changed.")
+            big_button(mut v, "go", "Connect Apple Photos", true, .Connect)
+        }
+    }
+}
+
+// ---- the library ----
+
+priv fn touch_library(s: State, mut v: ui.View<Msg>) {
+    let home = s.source.home()
+    top(mut v) { mut v =>
+        if s.source != home { tap(mut v, "back", "chevron.left", "Back to ${if home is .Events { "Events" } else { "Albums" }}", TEXT, false, .Show { source: home }) } else { v.spacer("edge", pt(8.0), pt(1.0)) }
+        v.col("title", ui.Box { w: .Fill, h: .Hug, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            one_line(mut v, "name", s.title(), ui.FACE_BOLD, TEXT)
+            v.describe_heading()
+            one_line(mut v, "about", if s.source is .Events { events_text((s.shown.filter { k => !s.is_strip(k) }).len()) } else if s.source is .Albums { albums_text(s.shown.len()) } else if s.access is .Limited { "${photos_text(s.shown.len())}, only those you allowed" } else { photos_text(s.shown.len()) }, ui.FACE_REGULAR, MUTED)
+        }
+    }
+    if s.shown.is_empty() {
+        v.col("empty", ui.Box { align: .Center, justify: .Center, gap: 8.0, w: .Fill, h: pt(s.grid_h()) }) { mut v =>
+            words(mut v, if s.events.old && s.source is .Events { "Working out your events…" } else { "Nothing here yet" }, 17.0, ui.FACE_SEMIBOLD, TEXT)
+        }
+    } else { photos(s, mut v) }
+    v.row("lists", ui.Box { h: pt(SHELF_H), align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
+        for (key, name, symbol, to) in [("all", "Photos", "photo", Source.All), ("events", "Events", "calendar", Source.Events), ("albums", "Albums", "rectangle.stack", Source.Albums), ("favorites", "Favorites", "heart", Source.Favorites), ("edited", "Edited", "slider.horizontal.3", Source.Edited)] {
+            let on = home == to
+            v.col(key, ui.Box { align: .Center, justify: .Center, gap: 2.0, ..fixed(64.0, 48.0) }) { mut v =>
+                v.on_click(.Show { source: to })
+                glyph(mut v, "icon", symbol, 24.0, 18.0, if on { 0xffffff } else { MUTED })
+                words(mut v, name, 11.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { 0xffffff } else { MUTED })
+            }
+            v.describe_label(name)
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}
+
+/// A photo in the grid. A tap opens it.
+fn touch_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
+    let key = s.shown[i]
+    v.stack_at("tile", key.to_u64(), fixed(w + 2.0 * EDGE, h + 2.0 * EDGE)) { mut v =>
+        v.on_click(.OpenIn { key })
+        v.col("photo", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v => picture(s, mut v, key, w, h) }
+        if s.favorite(key) || s.is_edited(key) {
+            v.row("marks", ui.Box { align: .End, gap: 4.0, pad: ui.Insets.all(EDGE + 5.0), ..ui.Box.fill() }) { mut v =>
+                if s.favorite(key) { glyph(mut v, "fav", "heart.fill", 16.0, 12.0, 0xffffff) }
+                if s.is_edited(key) { glyph(mut v, "edited", "slider.horizontal.3", 16.0, 12.0, 0xffffff) }
+            }
+        }
+    }
+    v.describe_image(spoken(s, key, i))
+}
+
+// ---- one photo ----
+
+priv fn touch_edit(s: State, mut v: ui.View<Msg>) {
+    top(mut v) { mut v =>
+        tap(mut v, "back", "chevron.left", "Back to the library", TEXT, false, .Go { to: .Library })
+        tap(mut v, "undo", "arrow.uturn.backward", "Undo", TEXT, !s.can_undo(), act(.Undo))
+        tap(mut v, "redo", "arrow.uturn.forward", "Redo", TEXT, !s.can_redo(), act(.Redo))
+        v.space()
+        let loved = s.favorite(s.desk.key)
+        tap(mut v, "favorite", if loved { "heart.fill" } else { "heart" }, if loved { "Take out of favorites" } else { "Favorite" }, TEXT, false, .FlipFavorite)
+        tap(mut v, "original", if s.desk.original { "eye.slash" } else { "eye" }, "Show the original", if s.desk.original { ACCENT } else { TEXT }, s.cropping(), act(.Original))
+        tap(mut v, "share", "square.and.arrow.up", "Share", TEXT, s.cropping() || s.out.running || s.desk.image == 0, .Share)
+    }
+    if s.beside() {
+        v.row("both", ui.Box.fill()) { mut v =>
+            stage_view(s, mut v)
+            sheet(s, mut v, SHEET_W)
+        }
+    } else {
+        stage_view(s, mut v)
+        sheet(s, mut v, s.win.w)
+    }
+}
+
+/// What each tab opens: a section, or 100 for cropping and 101 for repairs.
+priv const CROP_TAB: u64 = 100
+priv const MEND_TAB: u64 = 101
+priv const TABS: [(str, u64); 12] = [("Crop", 100), ("Light", 0), ("Color", 1), ("Curve", 3), ("Mixer", 4), ("Toning", 5), ("Depth", 6), ("Fog", 7), ("Lamp", 8), ("Rays", 9), ("Detail", 10), ("Repair", 101)]
+
+priv fn sheet(s: State, mut v: ui.View<Msg>, w: f32) {
+    let h: ui.Sizing = if s.beside() { .Fill } else { pt(s.sheet_h()) }
+    let side = 16.0
+    let room = w - 2.0 * side
+    v.col("sheet", ui.Box { w: pt(w), h, style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
+        if s.cropping() { crop_sheet(s, mut v, room) } else if s.desk.mending { mend_sheet(s, mut v, room) } else {
+            v.col("tabs", ui.Box { h: pt(SHEET_TABS_H), gap: 4.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                for r in 0u64..2 {
+                    v.row_ix(r, ui.Box { h: pt(38.0), gap: 4.0 }) { mut v =>
+                        for i in r * 6..r * 6 + 6 {
+                            let (name, to) = TABS[i]
+                            let on = to == s.tab()
+                            let st = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), pressed_bg: .Some(rgb(RAISE)), radius: 8.0 })
+                            v.col(name, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+                                v.on_click(act(if to == CROP_TAB { .Crop } else if to == MEND_TAB { .Mend } else { .Only { ix: to } }))
+                                words(mut v, name, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { 0xffffff } else { TEXT })
+                            }
+                            v.describe_label(name)
+                            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                        }
+                    }
+                }
+            }
+            v.scroll("s${s.tab()}", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets.xy(side, 4.0) }) { mut v =>
+                // The curve is as high as it is wide, and all of it has to fit, with what is said below it.
+                section(s, mut v, s.tab(), if s.tab() == 3 && !s.beside() { std.num.min(room, s.sheet_h() - SHEET_TABS_H - 44.0) } else { room })
+                v.spacer("end", .Fill, pt(16.0))
+            }
+        }
+    }
+}
+
+/// One setting. A tap on its number puts it back.
+fn touch_adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
+    let value = s.desk.edit.p[ix]
+    let moved = value != Edit.new().p[ix]
+    v.col("set$ix", ui.Box { h: pt(62.0) }) { mut v =>
+        v.row("top", ui.Box { h: pt(28.0), align: .Center }) { mut v =>
+            words(mut v, setting_label(ix), 15.0, ui.FACE_REGULAR, TEXT)
+            v.space()
+            v.row("value", ui.Box { w: .Hug, h: pt(28.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 24.0, specified: true } }) { mut v =>
+                if moved { v.on_click(act(.ResetOne { ix })) }
+                if moved { glyph(mut v, "reset", "arrow.counterclockwise", 16.0, 12.0, MUTED) }
+                words(mut v, number(value), 15.0, ui.FACE_REGULAR, if moved { TEXT } else { MUTED })
+            }
+            v.describe_label(if moved { "Reset ${std.text.lower(setting_title(ix))}" } else { number(value) })
+        }
+        let t = Track { min: setting_min(ix).to_f32(), max: setting_max(ix).to_f32(), step: if ix == EXPOSURE { 0.05 } else { 1.0 }, w, zero: 0.0, stops: stops_of(ix), h: 32.0, knob: 24.0 }
+        slider(mut v, "slider", setting_title(ix), value.to_f32(), t) { x, last => if last { act(.Settle { ix, to: x.to_f64() }) } else { act(.Slide { ix, to: x.to_f64() }) } }
+    }
+}
+
+priv fn crop_sheet(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("crop", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+        v.row("shapes", ui.Box { h: pt(36.0), gap: 4.0 }) { mut v =>
+            for i in 0..SHAPES.len() {
+                let on = SHAPES[i] == s.desk.shape
+                let st = v.style(ui.Style { bg: .Some(rgb(if on { RAISE2 } else { PANEL })), pressed_bg: .Some(rgb(RAISE)), radius: 8.0 })
+                v.col_ix(i, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+                    v.on_click(act(.Shape { ix: i }))
+                    words(mut v, if i == 0 { "Free" } else { SHAPE_NAMES[i] }, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT)
+                }
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+        v.col("angle", ui.Box { h: pt(60.0) }) { mut v =>
+            v.row("top", ui.Box { h: pt(28.0), align: .Center }) { mut v =>
+                words(mut v, "Straighten", 15.0, ui.FACE_REGULAR, TEXT)
+                v.space()
+                words(mut v, degrees(s.desk.edit.angle), 15.0, ui.FACE_REGULAR, TEXT)
+            }
+            slider(mut v, "slider", "Straighten", s.desk.edit.angle.to_f32(), Track { min: -20.0, max: 20.0, step: 0.1, w, zero: 0.0, unit: "°", h: 32.0, knob: 24.0 }) { x, _last => act(.Angle { to: x.to_f64() }) }
+        }
+        let look = ButtonLook { h: 44.0, size: 15.0, fill: true }
+        v.row("turns", ui.Box { h: pt(44.0), gap: 8.0 }) { mut v =>
+            button(mut v, "turn", "Rotate", look, act(.Turn))
+            button(mut v, "flip", "Flip", look, act(.Flip))
+        }
+        v.row("ends", ui.Box { h: pt(44.0), gap: 8.0 }) { mut v =>
+            button(mut v, "cancel", "Cancel", look, act(.CropEnd { keep: false }))
+            button(mut v, "done", "Done", ButtonLook { primary: true, ..look }, act(.CropEnd { keep: true }))
+        }
+    }
+}
+
+priv fn mend_sheet(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("mend", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+        words(mut v, "Brush over something small to remove it.", 15.0, ui.FACE_REGULAR, TEXT)
+        v.col("size", ui.Box { h: pt(60.0) }) { mut v =>
+            v.row("top", ui.Box { h: pt(28.0), align: .Center }) { mut v => words(mut v, "Brush size", 15.0, ui.FACE_REGULAR, TEXT) }
+            slider(mut v, "slider", "Brush size", s.desk.brush, Track { min: BRUSH_MIN, max: BRUSH_MAX, step: 1.0, w, zero: BRUSH_MIN, h: 32.0, knob: 24.0 }) { x, _last => act(.Brush { to: x }) }
+        }
+        v.row("ends", ui.Box { h: pt(44.0), gap: 8.0 }) { mut v => button(mut v, "done", "Done", ButtonLook { h: 44.0, size: 15.0, fill: true, primary: true }, act(.Mend)) }
+    }
+}

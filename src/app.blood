@@ -279,6 +279,8 @@ pub enum Msg {
     AiDid { n: u32 }
     AiUndo { n: u32 }
     AiUndoAll
+    /// Makes a file of the open photo, for the share sheet of iOS.
+    Share
     Ask { dialog: Dialog }
     AlbumName { text: str }
     AlbumCreate
@@ -322,6 +324,8 @@ pub enum Msg {
 pub struct Album { pub id: u32, pub title: str, pub keys: Vec<u32>, pub fold: str = "", pub hidden: u64 = 0, pub shared: bool = false, pub covers: Vec<u32> = [], pub lid: str = "" }
 
 pub struct State {
+    /// Runs on an iPhone or iPad: another layout, and only what `touch_view.blood` offers.
+    pub touch: bool = false
     pub access: Access = .NotAsked
     pub todo: Vec<Todo> = []
     /// Photos read so far; above 0 only when reading takes long enough to show.
@@ -476,14 +480,15 @@ pub struct State {
 // ---- sizes ----
 
 pub fn State.narrow(s: State) -> bool { s.win.w < NARROW }
-pub fn State.side_shown(s: State) -> bool { s.narrow() == s.side_toggled }
-pub fn State.info_w(s: State) -> f32 { if s.narrow() { 240.0 } else { 272.0 } }
+pub fn State.side_shown(s: State) -> bool { !s.touch && s.narrow() == s.side_toggled }
+pub fn State.info_w(s: State) -> f32 { if s.touch { 0.0 } else if s.narrow() { 240.0 } else { 272.0 } }
 pub fn State.main_w(s: State) -> f32 {
     let side = if s.side_shown() && !s.narrow() { SIDE_W } else { 0.0 }
     std.num.max(0.0, s.win.w - side - s.info_w())
 }
 pub fn State.grid_w(s: State) -> f32 { std.num.max(0.0, s.main_w() - 2.0 * PAD) }
 pub fn State.grid_h(s: State) -> f32 {
+    if s.touch { return std.num.max(0.0, s.win.h - TOP_H - SHELF_H) }
     let note = if s.note().is_empty() { 0.0 } else { NOTE_H }
     std.num.max(0.0, s.win.h - TOP_H - HEAD_H - note)
 }
@@ -808,7 +813,8 @@ priv fn State.relayout_at(mut s: State, hold: u32, part: f64) {
         .Events => s.event_grid(w)
         .Albums => Grid.covers(s.shown.len(), w, s.starts, [], YEAR_H, 0.0)
         .People | .Pets => Grid.sets(move ratios, w, person_w(w), s.starts)
-        _ => Grid.sets(move ratios, w, s.target, s.starts)
+        // Nothing under the photos on a small screen.
+        _ => if s.touch { Grid.days(move ratios, w, s.target, []) } else { Grid.sets(move ratios, w, s.target, s.starts) }
     }
     s.lay_months()
     s.lay_film()
@@ -991,7 +997,7 @@ priv fn State.reveal(mut s: State, i: u64) {
     s.scroll = s.grid.reveal(s.grid.row_of(i), s.scroll, s.grid_h().to_f64())
 }
 
-priv fn State.move_to(mut s: State, way: Way, extend: bool) {
+fn State.move_to(mut s: State, way: Way, extend: bool) {
     let n = s.shown.len()
     if n == 0 || s.on_tiles() { return }
     let to: u64 = 0
@@ -1382,6 +1388,7 @@ priv fn handle(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .AiUndo { n } => s.undo_act(n)
         .AiUndoAll => s.undo_acts()
+        .Share => s.share()
         .Ask { dialog } => s.open_dialog(dialog, mut cmds)
         .AlbumName { text } => {
             s.album_name = move text
@@ -1476,6 +1483,11 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
     if !(s.screen is .Library) {
         let (a, b) = s.film_seen(0.0)
         let (first, end) = s.film_seen(s.film_w().to_f64())
+        if s.touch {
+            // No filmstrip there, but a swipe shows the photos next to it.
+            if s.index(s.active) is .Some(i) { for k in std.num.max(i, 1) - 1..std.num.min(i + 2, s.shown.len()) { if k != i { out.push(want(s, s.shown[k], 248.0, 220.0, scale)) } } }
+            return out
+        }
         for (from, to) in [(a, b), (b, end), (first, a)] {
             for i in from..to { if s.shown[i] != s.active { out.push(want(s, s.shown[i], s.grid.ratios[i] * FILM_THUMB, FILM_THUMB, scale)) } }
         }

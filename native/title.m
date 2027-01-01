@@ -2,7 +2,7 @@
 #import "library.h"
 #import "phos.h"
 #import "shared.h"
-#import <AppKit/AppKit.h>
+#import <Foundation/Foundation.h>
 #import <dlfcn.h>
 
 // About as large as the model looks at pictures.
@@ -12,7 +12,7 @@ static NSString *g_title;
 
 static void done(const char *text, uint32_t how) {
     @autoreleasepool {
-        @synchronized (NSApp) { g_title = [NSString stringWithUTF8String:text] ?: @""; }
+        @synchronized (NSFileManager.class) { g_title = [NSString stringWithUTF8String:text] ?: @""; }
         sl_push_event((sl_event){.kind = SL_EV_TITLE, .status = how});
     }
 }
@@ -47,7 +47,7 @@ void sl_title_want(const uint32_t *keys, uint64_t n) {
 uint64_t sl_title_take(uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         NSString *t;
-        @synchronized (NSApp) { t = g_title; g_title = nil; }
+        @synchronized (NSFileManager.class) { t = g_title; g_title = nil; }
         return sl_put_text(t, out, cap);
     }
 }

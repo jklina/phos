@@ -26,7 +26,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 // ---- connect ----
 
 /// The part of the first screen with the tiles.
-pub fn State.mosaic_size(s: State) -> ui.Size { ui.Size { w: s.win.w - std.f32.round(s.win.w * 0.4167), h: s.win.h } }
+pub fn State.mosaic_size(s: State) -> ui.Size { if s.touch { ui.Size { w: s.win.w, h: std.f32.round(s.win.h * 0.5) } } else { ui.Size { w: s.win.w - std.f32.round(s.win.w * 0.4167), h: s.win.h } } }
 
 /// Words on the left; on the right a mosaic of tiles, windows onto the icon’s eclipse, as no photo can ship with the app.
 priv fn connect(s: State, mut v: ui.View<Msg>) {
@@ -694,6 +694,7 @@ fn pick_on_click(mut v: ui.View<Msg>, key: u32, h: f32, stars: bool) {
 }
 
 priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
+    if s.touch { return touch_tile(s, mut v, i, w, h) }
     let key = s.shown[i]
     let on = s.picked.contains(key)
     let many = s.picked.len() > 1

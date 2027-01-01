@@ -220,6 +220,9 @@ pub struct Track {
     /// Colors along the track instead of a filled part.
     pub stops: Vec<u32> = []
     pub off: bool = false
+    /// How high it is, and its handle.
+    pub h: f32 = 24.0
+    pub knob: f32 = KNOB
     /// Said after the number, such as "%".
     pub unit: str = ""
 }
@@ -229,9 +232,9 @@ pub struct Track {
 fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, t: Track, send: (f32, bool) -> Msg) {
     let w = t.w
     let spec = ui.kit.SliderSpec { min: t.min, max: t.max, step: t.step, width: w }
-    let x = (w - KNOB) * ui.kit.slider_ratio(value, spec)
-    let from = (w - KNOB) * ui.kit.slider_ratio(t.zero, spec)
-    v.stack(key, ui.Box { style: v.style(ui.Style { opacity: if t.off { OFF } else { 1.0 } }), ..fixed(w, 24.0) }) { mut v =>
+    let x = (w - t.knob) * ui.kit.slider_ratio(value, spec)
+    let from = (w - t.knob) * ui.kit.slider_ratio(t.zero, spec)
+    v.stack(key, ui.Box { style: v.style(ui.Style { opacity: if t.off { OFF } else { 1.0 } }), ..fixed(w, t.h) }) { mut v =>
         if !t.off {
             let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 6.0, focus_for: v.scope_id().child("hit") })
             v.button_box("hit", "", .Fill, .Fill, hit, send(ui.kit.slider_step_by(value, 1, spec), true))
@@ -240,7 +243,7 @@ fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, t: Track, send:
             v.describe(0u8, "${number(std.f64.round(value.to_f64() * 100.0) / 100.0)}${t.unit}")
             v.on_drag { ev =>
                 if ev.kind is .Cancel { return .Some(send(value, true)) }
-                let next = ui.kit.slider_from_ratio((ev.x - ev.rect.x - KNOB / 2.0) / (ev.rect.w - KNOB), spec)
+                let next = ui.kit.slider_from_ratio((ev.x - ev.rect.x - t.knob / 2.0) / (ev.rect.w - t.knob), spec)
                 if next == value && !(ev.kind is .End) { .None } else { .Some(send(next, ev.kind is .End)) }
             }
             v.on_key(.Left, ui.Mods {}, send(ui.kit.slider_step_by(value, -1, spec), true))
@@ -261,11 +264,11 @@ fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, t: Track, send:
                 }
             }
             if t.stops.is_empty() && x != from {
-                let left = std.num.min(x, from) + KNOB / 2.0
+                let left = std.num.min(x, from) + t.knob / 2.0
                 v.row("b", ui.Box { align: .Center, pad: ui.Insets { left, specified: true }, ..ui.Box.fill() }) { mut v => v.rect("full", ui.Box { style: full, ..fixed(std.f32.abs(x - from), 3.0) }) }
             }
             v.row("c", ui.Box { align: .Center, pad: ui.Insets { left: x, specified: true }, ..ui.Box.fill() }) { mut v =>
-                v.rect("knob", ui.Box { style: knob, ..fixed(KNOB, KNOB) })
+                v.rect("knob", ui.Box { style: knob, ..fixed(t.knob, t.knob) })
             }
         }
     }

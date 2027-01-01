@@ -1,0 +1,84 @@
+namespace phos
+
+priv fn on_phone(w: f32, h: f32) -> State {
+    let s = State { access: .Allowed, touch: true, win: ui.Size { w, h } }
+    s.set_library([Asset { key: i + 1, w: 1500, h: 1000 } for i in 0u32..20], [])
+    s
+}
+
+priv fn photo_open(w: f32, h: f32) -> State {
+    let s = on_phone(w, h)
+    tell(mut s, .OpenIn { key: 10 })
+    s.desk.image = 1
+    s
+}
+
+priv fn swipe(mut s: State, from: f32, to: f32) {
+    let y = 100.0
+    for (kind, x) in [(ui.DragKind.Start, from), (ui.DragKind.Move, (from + to) / 2.0), (ui.DragKind.End, to)] {
+        edit(mut s, .Drag { kind, x, y, from_x: from, from_y: y, w: s.stage_size().w, h: s.stage_size().h })
+    }
+}
+
+test "a phone has no side panels, and the photos fill the width" {
+    let s = on_phone(402.0, 778.0)
+    assert !s.side_shown() && s.info_w() == 0.0 && s.grid_h() == 778.0 - TOP_H - SHELF_H
+    assert !s.beside() && s.sheet_h() > 0.0 && s.panel_w() == 0.0
+}
+
+test "the adjustments are beside the photo where there is room, and under it elsewhere" {
+    let tall = photo_open(402.0, 778.0)
+    assert tall.stage_size().w == 402.0 && tall.stage_size().h == 778.0 - TOP_H - tall.sheet_h()
+    let wide = photo_open(834.0, 1150.0)
+    assert wide.beside() && wide.stage_size().w == 834.0 - SHEET_W && wide.stage_size().h == 1150.0 - TOP_H
+}
+
+test "two fingers change the size of the photos, within limits" {
+    let s = on_phone(402.0, 778.0)
+    s.target = 120.0
+    s.pinch(1.5, 200.0, 300.0)
+    assert s.target == 180.0
+    for _ in 0..20 { s.pinch(0.5, 200.0, 300.0) }
+    assert s.target == s.thumb_min()
+}
+
+test "a swipe shows the next photo, but not while the lamp can be dragged" {
+    let s = photo_open(402.0, 778.0)
+    let was = s.desk.key
+    swipe(mut s, 300.0, 100.0)
+    let next = s.desk.key
+    assert next != was && s.index(next) is .Some(i) && s.index(was) is .Some(j) && i == j + 1
+    swipe(mut s, 100.0, 300.0)
+    assert s.desk.key == was
+    swipe(mut s, 120.0, 100.0)
+    assert s.desk.key == was
+    s.desk.image = 1
+    edit(mut s, .Only { ix: 8 })
+    assert s.lamp_spot(LAMP_X) is .Some(_)
+    swipe(mut s, 390.0, 250.0)
+    assert s.desk.key == was
+}
+
+test "a finger takes hold at once only where nothing scrolls" {
+    let s = photo_open(402.0, 778.0)
+    let below = TOP_H + s.stage_size().h + SHEET_TABS_H + 20.0
+    assert !s.holds(200.0, 200.0) && !s.holds(200.0, below)
+    edit(mut s, .Only { ix: 3 })
+    assert s.tab() == 3 && s.holds(200.0, below) && !s.holds(200.0, 200.0)
+    edit(mut s, .Crop)
+    assert s.holds(200.0, 200.0) && !s.holds(200.0, below)
+    assert !on_phone(402.0, 778.0).holds(200.0, 200.0)
+}
+
+test "sharing makes one file without a dialog, and says when it couldn't" {
+    let s = photo_open(402.0, 778.0)
+    s.todo.clear()
+    tell(mut s, .Share)
+    assert s.todo.contains(Todo.ChooseFolder) && s.out.keys == [s.desk.key]
+    s.begin_export("/somewhere", "photo")
+    assert s.out.running && s.dialog is .None
+    s.out.at = 1
+    s.out.done = 1
+    tell(mut s, .Export { do: .End })
+    assert s.todo.contains(Todo.ShowFile) && !s.out.running && s.trouble.is_empty() && s.toast.is_empty()
+}

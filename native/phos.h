@@ -255,6 +255,7 @@ void     sl_camera_eject(uint32_t id);
 
 uint64_t sl_app_path(uint8_t *out, uint64_t cap);   // where Phos.app is
 void     sl_copy_text(const uint8_t *text, uint64_t len);  // to the clipboard
+void     sl_share(const uint8_t *path, uint64_t len);  // iOS: a file to the share sheet, deleted after; nothing on the Mac
 uint32_t sl_reduce_motion(void);  // 1 when the user asked macOS for less motion
 
 // ---- newer versions (update.m) ----

@@ -1,0 +1,64 @@
+/// Phos on a small screen held in the hand: where things are, and what fingers do. The views are in
+/// `touch_view.blood`, the app around them in `ios.blood` and `native/ios`.
+namespace phos
+
+/// The row of lists under the photos.
+pub const SHELF_H: f32 = 56.0
+/// The adjustments, beside the photo on a wide screen and under it on others.
+pub const SHEET_W: f32 = 360.0
+pub const SHEET_TABS_H: f32 = 92.0
+pub const WIDE: f32 = 700.0
+const TOUCH_PAD: f32 = 8.0
+/// How far a finger goes across the photo for the next one.
+const SWIPE: f32 = 50.0
+
+/// Whether there is room for the adjustments beside the photo.
+pub fn State.beside(s: State) -> bool { s.touch && s.win.w >= WIDE }
+
+/// How high the adjustments under the photo are, 0 when they are beside it.
+pub fn State.sheet_h(s: State) -> f32 { if s.beside() { 0.0 } else { std.f32.round(std.num.clamp(s.win.h * 0.42, 240.0, 380.0)) } }
+
+/// The smallest a photo in the grid can be.
+pub fn State.thumb_min(s: State) -> f32 { if s.touch { 80.0 } else { THUMB_MIN } }
+
+/// The section of adjustments that is open.
+pub fn State.tab(s: State) -> u64 {
+    for i in 0..s.desk.folds.len() { if s.desk.folds[i] { return i } }
+    0
+}
+
+/// Whether a finger put down there takes hold of something at once. Elsewhere it may be about to scroll.
+pub fn State.holds(s: State, x: f32, y: f32) -> bool {
+    if !(s.screen is .Edit) || s.desk.key == 0 { return false }
+    let room = s.stage_size()
+    let on_photo = x < room.w && y >= TOP_H && y < TOP_H + room.h
+    if on_photo { return s.cropping() || s.desk.mending || s.zoomed() || s.lamp_spot(LAMP_X) is .Some(_) || s.lamp_spot(RAYS_X) is .Some(_) }
+    // The curve is dragged every way.
+    let below = if s.beside() { TOP_H } else { TOP_H + room.h } + SHEET_TABS_H
+    s.tab() == 3 && !s.cropping() && !s.desk.mending && y >= below
+}
+
+/// Two fingers in the grid make its photos larger or smaller.
+pub fn State.spread(mut s: State, by: f32) {
+    if !s.open || !(s.screen is .Library) || s.on_tiles() { return }
+    s.target = std.num.clamp(s.target * by, s.thumb_min(), THUMB_TOP)
+    s.relayout()
+}
+
+fn State.share(mut s: State) {
+    if s.active == 0 || s.out.running { return }
+    s.wrap_up()
+    s.out.keys = [s.active]
+    s.out.format = 0
+    s.out.span = .Own
+    s.todo.push(.ChooseFolder)
+}
+
+/// The file for the share sheet is made, or couldn't be.
+fn State.shared(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.out.done > 0 { s.todo.push(.ShowFile) }
+    if !s.out.snags.is_empty() {
+        let snag = s.out.snags[0].clone()
+        s.say(if snag.error.is_empty() { snag.note } else { snag.error }, mut cmds)
+    }
+}
