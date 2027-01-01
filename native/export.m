@@ -12,9 +12,12 @@
 
 static _Atomic uint32_t g_run;  // the export now wanted; results of older ones are dropped
 static _Atomic int32_t g_request = PHInvalidImageRequestID;
-static pthread_mutex_t g_writing = PTHREAD_MUTEX_INITIALIZER;  // guards the two below, and each file
+static pthread_mutex_t g_writing = PTHREAD_MUTEX_INITIALIZER;  // guards the five below, and each file
 static NSString *g_path;
 static NSDictionary *g_taken;   // the open photo's capture date, as image properties
+static NSDictionary *g_place;   // and where it was taken, which only goes into a file when g_placed says so
+static NSString *g_copyright;   // of sl_export_about
+static BOOL g_placed;
 static id<NSObject> g_awake;    // keeps the Mac from sleeping or slowing the app; main thread only
 static _Atomic uint32_t g_try;  // the preview now wanted
 
@@ -24,7 +27,7 @@ static void failed(uint32_t run, uint64_t why) {
     if (live(run)) sl_push_event((sl_event){.kind = SL_EV_EXPORT_FAILED, .status = run, .total = why});
 }
 
-// Only the capture date is kept. Everything else, location above all, stays out of the new file.
+// Only the capture date is kept. Everything else, location above all, stays out of the new file unless the user wants it in.
 static NSDictionary *taken(NSDictionary *from, NSDate *date) {
     NSDictionary *had = from[(id)kCGImagePropertyExifDictionary];
     NSMutableDictionary *exif = [NSMutableDictionary new];
@@ -42,6 +45,13 @@ static NSDictionary *taken(NSDictionary *from, NSDate *date) {
     return when ? @{(id)kCGImagePropertyExifDictionary: exif} : @{};
 }
 
+// Where Photos says it was taken, not what the file says: the user may have corrected or removed that in Photos.
+static NSDictionary *place(SLItem *it) {
+    if (!it->lat && !it->lon) return nil;
+    return @{(id)kCGImagePropertyGPSLatitude: @(abs(it->lat) / 1e5), (id)kCGImagePropertyGPSLatitudeRef: it->lat < 0 ? @"S" : @"N",
+             (id)kCGImagePropertyGPSLongitude: @(abs(it->lon) / 1e5), (id)kCGImagePropertyGPSLongitudeRef: it->lon < 0 ? @"W" : @"E"};
+}
+
 static void decode(uint32_t run, SLItem *it, NSData *file) {
     CGImageSourceRef src = file ? CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL) : NULL;
     uint32_t image = 0;
@@ -49,7 +59,7 @@ static void decode(uint32_t run, SLItem *it, NSData *file) {
     if (src && live(run)) {
         NSDictionary *date = taken(CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, CGImageSourceGetPrimaryImageIndex(src), NULL)), it->date);
         pthread_mutex_lock(&g_writing);
-        if (live(run)) g_taken = date;
+        if (live(run)) { g_taken = date; g_place = place(it); }
         pthread_mutex_unlock(&g_writing);
         image = sl_image_load(file, MAX_SIDE, NO, &got);
     }
@@ -65,6 +75,26 @@ static NSDictionary *date_now(void) {
     NSDictionary *date = g_taken;
     pthread_mutex_unlock(&g_writing);
     return date;
+}
+
+// What goes into a file besides the picture.
+static NSDictionary *about_now(void) {
+    pthread_mutex_lock(&g_writing);
+    NSMutableDictionary *about = [NSMutableDictionary dictionaryWithDictionary:g_taken ?: @{}];
+    if (g_copyright.length) about[(id)kCGImagePropertyTIFFDictionary] = @{(id)kCGImagePropertyTIFFCopyright: g_copyright};
+    if (g_placed && g_place) about[(id)kCGImagePropertyGPSDictionary] = g_place;
+    pthread_mutex_unlock(&g_writing);
+    return about;
+}
+
+void sl_export_about(const uint8_t *copyright, uint64_t len, uint32_t with_place) {
+    @autoreleasepool {
+        NSString *text = sl_text_of(copyright, len);
+        pthread_mutex_lock(&g_writing);
+        g_copyright = text;
+        g_placed = with_place == 1;
+        pthread_mutex_unlock(&g_writing);
+    }
 }
 
 static void ask(uint32_t run, SLItem *it) {
@@ -114,6 +144,19 @@ static void forget(void) {
     for (int i = 0; i < SL_FORMATS; i++) { g_made[i].name = nil; g_made[i].file = nil; }
 }
 
+uint32_t sl_export_file(const uint8_t *path, uint64_t len, int32_t lat, int32_t lon) {
+    @autoreleasepool {
+        give_up();
+        uint32_t run = atomic_load(&g_run);
+        SLItem *it = [SLItem new];
+        it->path = sl_text_of(path, len);
+        it->lat = lat;
+        it->lon = lon;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool { decode(run, it, sl_item_file(it)); } });
+        return run;
+    }
+}
+
 uint32_t sl_export_open(uint32_t key, uint32_t awake) {
     @autoreleasepool {
         give_up();
@@ -130,7 +173,7 @@ uint32_t sl_export_open(uint32_t key, uint32_t awake) {
     }
 }
 
-static NSString *const ENDINGS[] = {@"jpg", @"png", @"webp", @"jxl"};
+static NSString *const ENDINGS[] = {@"jpg", @"png", @"webp", @"jxl", @"heic", @"tiff"};
 
 // Creates a file under the first free name, never opening one that exists. Returns 0 or errno.
 static int write_new(NSData *data, NSString *dir, NSString *stem, NSString *ext, NSString **path) {
@@ -159,9 +202,10 @@ void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const floa
         sl_format f = *format;
         NSString *folder = sl_text_of(dir, dir_len);
         NSString *name = sl_text_of(stem, stem_len);
+        NSDictionary *about = about_now();
         sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, f.kind == SL_JPEG && f.hdr, ^BOOL { return !live(run); }, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
             if (!live(run)) return;
-            NSData *data = picture ? sl_file_of(picture, stops, date_now()[(id)kCGImagePropertyExifDictionary], f) : nil;
+            NSData *data = picture ? sl_file_of(picture, stops, about, f) : nil;
             if (!data) { failed(run, SL_NO_PICTURE); return; }
             pthread_mutex_lock(&g_writing);
             BOOL go = live(run);
@@ -187,13 +231,13 @@ static void tell(uint32_t run, uint32_t turn, uint32_t what, uint32_t image, uin
 
 // The chosen format first, as it's the one that is looked at, then how large the others would be, the quick ones first.
 static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void)) {
-    static const uint32_t ORDER[SL_FORMATS] = {SL_JPEG, SL_JXL, SL_PNG, SL_WEBP};
-    NSDictionary *date = date_now()[(id)kCGImagePropertyExifDictionary];
+    static const uint32_t ORDER[SL_FORMATS] = {SL_JPEG, SL_JXL, SL_PNG, SL_WEBP, SL_HEIF, SL_TIFF};
+    NSDictionary *date = date_now();
     for (uint32_t i = 0; i <= SL_FORMATS && !stale(); i++) @autoreleasepool {
         uint32_t kind = i ? ORDER[i - 1] : f.kind;
         if (i && kind == f.kind) continue;
-        sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality, kind == SL_JPEG && g_stops && f.hdr};
-        NSString *name = [NSString stringWithFormat:@"%u %u %.2f", one.hdr, one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
+        sl_format one = {kind, (kind == SL_WEBP || kind == SL_JXL) && f.lossless, f.quality, kind == SL_JPEG && g_stops && f.hdr};
+        NSString *name = [NSString stringWithFormat:@"%u %u %.2f", one.hdr, one.lossless, kind == SL_PNG || kind == SL_TIFF || one.lossless ? 1 : f.quality];
         BOOL known = [g_made[kind].name isEqual:name];
         NSData *file = known ? g_made[kind].file : nil;
         if (!known || (!i && !file)) {

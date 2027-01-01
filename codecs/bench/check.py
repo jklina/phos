@@ -1,12 +1,24 @@
 #!/usr/bin/env python3
 """Saves odd pictures (tiny, thin, noise, one color) with each Blood encoder and opens them with macOS, and with libjxl's
 djxl too if it's installed. Lossless files have to be the same; lossy ones are measured against the app's encoders."""
-import os, random, shutil, subprocess
+import os, random, shutil, struct, subprocess
 from concurrent.futures import ThreadPoolExecutor
 from tools import *
 
 DATE = b'2026:12:31 12:00:00\0'
-EXIF = b'II*\0\x08\0\0\0' + b'\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0' + b'\x01\0\x03\x90\x02\0\x14\0\0\0\x2c\0\0\0\0\0\0\0' + DATE
+OWNER = '© 2027 Zoë'.encode() + b'\0\0'
+ABOUT = '2026:12:31 12:00:00|© 2027 Zoë|33.0472S 71.6127W'
+
+def exif():
+    """As `exif_block` in native/codecs.m makes it: the copyright, the date, and the place."""
+    tag = lambda t, kind, n, data: struct.pack('<HHI', t, kind, n) + data.ljust(4, b'\0')
+    at = lambda n: struct.pack('<I', n)
+    turn = lambda *v: struct.pack('<6I', v[0], 1, v[1], 1, v[2], 1000)
+    date = 8 + 2 + 3 * 12 + 4 + len(OWNER); place = date + 2 + 12 + 4 + len(DATE); more = place + 2 + 5 * 12 + 4
+    return (b'II*\0' + at(8) + b'\x03\0' + tag(0x8298, 2, len(OWNER), at(date - len(OWNER))) + tag(0x8769, 4, 1, at(date)) + tag(0x8825, 4, 1, at(place)) + at(0) + OWNER
+        + b'\x01\0' + tag(0x9003, 2, len(DATE), at(place - len(DATE))) + at(0) + DATE
+        + b'\x05\0' + tag(0, 1, 4, b'\2\3\0\0') + tag(1, 2, 2, b'S\0') + tag(2, 5, 3, at(more)) + tag(3, 2, 2, b'W\0') + tag(4, 5, 3, at(more + 24)) + at(0)
+        + turn(33, 2, 49920) + turn(71, 36, 45720))
 
 def pictures():
     random.seed(5)
@@ -25,7 +37,7 @@ def one(j):
     encode(1, fmt, raw, out, q, lossless, 1, f'{TMP}/exif')
     psnr, most = compare(raw, out)
     bad = []
-    if run(RIVALS, 'date', out).strip() != DATE[:-1].decode(): bad.append('its date is missing')
+    if run(RIVALS, 'about', out).strip() != ABOUT: bad.append('its date, copyright or place is missing')
     if fmt == 'jxl' and shutil.which('djxl') and subprocess.run(['djxl', out, out + '.ppm'], capture_output=True).returncode: bad.append("djxl can't open it")
     if lossless and psnr != 99: bad.append(f'pixels changed by up to {most}')
     if not lossless:
@@ -36,7 +48,7 @@ def one(j):
 
 try:
     build()
-    open(f'{TMP}/exif', 'wb').write(EXIF)
+    open(f'{TMP}/exif', 'wb').write(exif())
     kinds = [('png', 1, 90), ('webp', 1, 90), ('jxl', 1, 90)] + [(f, 0, q) for f in ('jpeg', 'webp', 'jxl') for q in (0, 40, 90, 100)]
     jobs = [(p, *k) for p in pictures() for k in kinds]
     with ThreadPoolExecutor(6) as ex: bad = [b for r in ex.map(one, jobs) for b in r]

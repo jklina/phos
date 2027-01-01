@@ -10,12 +10,14 @@ fn export_as(s: State, mut v: ui.View<Msg>) {
                 v.col("in", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
                     title(mut v, "Export ${photos_text(s.out.keys.len())}")
                     formats(s, mut v)
-                    if s.out.format != PNG { quality(s, mut v) }
+                    if !keeps_all(s.out.format) { quality(s, mut v) }
                     size(s, mut v)
+                    about(s, mut v)
                 }
             }
             v.col("end", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 20.0, right: 20.0, top: 0.0, bottom: 18.0, specified: true } }) { mut v =>
                 v.rect("line", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(RAISE2)) }) })
+                if s.out.place { placed(mut v) }
                 total(s, mut v)
                 v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
                     button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
@@ -39,11 +41,13 @@ priv fn name_row(mut v: ui.View<Msg>, key: str, left: str, right: str) {
     }
 }
 
-priv const USES: [str; 4] = [
+priv const USES: [str; 6] = [
     "Opens everywhere."
-    "An exact copy, and by far the largest file."
+    "An exact copy, in a large file that opens everywhere."
     "For websites. Every current browser opens it, some older apps don’t."
     "Usually the smallest file. Preview and Photos open it, many other apps and browsers can’t yet."
+    "Small, and opens on every Apple device. Most browsers can’t open it."
+    "An exact copy for printers and other photo editors, and the largest file."
 ]
 
 priv fn formats(s: State, mut v: ui.View<Msg>) {
@@ -53,7 +57,7 @@ priv fn formats(s: State, mut v: ui.View<Msg>) {
         name_row(mut v, "label", "Format", "")
         for r in 0u64..2 {
             v.row_ix(r, ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
-                for i in r * 2..r * 2 + 2 { format_card(s, mut v, i, most) }
+                for i in r * 3..r * 3 + 3 { format_card(s, mut v, i, most) }
             }
         }
         v.text("use", USES[s.out.format], v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
@@ -63,7 +67,7 @@ priv fn formats(s: State, mut v: ui.View<Msg>) {
 /// A format with the size of its file, and a bar to compare that with the others.
 priv fn format_card(s: State, mut v: ui.View<Msg>, i: u64, most: u64) {
     let on = s.out.format == i
-    let w = (INSIDE - 7.0) / 2.0
+    let w = (INSIDE - 14.0) / 3.0
     let bytes = s.weight(i)
     let st = v.style(ui.Style { bg: .Some(rgb(if on { RAISE2 } else { RAISE })), hover_bg: .Some(rgb(RAISE2)), border_w: 1.5, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 7.0, focus_for: v.scope_id().index(i) })
     v.col_ix(i, ui.Box { gap: 3.0, pad: ui.Insets.xy(10.0, 6.0), style: st, ..fixed(w, 56.0) }) { mut v =>
@@ -86,7 +90,7 @@ priv fn quality(s: State, mut v: ui.View<Msg>) {
     v.col("quality", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         name_row(mut v, "label", "Quality", if s.out.exact() { "Exact" } else { "${number(s.out.quality)}%" })
         slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: INSIDE, zero: 50.0, unit: "%", off: s.out.exact() }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
-        if s.out.format >= WEBP { tick(mut v, "lossless", s.out.lossless, "Lossless, keeps every pixel exactly", .Lossless) }
+        if can_keep_all(s.out.format) { tick(mut v, "lossless", s.out.lossless, "Lossless, keeps every pixel exactly", .Lossless) }
         if s.out.format == JPEG { tick(mut v, "hdr", s.out.hdr, "HDR, for photos that have it", .Hdr) }
     }
 }
@@ -139,11 +143,15 @@ priv fn too_large(s: State, own: (u32, u32)) -> Option<str> {
     }
 }
 
+priv fn field_style(mut v: ui.View<Msg>, id: ui.Id, ink: u32 = TEXT) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(ink)), pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: id })
+}
+
 priv fn side(s: State, mut v: ui.View<Msg>, wide: bool, name: str, value: str) {
     let shown = if s.out.typing is .Some((w, text)) && w == wide { text } else { value }
     v.col(if wide { "w" } else { "h" }, ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
         small(mut v, name, MUTED)
-        let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("field") })
+        let st = field_style(mut v, v.scope_id().child("field"))
         v.field("field", name, shown, ui.FieldSpec { h: pt(30.0), style: st }) { move text => send_out(.Type { wide, text }) }
         v.on_input_masked(ui.InputMask.of(.Blur)) { move ev => if ev.kind is .Blur { .Send(send_out(.Typed)) } else { .Pass } }
         for (key, by) in [(ui.KeyIn.Up, 1i64), (ui.KeyIn.Down, -1i64)] {
@@ -227,6 +235,33 @@ priv fn shapes(s: State, mut v: ui.View<Msg>, well: ui.StyleId) {
             }
             if s.out.keys.len() > n { small(mut v, "And ${grouped(s.out.keys.len() - n)} more.", MUTED) }
         }
+    }
+}
+
+/// What the files say besides the picture and its date.
+priv fn about(s: State, mut v: ui.View<Msg>) {
+    let many = s.out.keys.len() > 1
+    v.col("about", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        name_row(mut v, "label", "Copyright", if s.out.copyright.is_empty() { "None" } else { "" })
+        // While the field is empty it shows its name, which shouldn't look like something typed.
+        let st = field_style(mut v, v.scope_id().child("copyright"), if s.out.copyright.is_empty() { MUTED } else { TEXT })
+        v.field("copyright", "Copyright, such as © 2027 Your Name", s.out.copyright, ui.FieldSpec { h: pt(30.0), style: st }) { move text => send_out(.Copyright { text }) }
+        v.spacer("gap", .Fill, pt(2.0))
+        if s.out.placed == 0 {
+            small(mut v, if many { "None of these photos has a location." } else { "This photo has no location." }, MUTED)
+            return
+        }
+        tick(mut v, "place", s.out.place, "Include location", .Place)
+        let whose = if s.out.placed < s.out.keys.len() { "${grouped(s.out.placed)} of ${grouped(s.out.keys.len())} photos have one. " } else { "" }
+        small(mut v, "$whose${if s.out.place { "It will be in the file." } else { "It’s left out." }}", MUTED)
+    }
+}
+
+/// Above the buttons, where it's always in view.
+priv fn placed(mut v: ui.View<Msg>) {
+    v.row("placed", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        glyph(mut v, "icon", "location.fill", 14.0, 11.0, 0xffd0a8)
+        small(mut v, "Anyone with the file can see where it was taken.", 0xffd0a8)
     }
 }
 

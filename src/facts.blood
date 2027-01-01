@@ -1,0 +1,83 @@
+/// What the camera wrote into a photo's file, for the Library's info panel. `sl_file_facts` in C reads it.
+/// AI apps don't get it.
+namespace phos
+
+/// Numbers are 0 and texts empty when the file doesn't say.
+@derive(Eq)
+pub struct Facts {
+    pub make: str = ""
+    pub model: str = ""
+    pub lens: str = ""
+    pub iso: f64 = 0.0
+    pub aperture: f64 = 0.0
+    pub seconds: f64 = 0.0
+    pub focal: f64 = 0.0
+    /// The focal length that shows as much on a full-frame camera.
+    pub focal35: f64 = 0.0
+    /// The file is only in iCloud, and looking at a photo never downloads it.
+    pub cloud: bool = false
+}
+
+pub fn read_facts(text: str) -> Facts {
+    let f = Facts {}
+    for line in std.text.split(text, "\n") {
+        let parts = std.text.split(line, " ")
+        let rest = std.text.join(parts[1..].to_vec(), " ")
+        let n = std.num.parse_f64(rest) ?? 0.0
+        match parts[0] {
+            "make" => f.make = rest
+            "model" => f.model = rest
+            "lens" => f.lens = rest
+            "iso" => f.iso = n
+            "aperture" => f.aperture = n
+            "seconds" => f.seconds = n
+            "focal" => f.focal = n
+            "focal35" => f.focal35 = n
+            "cloud" => f.cloud = true
+            _ => {}
+        }
+    }
+    f
+}
+
+/// At most one decimal, and none that is 0.
+priv fn tenths(x: f64) -> str {
+    let n = std.f64.round(x * 10.0).to_u64()
+    if n % 10 == 0 { "${n / 10}" } else { "${n / 10}.${n % 10}" }
+}
+
+/// "1/250 s", or "0.5 s" from about a third of a second on, as cameras show it.
+priv fn shutter(x: f64) -> str { if x < 0.29 { "1/${std.f64.round(1.0 / x).to_u64()} s" } else { "${tenths(x)} s" } }
+
+/// "NIKON D750", with the maker before it when the name of the camera doesn't start with that.
+priv fn Facts.body(f: Facts) -> str {
+    if f.model.is_empty() { return f.make.clone() }
+    // "NIKON CORPORATION", "OLYMPUS IMAGING CORP.", "LEICA CAMERA AG": the first word is what people say.
+    let words = std.text.split(f.make, " ")
+    let long = words.len() > 1 && ["corporation", "imaging", "camera", "co.,ltd.", "digital", "techwin", "electronics"].to_vec().contains(std.text.lower(words[1]))
+    let maker = if long { words[0].clone() } else { f.make.clone() }
+    if std.text.lower(f.model).starts_with(std.text.lower(words[0])) || maker.is_empty() { f.model.clone() } else { "$maker ${f.model}" }
+}
+
+/// The lines of the info panel: only what the file says.
+pub fn Facts.lines(f: Facts) -> Vec<(str, str)> {
+    if f.cloud { return [("Camera", "Only in iCloud")] }
+    let out: Vec<(str, str)> = []
+    let body = f.body()
+    if !body.is_empty() { out.push(("Camera", body)) }
+    if !f.lens.is_empty() {
+        // Phones repeat their name: "iPhone 15 Pro back triple camera 6.765mm f/1.78".
+        let own = !f.model.is_empty() && f.lens.starts_with("${f.model} ")
+        out.push(("Lens", if own { "${f.lens[f.model.len() + 1..]}" } else { f.lens.clone() }))
+    }
+    let how: Vec<str> = []
+    if f.focal > 0.0 {
+        let same = f.focal35 < 1.0 || std.f64.abs(f.focal35 - f.focal) < 1.0
+        how.push(if same { "${tenths(f.focal)} mm" } else { "${tenths(f.focal)} mm (like ${tenths(f.focal35)} mm)" })
+    }
+    if f.aperture > 0.0 { how.push("f/${tenths(f.aperture)}") }
+    if f.seconds > 0.0 { how.push(shutter(f.seconds)) }
+    if f.iso >= 1.0 { how.push("ISO ${std.f64.round(f.iso).to_u64()}") }
+    if !how.is_empty() { out.push(("Shot at", std.text.join(how, ", "))) }
+    out
+}

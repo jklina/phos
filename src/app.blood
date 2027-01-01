@@ -471,6 +471,9 @@ pub struct State {
     pub info_key: u32 = 0
     pub info_name: str = ""
     pub info_date: str = ""
+    /// What the camera wrote into the file of photo `facts_key`.
+    pub facts_key: u32 = 0
+    pub facts: Facts = Facts {}
 
     pub pool: Pool = Pool {}
     /// The eclipse behind the tiles of the first screen, `mosaic_size` large, while that is up.
@@ -1246,7 +1249,7 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
     } else if ev.kind == EV_DELETED {
         s.deleted(ev.status, ev.count)
     } else if ev.kind == EV_INFO {
-        s.info_key = ev.status
+        if ev.count == 1 { s.facts_key = ev.status } else { s.info_key = ev.status }
     } else if ev.kind == EV_NAMES {
         s.names_read = ev.count
         if ev.status == 1 {

@@ -8,7 +8,7 @@ enum {
     SL_EV_ACCESS = 1,    // status: the new access
     SL_EV_READING = 2,   // count of total photos read; status: albums
     SL_EV_LIBRARY = 3,   // a new snapshot is ready: sl_library_copy, sl_album_*
-    SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date
+    SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date, or a moment later, with count 1, its facts
     SL_EV_NAMES = 5,     // count: names read; status 1 when all are, and sl_names_order works
     SL_EV_THUMBS = 6,    // sl_thumb_next has something
     SL_EV_PHOTO = 7,     // status: key; count: the image, yours to drop; total 1: a sharper one follows
@@ -74,7 +74,10 @@ uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap);
 uint64_t sl_album_lid(uint32_t ix, uint8_t *out, uint64_t cap);  // what Photos calls it, for good
 uint64_t sl_album_keys(uint32_t ix, uint32_t *out, uint64_t cap);
 void     sl_info_request(uint32_t key);
-uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken
+uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken, 2 facts, as sl_file_facts
+// What a photo's file says about the camera, for src/facts.blood, and for tests also its date, copyright and place: a line
+// each, such as "iso 100". In the library, "cloud" when the file is only in iCloud: nothing is downloaded for this.
+uint64_t sl_file_facts(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap);
 uint32_t sl_key_of(const uint8_t *id, uint64_t len);        // 0 when Photos hasn't shown this photo
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap);   // its localIdentifier
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap);   // its original filename
@@ -211,14 +214,20 @@ void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees
 // ---- export ----
 // One photo at a time: open it, then save it when it is ready. Files are only ever added.
 
-enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_FORMATS = 4, SL_PROOF_DRAWN = 4, SL_PROOF_DONE = 5, SL_PROOF_FAILED = 6 };
-// quality: 0-1, not for PNG. lossless: only for WebP and JPEG XL.
+enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_HEIF = 4, SL_TIFF = 5, SL_FORMATS = 6,
+       SL_PROOF_DRAWN = 16, SL_PROOF_DONE = 17, SL_PROOF_FAILED = 18 };
+// quality: 0-1, not for PNG and TIFF. lossless: only for WebP and JPEG XL.
 typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_format;  // hdr 1: with what is brighter than white, in a JPEG
 
 // Loads the original at full size, from iCloud if need be, and returns a number for this export.
 // The size comes as width, plus height * 2^16, plus 2^32 when it was too large and got smaller.
 // awake 1: keeps the Mac from sleeping until sl_export_stop.
 uint32_t sl_export_open(uint32_t key, uint32_t awake);
+// The same for a file, for tests, as if Photos said it was taken there (1/100,000 degree).
+uint32_t sl_export_file(const uint8_t *path, uint64_t len, int32_t lat, int32_t lon);
+// What files saved from now on say besides the date: a copyright, "" for none, and with place 1 where the photo was taken.
+// The preview's files leave it out: it's a few bytes, and needn't be made again while the user types.
+void     sl_export_about(const uint8_t *copyright, uint64_t len, uint32_t place);
 // Draws the image as w by h pixels and saves it as "stem.jpg" in dir, with the ending of its format, or
 // "stem 2.jpg" and so on when that exists. Takes the image.
 void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
