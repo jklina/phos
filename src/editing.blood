@@ -80,6 +80,8 @@ pub struct Desk {
     /// The setting being typed, and the text so far.
     pub typing: Option<u64> = .None
     pub typed: str = ""
+    /// The curve being edited, by its place in `CURVES`.
+    pub channel: u64 = 0
     /// The curve point the arrow keys move.
     pub point: Option<u64> = .None
 
@@ -150,6 +152,8 @@ pub enum EditMsg {
     Pan { dx: f32, dy: f32 }
     /// A drag on the photo, in points from the top left of a `w` by `h` picture.
     Drag { kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32, w: f32, h: f32 }
+    /// Which curve to edit, by its place in `CURVES`.
+    Channel { ix: u64 }
     /// A drag on the curve, 0-1 from the bottom left.
     Curve { kind: ui.DragKind, x: f64, y: f64 }
     CurveDrop { x: f64, y: f64 }
@@ -917,11 +921,15 @@ priv fn State.pan_to(mut s: State, x: f64, y: f64) {
 
 // ---- the curve ----
 
+/// The points of the curve being edited.
+pub fn State.line(s: State) -> Vec<CurvePoint> { s.desk.edit.line(s.desk.channel) }
+
 priv fn State.near_point(s: State, x: f64, y: f64) -> Option<u64> {
     let best: Option<u64> = .None
     let least: f64 = 0.05
-    for i in 0..s.desk.edit.curve.len() {
-        let p = s.desk.edit.curve[i]
+    let c = s.line()
+    for i in 0..c.len() {
+        let p = c[i]
         let d = std.f64.hypot(p.x - x, p.y - y)
         if d < least { least = d
             best = .Some(i) }
@@ -930,11 +938,13 @@ priv fn State.near_point(s: State, x: f64, y: f64) -> Option<u64> {
 }
 
 priv fn State.move_point(mut s: State, ix: u64, x: f64, y: f64) {
-    let n = s.desk.edit.curve.len()
+    let c = s.line()
+    let n = c.len()
     if ix >= n { return }
-    let lo = if ix > 0 { s.desk.edit.curve[ix - 1].x + CURVE_GAP } else { 0.0 }
-    let hi = if ix + 1 < n { s.desk.edit.curve[ix + 1].x - CURVE_GAP } else { 1.0 }
-    s.desk.edit.curve[ix] = CurvePoint { x: std.f64.clamp(x, std.f64.min(lo, hi), hi), y: std.f64.clamp(y, 0.0, 1.0) }
+    let lo = if ix > 0 { c[ix - 1].x + CURVE_GAP } else { 0.0 }
+    let hi = if ix + 1 < n { c[ix + 1].x - CURVE_GAP } else { 1.0 }
+    c[ix] = CurvePoint { x: std.f64.clamp(x, std.f64.min(lo, hi), hi), y: std.f64.clamp(y, 0.0, 1.0) }
+    s.desk.edit.set_line(s.desk.channel, c)
 }
 
 priv fn State.drag_curve(mut s: State, kind: ui.DragKind, x: f64, y: f64) {
@@ -948,7 +958,7 @@ priv fn State.drag_curve(mut s: State, kind: ui.DragKind, x: f64, y: f64) {
                 s.desk.grab = .Point { ix: i, moved: false }
                 return
             }
-            let c = s.desk.edit.curve.clone()
+            let c = s.line()
             if c.len() >= CURVE_POINTS { return }
             let i: u64 = 0
             while i < c.len() && c[i].x <= x { i += 1 }
@@ -956,7 +966,8 @@ priv fn State.drag_curve(mut s: State, kind: ui.DragKind, x: f64, y: f64) {
                 i = if i == 0 { 0 } else { c.len() - 1 }  // beyond an end point: that one moves
             } else {
                 if c[i].x - c[i - 1].x < 2.0 * CURVE_GAP { return }  // no room for one more
-                s.desk.edit.curve.insert(i, CurvePoint { x, y }) ?? ()
+                c.insert(i, CurvePoint { x, y }) ?? ()
+                s.desk.edit.set_line(s.desk.channel, c)
             }
             s.desk.point = .Some(i)
             s.desk.grab = .Point { ix: i, moved: true }
@@ -969,7 +980,7 @@ priv fn State.drag_curve(mut s: State, kind: ui.DragKind, x: f64, y: f64) {
             }
         }
         .End | .Cancel => {
-            if s.desk.grab is .Point { moved, .. } && moved { s.commit("Curve") }
+            if s.desk.grab is .Point { moved, .. } && moved { s.commit(curve_title(s.desk.channel)) }
             s.desk.grab = .None
         }
     }
@@ -977,25 +988,27 @@ priv fn State.drag_curve(mut s: State, kind: ui.DragKind, x: f64, y: f64) {
 
 /// Adds a point on the line, halfway from the chosen one to the next, or after the first.
 priv fn State.add_point(mut s: State) {
-    let c = s.desk.edit.curve.clone()
+    let c = s.line()
     if c.len() >= CURVE_POINTS || c.len() < 2 { return }
     let i = std.num.min(s.desk.point ?? 0, c.len() - 2)
     if c[i + 1].x - c[i].x < 2.0 * CURVE_GAP { return }
     let x = (c[i].x + c[i + 1].x) / 2.0
     let line = curve_table(c.view_of(), 101)
     s.desk.original = false
-    s.desk.edit.curve.insert(i + 1, CurvePoint { x, y: line[std.f64.round(x * 100.0).to_u64()].to_f64() }) ?? ()
+    c.insert(i + 1, CurvePoint { x, y: line[std.f64.round(x * 100.0).to_u64()].to_f64() }) ?? ()
+    s.desk.edit.set_line(s.desk.channel, c)
     s.desk.point = .Some(i + 1)
-    s.commit("Curve")
+    s.commit(curve_title(s.desk.channel))
 }
 
 /// End points stay.
 priv fn State.drop_point(mut s: State, ix: u64) {
-    if ix == 0 || ix + 1 >= s.desk.edit.curve.len() { return }
-    s.desk.edit.curve = [s.desk.edit.curve[i] for i in 0..s.desk.edit.curve.len() if i != ix]
+    let c = s.line()
+    if ix == 0 || ix + 1 >= c.len() { return }
+    s.desk.edit.set_line(s.desk.channel, [c[i] for i in 0..c.len() if i != ix])
     s.desk.point = .Some(ix - 1)
     s.desk.grab = .None
-    s.commit("Remove curve point")
+    s.commit("Remove ${std.text.lower(curve_title(s.desk.channel))} point")
 }
 
 // ---- looks ----
@@ -1199,18 +1212,23 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.pan_to(s.desk.pan_x + (dx / st.w).to_f64(), s.desk.pan_y + (dy / st.h).to_f64())
         }
         .Drag { kind, x, y, from_x, from_y, w, h } => s.drag(kind, x, y, from_x, from_y, w, h)
+        .Channel { ix } => {
+            s.desk.channel = std.num.min(ix, CURVES.len() - 1)
+            s.desk.point = .None
+        }
         .Curve { kind, x, y } => s.drag_curve(kind, x, y)
         .CurveDrop { x, y } => if s.near_point(x, y) is .Some(i) { s.drop_point(i) }
         .PointMove { dx, dy } => {
             let .Some(i) = s.desk.point else { return }
-            if i >= s.desk.edit.curve.len() { return }
-            let p = s.desk.edit.curve[i]
+            let c = s.line()
+            if i >= c.len() { return }
+            let p = c[i]
             s.move_point(i, p.x + dx, p.y + dy)
-            s.commit("Curve")
+            s.commit(curve_title(s.desk.channel))
         }
         .PointDrop => if s.desk.point is .Some(i) { s.drop_point(i) }
         .PointNext => {
-            let n = s.desk.edit.curve.len()
+            let n = s.line().len()
             s.desk.point = .Some(if s.desk.point is .Some(i) { (i + 1) % n } else { 0 })
         }
         .PointAdd => s.add_point()

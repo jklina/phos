@@ -16,7 +16,7 @@ priv fn with_look(image: u32, t: Table, amount: f64, w: u32, h: u32, part: Tile)
     let look = Native.look_put(t.rgb, t.dims, t.n, t.range)
     assert look != 0
     let e = Edit { look: .Some(Look { id: "1", name: "x", amount }), ..Edit.new() }
-    let px = develop(image, e.recipe(e.geometry(w, h, false), look), curve_table(e.curve, CURVE_STEPS), w, h, part)
+    let px = develop(image, e.recipe(e.geometry(w, h, false), look), e.curves(), w, h, part)
     Native.look_drop(look)
     px
 }
@@ -137,7 +137,7 @@ test "drawing with a film is quick enough to follow a slider" {
         let r = e.recipe(e.geometry(2000, 1333, false), look)
         let times: Vec<f64> = []
         for _ in 0..20u32 {
-            let _ = develop(image, r, curve_table(e.curve, CURVE_STEPS), 2000, 1333, Tile { w: 2000, h: 1333 })
+            let _ = develop(image, r, e.curves(), 2000, 1333, Tile { w: 2000, h: 1333 })
             times.push(Native.render_ms())
         }
         times.sort()
@@ -158,11 +158,11 @@ test "a large photo on film exports whole" {
         let image = Native.image_put(flat(224, 180, 150, 600, 400), 600, 400)
         let t = smooth(film_of("Portra 400")?)
         let e = Edit { look: .Some(Look { id: "1", name: "x" }), ..Edit.new() }
-        Native.export_save(run, image, e.recipe(e.geometry(6000, 4000, false), Native.look_put(t.rgb, t.dims, t.n, t.range)), curve_table(e.curve, CURVE_STEPS), 6000, 4000,
+        Native.export_save(run, image, e.recipe(e.geometry(6000, 4000, false), Native.look_put(t.rgb, t.dims, t.n, t.range)), e.curves(), 6000, 4000,
             std.bytes.of_str(std.r#test.TempDir.path(tmp)), std.bytes.of_str("film"), FileFormat {})
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("${std.r#test.TempDir.path(tmp)}/film.jpg"), 6000, 0)
-        let px = develop(back, Edit.new().recipe(Edit.new().geometry(60, 40, false), 0), curve_table(Edit.new().curve, CURVE_STEPS), 60, 40, Tile { w: 60, h: 40 })
+        let px = develop(back, Edit.new().recipe(Edit.new().geometry(60, 40, false), 0), Edit.new().curves(), 60, 40, Tile { w: 60, h: 40 })
         // Also where the strips it was drawn in meet.
         for i in 0..60u64 * 40 { for c in 0..3u64 { assert off_by(px[i * 4 + c], ON_FILM[0].1[2][c].to_f64()) <= 3.0 } }
         Native.image_drop(back)

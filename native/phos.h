@@ -178,7 +178,7 @@ uint32_t sl_light(uint32_t image, float *out, uint64_t cap);
 // drawn without them, and get others later, which takes twice the memory.
 uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint32_t keep);
 uint32_t sl_patch_put(const uint8_t *data, uint64_t len);    // from sl_repair_take; 0 when it is damaged
-// Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps.
+// Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps each for red, green and blue.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);
 // The same into a surface the window can show: an IOSurfaceRef that stays valid until two renders

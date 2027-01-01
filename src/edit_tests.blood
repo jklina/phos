@@ -5,6 +5,8 @@ priv fn busy_edit() -> Edit {
     e.set(EXPOSURE, 0.15)
     e.set(MIXER + 16, -35.0)
     e.curve = [CurvePoint { x: 0.0, y: 0.1 }, CurvePoint { x: 1.0 / 3.0, y: 0.4 }, CurvePoint { x: 1.0, y: 0.94 }]
+    e.set_line(1, [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 0.5, y: 0.7 }, CurvePoint { x: 1.0, y: 1.0 }])
+    e.set_line(3, [CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 0.8 }])
     e.crop = Crop { x: 0.1, y: 0.2, w: 0.5, h: 0.6 }
     e.angle = -3.7
     e.rot = 3
@@ -29,6 +31,16 @@ test "damaged or odd saved edits don't get through" {
     let e = Edit.from_text("{\"v\":1,\"p\":{\"contrast\":900,\"new\":3},\"curve\":[[0,0]],\"crop\":{\"x\":0.9,\"y\":-1,\"w\":0.5,\"h\":0},\"angle\":99,\"rot\":7}")?
     assert e.p[CONTRAST] == 100.0 && e.curve == straight_curve() && e.angle == 20.0 && e.rot == 3
     assert e.crop.x + e.crop.w <= 1.0 && e.crop.y == 0.0 && e.crop.h == CROP_MIN
+}
+
+test "an edit from before there were curves for each color has straight ones, and isn't written differently" {
+    let old = "{\"v\":2,\"p\":{\"contrast\":20.0},\"curve\":[[0.0,0.1],[1.0,1.0]],\"crop\":{\"x\":0.0,\"y\":0.0,\"w\":1.0,\"h\":1.0},\"angle\":0.0,\"rot\":0,\"flip\":false,\"preset\":\"\",\"strength\":100.0,\"look\":null}"
+    let e = Edit.from_text(old)?
+    for k in 1..CURVES.len() { assert e.line(k) == straight_curve() }
+    assert e.to_text() == old
+    let one = curve_table(e.curve, CURVE_STEPS)
+    let all = e.curves()
+    for i in 0..all.len() { assert all[i] == one[i % CURVE_STEPS] }
 }
 
 test "numbers are short" {

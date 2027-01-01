@@ -1,5 +1,5 @@
 {
- "about": "Results of importing each file with the mockup's importer. invert-1d.cube reports size 64 because the mockup expands 1D tables; storing it another way is fine. An empty name means: use the filename.",
+ "about": "Results of importing each file with the mockup's importer. invert-1d.cube reports size 64 because the mockup expands 1D tables; storing it another way is fine. An empty name means: use the filename. color-curves.xmp was added for Phos itself; the mockup leaves those curves out.",
  "luts": {
   "identity-17.cube": {
    "size": 17,
@@ -119,6 +119,38 @@
     "m5l": -30
    },
    "curve": null,
+   "left_out": []
+  },
+  "color-curves.xmp": {
+   "name": "Color Curves",
+   "settings": {
+    "contrast": 10
+   },
+   "curve": null,
+   "red": [
+    [
+     0,
+     0
+    ],
+    [
+     0.2,
+     0.4
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "blue": [
+    [
+     0,
+     0.2
+    ],
+    [
+     1,
+     0.8
+    ]
+   ],
    "left_out": []
   },
   "bad-adobe-profile.xmp": {

@@ -185,9 +185,9 @@ try:
     m.bad("edit_photos", "no setting called", ids=ids[:1], settings={"sparkle": 3})
     m.bad("edit_photos", "from -100 to 100", ids=ids[:1], settings={"contrast": 300})
     m.bad("edit_photos", "past the edge", ids=ids[:1], crop={"x": 0.5, "width": 0.8})
-    m.good("edit_photos", ids=ids[:1], settings={"exposure": 1, "contrast": 20}, curve=[[0, 0], [0.5, 0.6], [1, 1]], crop={"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.25})
+    m.good("edit_photos", ids=ids[:1], settings={"exposure": 1, "contrast": 20}, curve=[[0, 0], [0.5, 0.6], [1, 1]], blue_curve=[[0, 0.1], [1, 1]], crop={"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.25})
     e = json.loads(m.good("get_edits", id=ids[0]))
-    ok("the edit is kept", e["settings"] == {"exposure": 1, "contrast": 20} and e["crop"]["width"] == 0.5 and len(e["curve"]) == 3, e)
+    ok("the edit is kept", e["settings"] == {"exposure": 1, "contrast": 20} and e["crop"]["width"] == 0.5 and len(e["curve"]) == 3 and e["blue_curve"][0] == [0, 0.1] and "red_curve" not in e, e)
     after = m.good("view_photos", ids=ids[:1], size=512)[0]
     ok("the picture shows it, sharp after the crop", after != plain[0] and max(size(after)) >= 500 and size(after)[0] / size(after)[1] != size(plain[0])[0] / size(plain[0])[1], size(after))
     ok("edited: false shows the original", m.good("view_photos", ids=ids[:1], size=512, edited=False)[0] == plain[0])

@@ -279,12 +279,16 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
     let curve = s.points("ToneCurvePV2012")
     if !curve.is_empty() { used = true }
     if bent(curve) { e.curve = move curve }
+    for k in 1..CURVES.len() {
+        let own = s.points("ToneCurvePV2012${CURVES[k]}")
+        if !own.is_empty() { used = true }
+        if bent(own) { e.set_line(k, move own) }
+    }
 
     let out: Vec<str> = []
     if s.plain.get_view("Temperature") is .Some(_) { out.push("fixed white balance") }
     if s.on(["Texture"]) { out.push("texture") }
     if s.on(["ParametricShadows", "ParametricDarks", "ParametricLights", "ParametricHighlights"]) { out.push("curve region sliders") }
-    if bent(s.points("ToneCurvePV2012Red")) || bent(s.points("ToneCurvePV2012Green")) || bent(s.points("ToneCurvePV2012Blue")) { out.push("red, green and blue curves") }
     if s.on(["ColorGradeMidtoneSat", "ColorGradeGlobalSat"]) { out.push("midtone and global color grading") }
     if s.on(["ColorGradeShadowLum", "ColorGradeMidtoneLum", "ColorGradeHighlightLum", "ColorGradeGlobalLum"]) { out.push("color grading brightness") }
     for name in s.filled.items_view() { if name.ends_with("Corrections") && !out.contains("masks") { out.push("masks") } }

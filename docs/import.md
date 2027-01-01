@@ -64,6 +64,7 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 | `SaturationAdjustmentRed` … | `m0s` … | |
 | `LuminanceAdjustmentRed` … | `m0l` … | |
 | `ToneCurvePV2012` | curve | points ÷ 255 |
+| `ToneCurvePV2012Red`, `Green`, `Blue` | the curves of red, green and blue | the same |
 
 - Round to two decimals and hold to the slider's range.
 - **Black and white** (`ConvertToGrayscale` is True, or `Treatment` contains "black"): `saturation` −100, and `GrayMixerRed` … become `m0l` ….
@@ -76,7 +77,6 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 | `Temperature` | fixed white balance |
 | `Texture` not 0 | texture |
 | `ParametricShadows`, `Darks`, `Lights`, `Highlights` | curve region sliders |
-| `ToneCurvePV2012Red`, `Green`, `Blue`, when bent | red, green and blue curves |
 | `ColorGradeMidtoneSat`, `ColorGradeGlobalSat` | midtone and global color grading |
 | `ColorGrade…Lum` | color grading brightness |
 | elements ending in `Corrections` with content | masks |

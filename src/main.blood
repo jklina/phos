@@ -636,7 +636,7 @@ priv fn export_save(mut s: State, mut d: Disk, mut l: Looks, image: u32, w: u32,
     let look = l.ready(mut d, image, edit, false)
     if look == 0 && edit.look is .Some(_) { s.out.note = "Its look is missing, so it was left out." }
     let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
-    Native.export_save(s.out.run, image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), pw, ph,
+    Native.export_save(s.out.run, image, edit.recipe(g, look), edit.curves(), pw, ph,
         std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), s.out.file_format())
 }
 
@@ -647,7 +647,7 @@ priv fn proof_make(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.
     let (g, edit) = s.proof_geometry()
     let (w, h) = s.out.fitted(g)
     let look = l.ready(mut d, p, edit, false)
-    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), w, h, s.out.file_format())
+    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), edit.curves(), w, h, s.out.file_format())
 }
 
 priv fn app_path() -> str needs { Native } {
@@ -1043,7 +1043,7 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
         if h.depth && !shot.depth && h.image != shot.image && h.edit == shot.edit && Native.depth_want(shot.image, 1) != DEPTH_NONE { return false }
     }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
-    let table = curve_table(shot.edit.curve, CURVE_STEPS)
+    let table = shot.edit.curves()
     let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part)
     if surface == 0 { return true }
     let bound = false
@@ -1075,7 +1075,7 @@ priv fn paint_glow(host: u64, s: State, want: Option<Shot>, mut have: Option<Glo
     let now = Glow { shot: shot.clone(), room, x: (s.film_w() - see.w) / 2.0, y: TOP_H + (at.h - see.h) / 2.0, w: see.w, h: see.h }
     if have is .Some(h) && h == now { return false }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
-    if Native.glow(host, shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), shot.w, shot.h, shot.part, room, now.x, now.y, now.w, now.h) == 0 { return true }
+    if Native.glow(host, shot.image, shot.edit.recipe(g, look), shot.edit.curves(), shot.w, shot.h, shot.part, room, now.x, now.y, now.w, now.h) == 0 { return true }
     have = .Some(move now)
     false
 }
@@ -1130,7 +1130,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     if e.counted is .Some(c) && c.0 == now.image && c.1 == now.edit && c.2 == now.depth { return }
     let g = now.edit.geometry(a.w, a.h, false)
     let (w, h) = g.fit(220)
-    let table = curve_table(now.edit.curve, CURVE_STEPS)
+    let table = now.edit.curves()
     let small = develop(now.image, now.edit.recipe(g, look), table, w, h, Tile { x: 0, y: 0, w, h })
     let hw = (s.panel_w() * 2.0).to_u64()
     let hh = (HIST_H * 2.0).to_u64()
@@ -1202,7 +1202,7 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
         }
         let look = l.ready(mut d, shot.image, shot.edit, true)
         let g = shot.edit.geometry(a.w, a.h, false)
-        let px = develop(shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), w, h, shot.part)
+        let px = develop(shot.image, shot.edit.recipe(g, look), shot.edit.curves(), w, h, shot.part)
         let ok = false
         if !px.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut win => ok = win.upload_external(slots[at].slot, px, w.to_u64(), h.to_u64(), .Rgba8) } }
         if ok { s.shelf.tiles.insert(id, ui.ImageId.external(slots[at].slot)) }
@@ -1261,7 +1261,7 @@ priv fn draw_thumb(s: State, mut l: Looks, mut d: Disk, key: u32, image: u32, w:
     let k = std.num.max(w, h).to_f64() / std.num.max(std.num.max(a.w, a.h), 1).to_f64()
     let long = std.f64.clamp(std.f64.ceil(std.f64.max(g.w, g.h) * k), 1.0, 2048.0).to_u32()
     let (tw, th) = g.fit(long)
-    let table = curve_table(e.edit.curve, CURVE_STEPS)
+    let table = e.edit.curves()
     let look = l.ready(mut d, image, e.edit, false)
     let out = develop(image, e.edit.recipe(g, look), table, tw, th, Tile { x: 0, y: 0, w: tw, h: th })
     if out.is_empty() { .None } else { .Some((out, tw, th)) }
