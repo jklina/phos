@@ -212,8 +212,9 @@ void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees
 // ---- export ----
 // One photo at a time: open it, then save it when it is ready. Files are only ever added.
 
-enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_FORMATS = 4, SL_PROOF_DRAWN = 4, SL_PROOF_DONE = 5, SL_PROOF_FAILED = 6 };
-// quality: 0-1, not for PNG. lossless: only for WebP and JPEG XL.
+enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_HEIF = 4, SL_TIFF = 5, SL_FORMATS = 6,
+       SL_PROOF_DRAWN = 16, SL_PROOF_DONE = 17, SL_PROOF_FAILED = 18 };
+// quality: 0-1, not for PNG and TIFF. lossless: only for WebP and JPEG XL.
 typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_format;  // hdr 1: with what is brighter than white, in a JPEG
 
 // Loads the original at full size, from iCloud if need be, and returns a number for this export.

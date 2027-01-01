@@ -168,7 +168,7 @@ test "several photos share a long edge, and their files are estimated from the f
         assert std.num.max(w, h) == 500
         all += w.to_f64() * h.to_f64()
     }
-    proof_says(mut s, 2, 4, 8, 500 | (306u64 << 16))
+    proof_says(mut s, 2, PROOF_DRAWN, 8, 500 | (306u64 << 16))
     proof_says(mut s, 2, JPEG, 9, 15_300)
     assert s.weight(JPEG) == .Some((15_300.0 * all / 153_000.0).to_u64()) && s.weight(PNG) is .None
     // A width from before means nothing for several.
@@ -181,7 +181,7 @@ test "several photos share a long edge, and their files are estimated from the f
 
 test "the preview keeps the newest pictures and lets go of the rest" {
     let s = previewed_export(1)
-    proof_says(mut s, 1, 4, 8, 4000 | (2446u64 << 16))
+    proof_says(mut s, 1, PROOF_DRAWN, 8, 4000 | (2446u64 << 16))
     proof_says(mut s, 1, JPEG, 9, 4_000_000)
     assert s.out.proof.before == 8 && s.out.proof.after == 9 && s.weight(JPEG) == .Some(4_000_000u64) && s.todo.is_empty()
     // Another quality: the drawing stays, the file is new. The end of the old turn isn't the end.
@@ -189,13 +189,13 @@ test "the preview keeps the newest pictures and lets go of the rest" {
     out(mut s, .Quality { to: 60.2 })
     assert s.todo == [Todo.ProofMake] && s.out.proof.turn == 2
     s.todo = []
-    proof_says(mut s, 1, 5, 0, 0)
+    proof_says(mut s, 1, PROOF_DONE, 0, 0)
     assert !s.out.proof.done
     proof_says(mut s, 1, JPEG, 0, 4_000_000)
     assert !s.out.proof.fresh
     proof_says(mut s, 2, JPEG, 10, 2_000_000)
     assert s.out.proof.fresh && !s.out.proof.done
-    proof_says(mut s, 2, 5, 0, 0)
+    proof_says(mut s, 2, PROOF_DONE, 0, 0)
     assert s.out.proof.done && s.todo == [Todo.DropImage { image: 9 }]
     // PNG has no quality, so changing that makes nothing.
     out(mut s, .Format { ix: JXL })
@@ -228,7 +228,7 @@ test "starting the export lets go of the preview first" {
 
 test "at 100% a pixel of the file is one of the screen, and dragging stops at the edges" {
     let s = previewed_export(1)
-    proof_says(mut s, 1, 4, 8, 4000 | (2446u64 << 16))
+    proof_says(mut s, 1, PROOF_DRAWN, 8, 4000 | (2446u64 << 16))
     let st = s.proof_stage() ?? Stage { w: 0.0, h: 0.0, see: ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     assert st.w == 2000.0 && st.h == 1223.0 && st.see.w == s.proof_room().w
     assert s.proof_shot(0) is .Some(shot) && shot.w == 4000 && shot.h == 2446 && shot.image == 8 && s.proof_shot(1) is .None
@@ -323,16 +323,16 @@ test "every format is saved with the size and date, and lossless is exact" {
         let e = Edit.new()
         let px = detail_picture(301, 200)
         let lengths: Vec<u64> = []
-        for (kind, lossless, quality) in [(0u32, 0u32, 0.9f32), (1, 0, 0.9), (2, 0, 0.9), (2, 0, 0.5), (2, 1, 0.5), (3, 0, 0.9), (3, 0, 0.5), (3, 1, 0.5), (3, 0, 1.0)] {
+        for (kind, lossless, quality) in [(0u32, 0u32, 0.9f32), (1, 0, 0.9), (2, 0, 0.9), (2, 0, 0.5), (2, 1, 0.5), (3, 0, 0.9), (3, 0, 0.5), (3, 1, 0.5), (3, 0, 1.0), (4, 0, 0.9), (4, 0, 0.5), (5, 0, 0.9)] {
             let image = Native.image_put(px, 301, 200)
             let name = "f${lengths.len()}"
             Native.export_save(run, image, e.recipe(e.geometry(301, 200, false), 0), curve_table(e.curve, CURVE_STEPS), 301, 200,
                 std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { kind, lossless, quality })
             assert wait_for(run).kind == EV_EXPORT_SAVED
-            lengths.push(std.sys.Fs.read("$dir/$name.${["jpg", "png", "webp", "jxl"][kind.to_u64()]}")?.len())
+            lengths.push(std.sys.Fs.read("$dir/$name.${Outbox { format: kind.to_u64() }.ext()}")?.len())
         }
         // Less quality makes smaller files.
-        assert lengths[3] < lengths[2] && lengths[6] < lengths[5]
+        assert lengths[3] < lengths[2] && lengths[6] < lengths[5] && lengths[10] < lengths[9]
         Native.export_stop(1)
     }
 }
@@ -354,12 +354,12 @@ test "the preview shows each file as it opens, and says how large all are" {
         let recipe = e.recipe(e.geometry(301, 200, false), 0)
         let table = curve_table(e.curve, CURVE_STEPS)
         let turn: u32 = 0
-        for (kind, lossless) in [(0u32, 0u32), (1, 0), (2, 0), (2, 1), (3, 0), (3, 1)] {
+        for (kind, lossless) in [(0u32, 0u32), (1, 0), (2, 0), (2, 1), (3, 0), (3, 1), (4, 0), (5, 0)] {
             turn += 1
             Native.export_try(run, turn, image, recipe, table, 301, 200, FileFormat { kind, lossless, quality: 0.6 })
             if turn == 1 {
                 let (what, n, drawn) = wait_proof(run)
-                assert what == 4 && n == 301 | (200u64 << 16) && drawn != 0
+                assert what == PROOF_DRAWN && n == 301 | (200u64 << 16) && drawn != 0
                 assert develop(drawn, recipe, table, 301, 200, Tile { w: 301, h: 200 }) == px
                 Native.image_drop(drawn)
             }
@@ -369,21 +369,21 @@ test "the preview shows each file as it opens, and says how large all are" {
             Native.image_drop(shown)
             let off: i64 = 0
             for i in 0..px.len() { off = std.num.max(off, std.i64.abs(seen[i].to_i64() - px[i].to_i64())) }
-            // PNG and lossless give back every pixel, the others something close.
-            if kind == 1 || lossless == 1 { assert off == 0 } else { assert off > 0 && off < 120 }
+            // PNG, TIFF and lossless give back every pixel, the others something close.
+            if keeps_all(kind.to_u64()) || lossless == 1 { assert off == 0 } else { assert off > 0 && off < 120 }
             // The quick ones first.
-            let rest = [k for k in [JPEG, JXL, PNG, WEBP] if k != kind.to_u64()]
-            for i in 0u64..3 {
+            let rest = [k for k in [JPEG, JXL, PNG, WEBP, HEIF, TIFF] if k != kind.to_u64()]
+            for i in 0u64..5 {
                 let (other, bytes, none) = wait_proof(run)
                 assert other == rest[i] && bytes > 100 && none == 0
             }
-            assert wait_proof(run).0 == 5
+            assert wait_proof(run).0 == PROOF_DONE
         }
         // Another edit is drawn again, the same one isn't.
         e.set(EXPOSURE, 1.0)
         Native.export_try(run, turn + 1, image, e.recipe(e.geometry(301, 200, false), 0), table, 301, 200, FileFormat {})
         let (what, _, drawn) = wait_proof(run)
-        assert what == 4 && drawn != 0
+        assert what == PROOF_DRAWN && drawn != 0
         Native.image_drop(drawn)
         let (_, _, shown) = wait_proof(run)
         Native.image_drop(shown)
@@ -438,7 +438,7 @@ priv fn said(run: u32, dir: str, name: str) -> Vec<str> needs { Native, std.sys.
 }
 
 /// Each format, and the lossless kind of those with both.
-priv const EVERY_KIND: [(u32, u32); 6] = [(0, 0), (1, 0), (2, 0), (2, 1), (3, 0), (3, 1)]
+priv const EVERY_KIND: [(u32, u32); 8] = [(0, 0), (1, 0), (2, 0), (2, 1), (3, 0), (3, 1), (4, 0), (5, 0)]
 
 test "files say when a photo was taken, and who owns it and where it was only when asked" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {

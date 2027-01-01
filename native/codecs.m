@@ -1,4 +1,4 @@
-// Hands an export's picture to the encoders, which are in Blood: src/encoding.blood and codecs/.
+// Hands an export's picture to the encoders, which are in Blood: src/encoding.blood and codecs/. macOS writes HEIF and TIFF.
 #import <ImageIO/ImageIO.h>
 #include <pthread.h>
 #import "codecs.h"
@@ -104,7 +104,27 @@ static void *work(void *arg) {
     return NULL;
 }
 
+// HEIF and TIFF, by ImageIO.
+static NSData *by_macos(CGImageRef picture, NSDictionary *about, sl_format format) {
+    BOOL heif = format.kind == SL_HEIF;
+    NSMutableDictionary *how = [NSMutableDictionary dictionaryWithDictionary:about ?: @{}];
+    if (heif) how[(id)kCGImageDestinationLossyCompressionQuality] = @(format.quality);
+    else {
+        NSMutableDictionary *tiff = [NSMutableDictionary dictionaryWithDictionary:how[(id)kCGImagePropertyTIFFDictionary] ?: @{}];
+        tiff[(id)kCGImagePropertyTIFFCompression] = @5;  // LZW, lossless. Every program reads it, and ImageIO's Deflate is larger
+        how[(id)kCGImagePropertyTIFFDictionary] = tiff;
+    }
+    NSMutableData *file = [NSMutableData new];
+    CGImageDestinationRef to = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)file, heif ? CFSTR("public.heic") : CFSTR("public.tiff"), 1, NULL);
+    if (!to) return nil;
+    CGImageDestinationAddImage(to, picture, (__bridge CFDictionaryRef)how);
+    BOOL done = CGImageDestinationFinalize(to);
+    CFRelease(to);
+    return done ? file : nil;
+}
+
 NSData *sl_file_of(CGImageRef picture, CGImageRef stops, NSDictionary *about, sl_format format) {
+    if (format.kind == SL_HEIF || format.kind == SL_TIFF) return by_macos(picture, about, format);
     struct job j = {.picture = picture, .stops = stops, .exif = exif_block(about), .format = format};
     // A thread of its own: those of dispatch queues have too little stack for the encoders.
     pthread_attr_t how;

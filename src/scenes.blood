@@ -243,6 +243,11 @@ priv fn stage_export(mut s: State, scene: str) {
     on(mut s, .Go { to: .Presets }, mut cmds)
     on(mut s, .Export { do: .Ask }, mut cmds)
     if scene == "exportpng" { on(mut s, .Export { do: .Format { ix: PNG } }, mut cmds) }
+    if scene == "exportabout" {
+        on(mut s, .Export { do: .Format { ix: HEIF } }, mut cmds)
+        on(mut s, .Export { do: .Copyright { text: "© 2027 Zoë Müller" } }, mut cmds)
+        on(mut s, .Export { do: .Place }, mut cmds)
+    }
     if scene == "exportjxl" {
         on(mut s, .Export { do: .Format { ix: JXL } }, mut cmds)
         on(mut s, .Export { do: .Quality { to: 50.0 } }, mut cmds)

@@ -147,6 +147,7 @@ test "the export dialog by keyboard" {
     assert k.to("Lossless") && k.ringed()
     k.key(.Space, ui.Mods {})
     assert k.a.s.out.lossless
+    assert k.to("Copyright") && k.ringed()
     let (w, h) = k.a.s.own_size()
     assert k.to("Width") && k.ringed()
     k.key(.Down, ui.Mods { shift: true })

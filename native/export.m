@@ -173,7 +173,7 @@ uint32_t sl_export_open(uint32_t key, uint32_t awake) {
     }
 }
 
-static NSString *const ENDINGS[] = {@"jpg", @"png", @"webp", @"jxl"};
+static NSString *const ENDINGS[] = {@"jpg", @"png", @"webp", @"jxl", @"heic", @"tiff"};
 
 // Creates a file under the first free name, never opening one that exists. Returns 0 or errno.
 static int write_new(NSData *data, NSString *dir, NSString *stem, NSString *ext, NSString **path) {
@@ -231,13 +231,13 @@ static void tell(uint32_t run, uint32_t turn, uint32_t what, uint32_t image, uin
 
 // The chosen format first, as it's the one that is looked at, then how large the others would be, the quick ones first.
 static void weigh(uint32_t run, uint32_t turn, sl_format f, BOOL (^stale)(void)) {
-    static const uint32_t ORDER[SL_FORMATS] = {SL_JPEG, SL_JXL, SL_PNG, SL_WEBP};
+    static const uint32_t ORDER[SL_FORMATS] = {SL_JPEG, SL_JXL, SL_PNG, SL_WEBP, SL_HEIF, SL_TIFF};
     NSDictionary *date = date_now();
     for (uint32_t i = 0; i <= SL_FORMATS && !stale(); i++) @autoreleasepool {
         uint32_t kind = i ? ORDER[i - 1] : f.kind;
         if (i && kind == f.kind) continue;
-        sl_format one = {kind, kind > SL_PNG && f.lossless, f.quality, kind == SL_JPEG && g_stops && f.hdr};
-        NSString *name = [NSString stringWithFormat:@"%u %u %.2f", one.hdr, one.lossless, kind == SL_PNG || one.lossless ? 1 : f.quality];
+        sl_format one = {kind, (kind == SL_WEBP || kind == SL_JXL) && f.lossless, f.quality, kind == SL_JPEG && g_stops && f.hdr};
+        NSString *name = [NSString stringWithFormat:@"%u %u %.2f", one.hdr, one.lossless, kind == SL_PNG || kind == SL_TIFF || one.lossless ? 1 : f.quality];
         BOOL known = [g_made[kind].name isEqual:name];
         NSData *file = known ? g_made[kind].file : nil;
         if (!known || (!i && !file)) {

@@ -3,12 +3,18 @@
 namespace phos
 
 /// In the order of `SL_JPEG` and so on in C.
-pub const FORMATS: [str; 4] = ["JPEG", "PNG", "WebP", "JPEG XL"]
-priv const ENDINGS: [str; 4] = ["jpg", "png", "webp", "jxl"]
+pub const FORMATS: [str; 6] = ["JPEG", "PNG", "WebP", "JPEG XL", "HEIF", "TIFF"]
+priv const ENDINGS: [str; 6] = ["jpg", "png", "webp", "jxl", "heic", "tiff"]
 pub const JPEG: u64 = 0
 pub const PNG: u64 = 1
 pub const WEBP: u64 = 2
 pub const JXL: u64 = 3
+pub const HEIF: u64 = 4
+pub const TIFF: u64 = 5
+
+/// Formats that always keep every pixel, and those that can.
+pub fn keeps_all(format: u64) -> bool { format == PNG || format == TIFF }
+pub fn can_keep_all(format: u64) -> bool { format == WEBP || format == JXL }
 
 /// The longest edge a file can have. WebP can't hold more, the others are drawn on the graphics chip.
 pub fn most_pixels(format: u64) -> u32 { if format == WEBP { 16_383 } else { 16_384 } }
@@ -41,7 +47,7 @@ pub struct Proof {
     pub w: u32 = 0
     pub h: u32 = 0
     /// Bytes of the file in each format, 0 while not known.
-    pub bytes: [u64; 4] = [0; 4]
+    pub bytes: [u64; 6] = [0; 6]
     /// The chosen format's file is as chosen now, all of them are, and what was chosen.
     pub fresh: bool = false
     pub done: bool = false
@@ -97,7 +103,7 @@ pub struct Snag { pub name: str, pub error: str = "", pub note: str = "" }
 pub struct Outbox {
     pub format: u64 = 0
     pub span: Span = .Own
-    /// Percent; not for PNG.
+    /// Percent; not for PNG and TIFF.
     pub quality: f64 = 90.0
     /// Only for WebP and JPEG XL.
     pub lossless: bool = false
@@ -140,9 +146,9 @@ priv const COPYRIGHT_MAX: u64 = 300
 pub fn Outbox.over(o: Outbox) -> bool { o.running && o.at >= o.keys.len() }
 pub fn Outbox.ext(o: Outbox) -> str { ENDINGS[o.format] }
 /// Every pixel stays as it is.
-pub fn Outbox.exact(o: Outbox) -> bool { o.format == PNG || (o.lossless && o.format >= WEBP) }
+pub fn Outbox.exact(o: Outbox) -> bool { keeps_all(o.format) || (o.lossless && can_keep_all(o.format)) }
 pub fn Outbox.file_format(o: Outbox) -> FileFormat {
-    // Also for JPEG and PNG, which take no notice: the preview measures the others with it.
+    // Also for the formats that take no notice: the preview measures the others with it.
     FileFormat { kind: o.format.to_u32(), lossless: if o.lossless { 1 } else { 0 }, quality: (o.quality / 100.0).to_f32(), hdr: if o.hdr { 1 } else { 0 } }
 }
 
@@ -226,9 +232,10 @@ pub fn split_path(path: str) -> (str, str) {
     (if dir.is_empty() { "/" } else { dir }, stem_of(parts[parts.len() - 1]))
 }
 
-/// What `EV_PROOF` is about besides a format's file, `SL_PROOF_*` in C. The third is that all is done.
-priv const PROOF_DRAWN: u64 = 4
-priv const PROOF_FAILED: u64 = 6
+/// What `EV_PROOF` is about besides a format's file, `SL_PROOF_*` in C.
+const PROOF_DRAWN: u64 = 16
+const PROOF_DONE: u64 = 17
+const PROOF_FAILED: u64 = 18
 
 /// Why `Native` couldn't export a photo, `SL_NO_*` in C.
 pub fn export_error(why: u64) -> str {
@@ -372,8 +379,10 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
             let was = s.out.running
             s.dialog = .None
             s.stop_export()
-            s.todo.push(.SavePrefs)
-            if !was { return }
+            if !was {
+                s.todo.push(.SavePrefs)  // the copyright; starting saved it otherwise
+                return
+            }
             s.say(if s.out.done == 0 { "Export cancelled" } else { "Export cancelled after ${s.out.done} of ${photos_text(s.out.keys.len())}" }, mut cmds)
             if s.out.done > 0 { s.toast_show = .Files }
         }
@@ -492,7 +501,7 @@ priv fn State.proof_event(mut s: State, ev: NativeEvent) {
         let (w, h) = size_in(n)
         s.out.proof.w = w
         s.out.proof.h = h
-        s.out.proof.bytes = [0; 4]
+        s.out.proof.bytes = [0; 6]
         s.look_at(s.out.proof.x, s.out.proof.y)
     } else if now {
         s.out.proof.done = true
@@ -511,7 +520,7 @@ pub fn State.weight(s: State, format: u64) -> Option<u64> {
 /// The dialog's size, with whole points around it so that the preview's pixels are the screen's.
 pub fn State.export_size(s: State) -> ui.Size {
     let side = std.f32.floor(std.num.max(34.0, (s.win.w - 1180.0) / 2.0))
-    let top = std.f32.floor(std.num.max(24.0, (s.win.h - 700.0) / 2.0))
+    let top = std.f32.floor(std.num.max(24.0, (s.win.h - 760.0) / 2.0))
     ui.Size { w: std.f32.floor(s.win.w) - 2.0 * side, h: std.f32.floor(s.win.h) - 2.0 * top }
 }
 

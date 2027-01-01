@@ -334,11 +334,11 @@ test "the export dialog works with the mouse and keyboard" {
     let size = r.s.export_size()
     let left = (WINDOW_W + size.w) / 2.0 - EXPORT_SIDE + 20.0
     let top = (WINDOW_H - size.h) / 2.0
-    r.click(left + 40.0, top + 170.0)
+    r.click(left + 250.0, top + 110.0)
     assert r.s.out.format == WEBP
     r.s.out.proof = Proof { key: r.s.out.proof.key, run: 3, image: 1, own: .Some((3000, 3000)), before: 2, after: 3, w: 3000, h: 3000, shows: [ui.ImageId { raw: 1 }; 3] }
     // Only a message draws again, and this click sends one.
-    r.click(left + 200.0, top + 110.0)
+    r.click(left + 150.0, top + 110.0)
     assert r.s.out.format == PNG
     // The preview's photo and line follow the mouse.
     let line = (WINDOW_W - size.w) / 2.0 + 1.0 + r.s.proof_room().w / 2.0
