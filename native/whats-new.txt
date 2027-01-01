@@ -1,1 +1,1 @@
-Light rays can cast shadows: try Rays shadows in Edit. Drag the ring on the photo to place the lamp or the rays. The sliders for that are gone.
+Export as WebP or JPEG XL, see the result at 100% before you save, and type the size you want. All formats save faster, and files are smaller at the same quality.

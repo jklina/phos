@@ -113,7 +113,7 @@ pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Clock } {
     try {
-        let config = mcp.Session.Config.new("phos", "0.4.0")
+        let config = mcp.Session.Config.new("phos", "0.5.0")
         config.instructions = .Some(INSTRUCTIONS)
         let session = mcp.Session.new(move config, catalog()?)?
         let runner = mcp.stdio.Runner.new()
