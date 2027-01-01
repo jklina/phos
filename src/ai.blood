@@ -444,7 +444,7 @@ priv const NOTES: [str; 9] = [
     "The curve is 2 to 8 points [x, y] from 0 to 1, x going up; [[0,0],[1,1]] is straight. curve is for all three colors; red_curve, green_curve and blue_curve are for one, and come after it."
     "The crop is x, y, width and height as parts, 0 to 1, of the photo after turning, straightening and perspective."
     "perspective_vertical above 0 makes the top wider, for buildings that lean back because the camera looked up; perspective_horizontal above 0 makes the right side wider."
-    "Presets in Looks are color tables and films: they add to the settings instead of replacing them. A film brings its own contrast, color and grain."
+    "Presets in Looks are color tables and films: they add to the settings instead of replacing them. A film brings its own contrast, color and grain. bloom (a glow around bright parts) and halation (a red rim on them) look natural from 10 to 40, and add to what a film does."
     "repairs counts the things the user took out of the photo by hand. They always stay, also with reset."
 ]
 

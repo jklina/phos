@@ -31,6 +31,7 @@ A RAW file comes in with values up to about 1.2, where other photos end at 1. St
 | `temp` `tint` `vibrance` `saturation` | −100 to 100 | 0 |
 | `clarity` `dehaze` `vignette` | −100 to 100 | 0 |
 | `sharpen` `noise` `grain` `fade` | 0 to 100 | 0 |
+| `bloom` `halation` | 0 to 100 | 0 |
 | `shAmt` `hiAmt` `midAmt` `allAmt` | 0 to 100 | 0 |
 | `shHue`, `hiHue`, `midHue`, `allHue` | 0 to 360 | 220, 45, 30, 45 |
 | `m0h` `m0s` `m0l` … `m7l` | −100 to 100 | 0 |
@@ -62,6 +63,7 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S.
 15. **Vibrance, saturation.** With `g = lum(c)` and `s` the HSV saturation, both taken once here: `c = mix(g, c, 1 + .9·vibrance·(1−s))`, then `c = mix(g, c, 1 + saturation)`
 16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. Then, not in the mockup, midtones: `c += (color(midHue) − .5) · .28·midAmt · ss(0, .5, g)·(1 − ss(.5, 1, g))`, and everything: `c += (color(allHue) − .5) · .24·allAmt`. `color` is the fully saturated hue.
+    - **Bloom and halation** come between this step and the next. See "Glow" below.
 17. **Look.** A film is in `film.md`. A LUT: Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.
 19. **Grain.** `c += (noise − .5) · .24·grain · (1 − .6·|2g−1|)`. Clip.
@@ -90,6 +92,17 @@ The model is in `native/repair-model/`, not in git. Its source and license are i
 4. Grain and patch as in Quick, steps 4 and 5. No detail is copied.
 
 `phos-fill` (`native/fill/`) runs the model with MLX in 8 bits, in a program of its own: ending it is how Cancel works and how the memory comes back. It talks to Phos through its input and output only; the format is at the top of its `main.swift`. The Swift package computes positions and step numbers in 32 bits, which made everything after them 32 bits too; `Narrow` in there undoes that. On two photos its results differ from the authors' Python by 0.4 to 0.5 of 255 on average.
+
+## Glow: bloom and halation
+
+Settings `bloom` and `halation`, not in the mockup. In linear light (gamma 2.2), on the finished color of step 16, so a film or LUT works on a photo that already glows; vignette and grain come after.
+
+1. What spreads is the light of bright parts: `E = c^2.2 · ss(.55, 1, max(R, G, B)) · 2^(stops/2)`, where `stops` is how far above white it was, at most 3. For halation one number: `e = .6 R + .35 G + .05 B` of that.
+2. Of the whole picture, drawn with the photo's long edge at 1,024 pixels, and of what lies beside a crop. Blurred three times, by .0035, .011 and .035 of the photo's long edge: `near`, `mid`, `far`.
+3. `add = bloom · (.2 near + .4 mid + .4 far)`, plus `halation · 2 · (1, .22, .03) · max(0, .65 near + .35 mid − e)`. Taking away the spot's own `e` leaves only the surroundings of bright parts: inside them no color changes.
+4. `L = L + (1 − L) · (1 − e^(−add))`, which nears white without reaching it.
+
+Code: `glow_light`, `glow_add` and `spread_glow` in `native/render.m`.
 
 ## Depth: light, fog, lamp and rays
 

@@ -63,7 +63,10 @@ pub const OVERALL_HUE: u64 = 70
 pub const OVERALL_AMOUNT: u64 = 71
 /// Lifts the blacks and softens contrast, like an old print.
 pub const FADE: u64 = 72
-pub const SETTINGS: u64 = 73
+/// Light that bright parts spread around them, and the red one that comes back from behind a film.
+pub const BLOOM: u64 = 73
+pub const HALATION: u64 = 74
+pub const SETTINGS: u64 = 75
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -79,6 +82,7 @@ pub fn setting_key(ix: u64) -> str {
         58 => "cloud", 59 => "cloudHeight"
         60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows", 67 => "hdr"
         68 => "midHue", 69 => "midAmt", 70 => "allHue", 71 => "allAmt", 72 => "fade"
+        73 => "bloom", 74 => "halation"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -456,6 +460,7 @@ pub fn setting_label(ix: u64) -> str {
         58 => "Low clouds", 59 => "Cloud height"
         60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows", 67 => "HDR"
         68 => "Midtone color", 69 => "Midtone amount", 70 => "Overall color", 71 => "Overall amount", 72 => "Fade"
+        73 => "Bloom", 74 => "Halation"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }
