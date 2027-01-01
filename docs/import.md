@@ -60,13 +60,17 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 | `GrainAmount` | `grain` | |
 | `SplitToningShadowHue`, `…ShadowSaturation` | `shHue`, `shAmt` | |
 | `SplitToningHighlightHue`, `…HighlightSaturation` | `hiHue`, `hiAmt` | |
+| `ColorGradeMidtoneHue`, `…MidtoneSat` | `midHue`, `midAmt` | |
+| `ColorGradeGlobalHue`, `…GlobalSat` | `allHue`, `allAmt` | |
 | `HueAdjustmentRed` … `Magenta` | `m0h` … `m7h` | |
 | `SaturationAdjustmentRed` … | `m0s` … | |
 | `LuminanceAdjustmentRed` … | `m0l` … | |
 | `ToneCurvePV2012` | curve | points ÷ 255 |
+| `ToneCurvePV2012Red`, `Green`, `Blue` | the curves of red, green and blue | the same |
 
 - Round to two decimals and hold to the slider's range.
 - **Black and white** (`ConvertToGrayscale` is True, or `Treatment` contains "black"): `saturation` −100, and `GrayMixerRed` … become `m0l` ….
+- **Hues** count only when the saturation that goes with them isn't 0: Lightroom also writes those it doesn't use.
 - **Curve:** sort by input and drop points within 0.004 of the previous one. If no point is more than 0.004 off the straight line, there's no curve. Lightroom allows more than 8 points; keep them all.
 
 **Left out, and say so.** The result reads "Left out: texture, the Adobe profile."
@@ -76,8 +80,6 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 | `Temperature` | fixed white balance |
 | `Texture` not 0 | texture |
 | `ParametricShadows`, `Darks`, `Lights`, `Highlights` | curve region sliders |
-| `ToneCurvePV2012Red`, `Green`, `Blue`, when bent | red, green and blue curves |
-| `ColorGradeMidtoneSat`, `ColorGradeGlobalSat` | midtone and global color grading |
 | `ColorGrade…Lum` | color grading brightness |
 | elements ending in `Corrections` with content | masks |
 | `Look` or `RGBTable` | the Adobe profile |

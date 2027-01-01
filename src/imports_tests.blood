@@ -67,15 +67,18 @@ test "every Lightroom file in the fixtures gives the expected result" {
             let settings = f.value.field("settings")?
             while settings.next_field()? is .Some(x) { e.p[setting_named(x.key_str()?) ?? SETTINGS] = x.value.as_f64()? }
             assert got.edit.p == e.p
-            if f.value.opt_field("curve")? is .Some(points) && !(points.kind()? is .Null) {
-                let n: u64 = 0
-                let at = points
-                while at.next_elem()? is .Some(p) {
-                    assert std.f64.abs(got.edit.curve[n].x - p.index(0)?.as_f64()?) < 1e-9 && std.f64.abs(got.edit.curve[n].y - p.index(1)?.as_f64()?) < 1e-9
-                    n += 1
-                }
-                assert got.edit.curve.len() == n
-            } else { assert got.edit.curve == straight_curve() }
+            for (i, key) in [(0u64, "curve"), (1, "red"), (2, "green"), (3, "blue")] {
+                let line = got.edit.line(i)
+                if f.value.opt_field(key)? is .Some(points) && !(points.kind()? is .Null) {
+                    let n: u64 = 0
+                    let at = points
+                    while at.next_elem()? is .Some(p) {
+                        assert std.f64.abs(line[n].x - p.index(0)?.as_f64()?) < 1e-9 && std.f64.abs(line[n].y - p.index(1)?.as_f64()?) < 1e-9
+                        n += 1
+                    }
+                    assert line.len() == n
+                } else { assert line == straight_curve() }
+            }
             let left = f.value.field("left_out")?
             let k: u64 = 0
             while left.next_elem()? is .Some(x) {
@@ -84,7 +87,7 @@ test "every Lightroom file in the fixtures gives the expected result" {
             }
             assert got.left_out.len() == k
         }
-        assert good == 3
+        assert good == 4
     }
 }
 
@@ -111,6 +114,11 @@ test "Lightroom settings are held to their ranges and rounded, and nested ones a
     assert joined(f.left_out) == "masks, lens correction"
     let bw = read_xmp(sheet_of("c:Treatment=\"Black &amp; White\" c:GrayMixerRed=\"30\"", ""))?
     assert bw.edit.p[SATURATION] == -100.0 && bw.edit.p[MIXER + 2] == 30.0
+}
+
+test "grading Lightroom lists but doesn't use changes nothing" {
+    let hues = "c:SplitToningShadowHue=\"0\" c:SplitToningShadowSaturation=\"0\" c:ColorGradeMidtoneHue=\"0\" c:ColorGradeMidtoneSat=\"0\" c:ColorGradeGlobalHue=\"0\" c:ColorGradeGlobalSat=\"0\""
+    assert xmp_error(sheet_of(hues, "")) == "It doesn’t change anything."
 }
 
 test "a Lightroom curve is put in order, and one that is nearly straight is none" {

@@ -6,7 +6,7 @@ priv const STEPS: str = "fixtures/raw/steps.dng"
 priv fn grays(e: Edit, camera: bool) -> Vec<u32> needs { Native } {
     let image = Native.image_file(std.bytes.of_str(STEPS), 4096, if camera { 1 } else { 0 })
     if image == 0 { return [] }
-    let px = develop(image, e.recipe(e.geometry(192, 128, false), 0), curve_table(e.curve, CURVE_STEPS), 192, 128, Tile { x: 0, y: 0, w: 192, h: 128 })
+    let px = develop(image, e.recipe(e.geometry(192, 128, false), 0), e.curves(), 192, 128, Tile { x: 0, y: 0, w: 192, h: 128 })
     Native.image_drop(image)
     [px[(16 * 192 + i * 12 + 6) * 4 + 1].to_u32() for i in 0u64..16]
 }

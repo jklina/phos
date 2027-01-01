@@ -56,7 +56,14 @@ pub const RAYS_PLACED: u64 = 65
 pub const RAYS_SHADOWS: u64 = 66
 /// How much of what is brighter than white shows, on screens and in files that can have it.
 pub const HDR: u64 = 67
-pub const SETTINGS: u64 = 68
+/// More toning: a color for what is neither dark nor bright, and one for everything.
+pub const MIDTONE_HUE: u64 = 68
+pub const MIDTONE_AMOUNT: u64 = 69
+pub const OVERALL_HUE: u64 = 70
+pub const OVERALL_AMOUNT: u64 = 71
+/// Lifts the blacks and softens contrast, like an old print.
+pub const FADE: u64 = 72
+pub const SETTINGS: u64 = 73
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -71,6 +78,7 @@ pub fn setting_key(ix: u64) -> str {
         50 => "fog", 51 => "fogStart", 52 => "lamp", 53 => "lampWarm", 54 => "lampSpread", 55 => "lampDepth", 56 => "lampX", 57 => "lampY"
         58 => "cloud", 59 => "cloudHeight"
         60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows", 67 => "hdr"
+        68 => "midHue", 69 => "midAmt", 70 => "allHue", 71 => "allAmt", 72 => "fade"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -86,15 +94,16 @@ pub fn setting_named(key: str) -> Option<u64> {
     .None
 }
 
-pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE }
+pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE || ix == MIDTONE_HUE || ix == OVERALL_HUE }
 
 /// Settings that say where or which, not how much: a preset's strength leaves them alone.
-pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix != CLOUD && ix != RAYS) }
+pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix <= HDR && ix != CLOUD && ix != RAYS) }
 
 pub fn setting_default(ix: u64) -> f64 {
     match ix {
         48 | 49 | 54 | 56 | 59 | 62 | 63 => return 50.0  // Reach, Softness, Spread, Across, Cloud height, Rays length, Rays across
         51 => return 20.0, 53 => return 40.0, 55 => return 70.0, 57 => return 35.0, 64 => return 10.0, 67 => return 100.0
+        68 => return 30.0, 70 => return 45.0
         _ => {}
     }
     if ix == SHADOW_HUE { 220.0 } else if ix == HIGHLIGHT_HUE { 45.0 } else { 0.0 }
@@ -129,7 +138,10 @@ pub struct Repair { pub id: u32, pub x: f64, pub y: f64, pub w: f64, pub h: f64 
 @derive(Eq)
 pub struct Edit {
     pub p: Vec<f64>
+    /// The curve of all three colors.
     pub curve: Vec<CurvePoint>
+    /// Those of red, green and blue alone, which come after it.
+    pub tints: Vec<Vec<CurvePoint>>
     pub crop: Crop = Crop {}
     /// Straightening in degrees, clockwise.
     pub angle: f64 = 0.0
@@ -149,10 +161,21 @@ pub struct Edit {
 pub fn Edit.new() -> Edit {
     let p: Vec<f64> = []
     for ix in 0..SETTINGS { p.push(setting_default(ix)) }
-    Edit { p, curve: straight_curve() }
+    Edit { p, curve: straight_curve(), tints: [straight_curve(), straight_curve(), straight_curve()] }
 }
 
 pub fn straight_curve() -> Vec<CurvePoint> { [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }] }
+
+/// The curves of an edit by number: 0 for all three colors, then red, green and blue alone.
+pub const CURVES: [str; 4] = ["All", "Red", "Green", "Blue"]
+const TINT_KEYS: [str; 3] = ["red", "green", "blue"]
+
+pub fn Edit.line(e: Edit, which: u64) -> Vec<CurvePoint> { if which == 0 { e.curve.clone() } else { e.tints[which - 1].clone() } }
+
+pub fn Edit.set_line(mut e: Edit, which: u64, move pts: Vec<CurvePoint>) { if which == 0 { e.curve = move pts } else { e.tints[which - 1] = move pts } }
+
+/// What a curve is called in History: "Curve", "Red curve".
+pub fn curve_title(which: u64) -> str { if which == 0 { "Curve" } else { "${CURVES[which]} curve" } }
 
 /// Changes one setting, held to its range and two decimals.
 pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
@@ -165,7 +188,7 @@ pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
 /// True when the photo looks as it did before any editing. The preset's name doesn't count.
 pub fn Edit.is_plain(e: Edit) -> bool {
     let plain = Edit.new()
-    e.p == plain.p && e.curve == plain.curve && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip && !e.leans()
+    e.p == plain.p && e.curve == plain.curve && e.tints == plain.tints && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip && !e.leans()
         && e.look is .None && e.repairs.is_empty()
 }
 
@@ -377,6 +400,25 @@ pub fn curve_table(pts: [CurvePoint], steps: u64) -> Vec<f32> {
     out
 }
 
+/// What `develop` and the other drawing functions take as the curve: a table for each color, one after the other.
+pub fn Edit.curves(e: Edit) -> Vec<f32> {
+    let all = curve_table(e.curve, CURVE_STEPS)
+    let out: Vec<f32> = Vec.with_capacity<f32>(CURVE_STEPS * 3)
+    for pts in e.tints {
+        if pts == straight_curve() {
+            for y in all { out.push(y) }
+            continue
+        }
+        let own = curve_table(pts, CURVE_STEPS)
+        for y in all {
+            let at = y * (CURVE_STEPS - 1).to_f32()
+            let i = std.num.min(at.to_u64(), CURVE_STEPS - 2)
+            out.push(own[i] + (own[i + 1] - own[i]) * (at - i.to_f32()))
+        }
+    }
+    out
+}
+
 /// What the shader needs to draw `e` on a `w` by `h` photo. `look` is a table given to
 /// `Native.look_put`, or 0.
 pub fn Edit.recipe(e: Edit, g: Geometry, look: u32) -> Recipe {
@@ -413,6 +455,7 @@ pub fn setting_label(ix: u64) -> str {
         50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
         58 => "Low clouds", 59 => "Cloud height"
         60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows", 67 => "HDR"
+        68 => "Midtone color", 69 => "Midtone amount", 70 => "Overall color", 71 => "Overall amount", 72 => "Fade"
         _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
     }
 }
@@ -448,11 +491,8 @@ pub fn Edit.to_text(e: Edit) -> str {
         let key = setting_key(ix)
         p.push("\"$key\":${e.p[ix]}")
     }
-    let curve = ""
-    for pt in e.curve {
-        if !curve.is_empty() { curve.push(",") }
-        curve.push("[${pt.x},${pt.y}]")
-    }
+    let tints = ""
+    for i in 0..3u64 { if e.tints[i] != straight_curve() { tints.push(",\"${TINT_KEYS[i]}\":${points_text(e.tints[i])}") } }
     let look = "null"
     if e.look is .Some(l) { look = "{\"id\":${std.json.encode(l.id)},\"name\":${std.json.encode(l.name)},\"amount\":${l.amount}}" }
     let repairs = ""
@@ -462,7 +502,23 @@ pub fn Edit.to_text(e: Edit) -> str {
     }
     let lean = if e.leans() { ",\"vertical\":${e.vertical},\"horizontal\":${e.horizontal}" } else { "" }
     let crop = "{\"x\":${e.crop.x},\"y\":${e.crop.y},\"w\":${e.crop.w},\"h\":${e.crop.h}}"
-    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":[$curve],\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip}$lean,\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}}"
+    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":${points_text(e.curve)}$tints,\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip}$lean,\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}}"
+}
+
+priv fn points_text(pts: [CurvePoint]) -> str {
+    let out = ""
+    for pt in pts {
+        if !out.is_empty() { out.push(",") }
+        out.push("[${pt.x},${pt.y}]")
+    }
+    "[$out]"
+}
+
+priv fn points_of(list: std.json.Cursor) -> Vec<CurvePoint> fails { std.json.Bad } {
+    let out: Vec<CurvePoint> = []
+    let all = list
+    while all.next_elem()? is .Some(at) { out.push(CurvePoint { x: at.index(0)?.as_f64()?, y: at.index(1)?.as_f64()? }) }
+    if out.len() >= 2 { out } else { straight_curve() }
 }
 
 /// Reads `to_text` back. Unknown settings are skipped and values are held to their ranges.
@@ -474,10 +530,8 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
     while p.next_field()? is .Some(f) {
         if setting_named(f.key_str()?) is .Some(ix) { e.set(ix, f.value.as_f64()?) }
     }
-    let curve: Vec<CurvePoint> = []
-    let points = doc.field("curve")?
-    while points.next_elem()? is .Some(at) { curve.push(CurvePoint { x: at.index(0)?.as_f64()?, y: at.index(1)?.as_f64()? }) }
-    if curve.len() >= 2 { e.curve = move curve }
+    e.curve = points_of(doc.field("curve")?)?
+    for i in 0..3u64 { if doc.opt_field(TINT_KEYS[i])? is .Some(list) { e.tints[i] = points_of(list)? } }
     let c = doc.field("crop")?
     e.crop = Crop { x: c.field("x")?.as_f64()?, y: c.field("y")?.as_f64()?, w: c.field("w")?.as_f64()?, h: c.field("h")?.as_f64()? }.held()
     e.angle = std.f64.clamp(doc.f64_or("angle", 0.0)?, -ANGLE_MAX, ANGLE_MAX)

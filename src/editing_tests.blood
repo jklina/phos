@@ -214,6 +214,24 @@ test "curve points: add, move, limit of eight, and remove" {
     for i in 1..s.desk.edit.curve.len() { assert s.desk.edit.curve[i].x > s.desk.edit.curve[i - 1].x }
 }
 
+test "red, green and blue have curves of their own" {
+    let s = desk_of(5)
+    edit(mut s, .Curve { kind: .Start, x: 0.5, y: 0.7 })
+    edit(mut s, .Curve { kind: .End, x: 0.5, y: 0.7 })
+    edit(mut s, .Channel { ix: 3 })
+    assert s.desk.point is .None && s.line() == straight_curve()
+    edit(mut s, .Curve { kind: .Start, x: 0.3, y: 0.2 })
+    edit(mut s, .Curve { kind: .End, x: 0.3, y: 0.2 })
+    assert s.desk.edit.line(3).len() == 3 && s.desk.edit.curve[1].x == 0.5 && s.desk.edit.line(1) == straight_curve()
+    assert s.desk.steps[2].label == "Blue curve" && !s.desk.edit.is_plain()
+    edit(mut s, .PointMove { dx: 0.1, dy: 0.0 })
+    assert std.f64.abs(s.line()[1].x - 0.4) < 1e-9
+    edit(mut s, .PointDrop)
+    assert s.line() == straight_curve() && s.desk.steps[4].label == "Remove blue curve point" && s.desk.edit.curve.len() == 3
+    edit(mut s, .Undo)
+    assert s.line().len() == 3
+}
+
 test "paste goes to every selected photo, keeps crops, and undoes at once" {
     let s = desk_of(6)
     edit(mut s, .Settle { ix: CONTRAST, to: 20.0 })

@@ -80,7 +80,7 @@ pub fn Edit.applied(e: Edit, p: Preset, strength: f64) -> Edit {
     if p.folder.only_looks() { return out }
     // HDR belongs to what the photo has, not to a look.
     for ix in 0..SETTINGS { if ix != HDR { out.set(ix, if is_choice(ix) { p.edit.p[ix] } else { p.edit.p[ix] * s }) } }
-    out.curve = [CurvePoint { x: c.x, y: c.x + (c.y - c.x) * s } for c in p.edit.curve]
+    for k in 0..CURVES.len() { out.set_line(k, [CurvePoint { x: c.x, y: c.x + (c.y - c.x) * s } for c in p.edit.line(k)]) }
     out.preset = p.name.clone()
     out.strength = strength
     out

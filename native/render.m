@@ -15,7 +15,8 @@
 #import "hdr.h"
 #import "shared.h"
 
-#define CURVE_STEPS 1024
+#define CURVE_STEPS 1024  // for each of red, green and blue
+#define CURVE_FLOATS (CURVE_STEPS * 3)
 #define FILM_FLOATS (32 + 128 * 6)  // of a film, before its colors
 // Where some of them are: FILM_PARTS in src/films.blood.
 enum { FILM_CLOUD = 21, FILM_HALO_SIZE = 25, FILM_SOFT, FILM_REACH, FILM_FRAME };
@@ -57,6 +58,8 @@ struct Job {
     float cloud, cloud_height;
     float rays, rays_warm, rays_length, rays_x, rays_y, rays_placed, rays_shadows;
     float hdr;
+    float mid_hue, mid_amt, all_hue, all_amt;
+    float fade;
     float look_amount;
     uint look;
     uint mended;
@@ -404,7 +407,9 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     // 12. Contrast
     c = j.contrast > 0 ? mix(c, c * c * (3 - 2 * c), j.contrast) : mix(c, .5 + (c - .5) * .55, -j.contrast);
     // 13. Curve
-    c = float3(curve_at(curve, c.r), curve_at(curve, c.g), curve_at(curve, c.b));
+    c = float3(curve_at(curve, c.r), curve_at(curve + 1024, c.g), curve_at(curve + 2048, c.b));
+    // 13b. Fade
+    c += j.fade * (.16 * (1 - c) * (1 - c) - .05 * c * c);
     // 14. Color mixer
     float3 h = hsv(c), shift = 0;
     float deg = h.x * 360;
@@ -426,6 +431,8 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     // 16. Toning
     c += (rgb(float3(j.sh_hue / 360, 1, 1)) - .5) * j.sh_amt * .32 * (1 - smoothstep(0., .65, g));
     c += (rgb(float3(j.hi_hue / 360, 1, 1)) - .5) * j.hi_amt * .26 * smoothstep(.35, 1., g);
+    c += (rgb(float3(j.mid_hue / 360, 1, 1)) - .5) * j.mid_amt * .28 * smoothstep(0., .5, g) * (1 - smoothstep(.5, 1., g));
+    c += (rgb(float3(j.all_hue / 360, 1, 1)) - .5) * j.all_amt * .24;
     return c;
 }
 
@@ -1211,7 +1218,8 @@ static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass
     [e setTexture:before ?: img atIndex:6];
     [e setTexture:film ?: img atIndex:7];
     [e setBytes:&j length:sizeof j atIndex:0];
-    [e setBytes:d->curve length:CURVE_STEPS * sizeof(float) atIndex:1];
+    // More than setBytes takes.
+    [e setBuffer:[g_dev newBufferWithBytes:d->curve length:CURVE_FLOATS * sizeof(float) options:MTLResourceStorageModeShared] offset:0 atIndex:1];
     [e setBuffer:l && l->line ? l->line : g_no_line offset:0 atIndex:2];
     go(e, with, to.width, to.height);
 }
@@ -1296,7 +1304,7 @@ static drawing drawing_of(uint32_t made, SLPhoto *p, const sl_recipe *r, const f
 }
 
 static BOOL can_draw(uint64_t curve_len, uint32_t w, uint32_t h, const sl_part *part) {
-    return curve_len == CURVE_STEPS && w && h && part->w && part->h && part->w <= MAX_SIDE && part->h <= MAX_SIDE && ready();
+    return curve_len == CURVE_FLOATS && w && h && part->w && part->h && part->w <= MAX_SIDE && part->h <= MAX_SIDE && ready();
 }
 
 // Whether a film at full strength uses up all light above white, so that there is none to draw.
@@ -1497,7 +1505,7 @@ void sl_draw_whole(SLHeld *held, const sl_recipe *r, const float *curve, uint64_
     static dispatch_once_t once;
     static dispatch_queue_t q;
     dispatch_once(&once, ^{ q = sl_queue("phos.export", QOS_CLASS_USER_INITIATED); });
-    BOOL fits = curve_len == CURVE_STEPS && w && h && w <= MAX_SIDE && h <= MAX_SIDE;
+    BOOL fits = curve_len == CURVE_FLOATS && w && h && w <= MAX_SIDE && h <= MAX_SIDE;
     sl_recipe recipe = *r;
     NSData *steps = [NSData dataWithBytes:curve length:curve_len * sizeof(float)];
     dispatch_async(q, ^{

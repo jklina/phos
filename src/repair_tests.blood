@@ -237,7 +237,7 @@ test "a real repair takes the thing away, only there, and at any size" {
         let run = Native.export_open(998, 1)
         // Saving lets go of the photo.
         for (name, photo) in [("with", small), ("bare", Native.image_put(spotted(300), 300, 300))] {
-            Native.export_save(run, photo, e.recipe(e.geometry(300, 300, false), 0), curve_table(e.curve, CURVE_STEPS), 300, 300, std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { kind: 1 })
+            Native.export_save(run, photo, e.recipe(e.geometry(300, 300, false), 0), e.curves(), 300, 300, std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { kind: 1 })
             assert wait_event(EV_EXPORT_SAVED).total == 0
         }
         assert std.sys.Fs.read("$dir/with.png")? != std.sys.Fs.read("$dir/bare.png")?

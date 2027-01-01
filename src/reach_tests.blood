@@ -188,6 +188,11 @@ test "the curve and the crop by keyboard" {
     assert std.f64.abs(k.a.s.desk.edit.curve[1].y - 0.52) < 0.001
     k.key(.Delete, ui.Mods {})
     assert k.a.s.desk.edit.curve.len() == 2
+    assert k.to("Green, button")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Green curve")
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.desk.edit.curve.len() == 2 && k.a.s.desk.edit.line(2).len() == 3
     k.key(.Char { ch: 'r' }, ui.Mods {})
     k.key(.Left, ui.Mods { shift: true })
     k.key(.Up, ui.Mods { shift: true })

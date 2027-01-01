@@ -172,6 +172,17 @@ priv fn stage_edit(mut s: State, scene: str) {
         step(mut s, .Compare)
         return
     }
+    if scene == "edittones" {
+        s.desk.folds = [false, false, false, true, false, true, false, false, false, false, false, false]
+        step(mut s, .Settle { ix: FADE, to: 60.0 })
+        step(mut s, .Settle { ix: MIDTONE_AMOUNT, to: 40.0 })
+        step(mut s, .Settle { ix: OVERALL_AMOUNT, to: 20.0 })
+        step(mut s, .Channel { ix: 3 })
+        step(mut s, .Curve { kind: .Start, x: 0.3, y: 0.5 })
+        step(mut s, .Curve { kind: .End, x: 0.3, y: 0.5 })
+        step(mut s, .Compare)
+        return
+    }
     if scene == "editfog" || scene == "editcloud" || scene == "editlamp" {
         s.desk.folds = [false, false, false, false, false, false, false, scene != "editlamp", scene == "editlamp", false, false, false]
         if scene == "editfog" { step(mut s, .Settle { ix: FOG, to: 60.0 }) } else if scene == "editcloud" { step(mut s, .Settle { ix: CLOUD, to: 50.0 }) } else {
