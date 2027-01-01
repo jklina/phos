@@ -83,6 +83,34 @@ test "the strips of an export show no seams in the glow" {
     }
 }
 
+test "an export is what Edit shows, with color curves, toning, fade, glow and perspective at once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(989, 0)
+        assert wait_for(run).total == 1
+        let e = Edit { vertical: 60.0, horizontal: -40.0, angle: 3.0, crop: Crop { x: 0.1, y: 0.05, w: 0.8, h: 0.9 }, ..glowing(50.0, 50.0) }
+        e.tints[0] = [CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 1.0 }]
+        for ix in [FADE, MIDTONE_AMOUNT, OVERALL_AMOUNT] { e.set(ix, 40.0) }
+        let (w, h) = (1920u32, 1440u32)
+        let image = Native.image_put(lamps(600, 400), 600, 400)
+        let want = whole_of(image, e, w, h)
+        // The red curve shows, so the comparison is of something.
+        let plain = Edit { tints: Edit.new().tints, ..e.clone() }
+        assert want[0] > whole_of(image, plain, w, h)[0] + 15
+        Native.export_save(run, image, e.recipe(e.geometry(600, 400, false), 0), e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("all"), FileFormat { kind: 1 })
+        assert wait_for(run).kind == EV_EXPORT_SAVED
+        let back = Native.image_file(std.bytes.of_str("$dir/all.png"), 4096, 0)
+        let got = develop(back, Edit.new().recipe(Edit.new().geometry(w, h, false), 0), Edit.new().curves(), w, h, Tile { w, h })
+        let most = 0.0
+        for i in 0..got.len() { most = std.f64.max(most, off_by(got[i], want[i].to_f64())) }
+        assert got.len() == want.len() && most <= 1.0
+        Native.image_drop(back)
+    }
+}
+
 test "with perspective the glow stays beside what shines, also when a crop leaves that out" {
     provide { Native } {
         let image = Native.image_put(lamps(600, 400), 600, 400)
