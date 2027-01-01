@@ -1,0 +1,177 @@
+namespace phos
+
+priv fn lut_of() -> Table { Table { dims: 1, n: 2, range: [0.0, 0.0, 0.0, 1.0, 2.0, 1.0], rgb: [0.1, -0.5, 1.7, 1.0, 0.0, 0.33333] } }
+
+/// Every setting changed, with a bent curve, and things of its photo that must not leave.
+priv fn full_edit(look: Option<Look>) -> Edit {
+    let e = Edit.new()
+    for ix in 0..SETTINGS { e.p[ix] = if setting_default(ix) == setting_max(ix) { setting_min(ix) } else { setting_max(ix) } }
+    e.curve = [CurvePoint { x: 0.0, y: 0.1 }, CurvePoint { x: 0.333, y: 0.5 }, CurvePoint { x: 1.0, y: 0.9 }]
+    e.look = look.clone()
+    e
+}
+
+priv fn own(name: str, folder: Folder, edit: Edit) -> Preset { Preset { id: 1, name: name.clone(), fold: std.text.lower(name), folder, edit: edit.clone() } }
+
+/// The message a file is refused with, or what was left out, or "".
+priv fn verdict(text: str) -> str {
+    try {
+        let got = read_preset(std.bytes.of_str(text))?
+        joined(got.left_out)
+    } catch { Refused.Because { why } => why }
+}
+
+priv fn file_with(p: str, curve: str, more: str) -> str { "{\"phos_preset\":1,\"name\":\"X\",\"edit\":{\"v\":2,\"p\":{$p},\"curve\":[$curve],\"crop\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1}$more}}" }
+
+priv const STRAIGHT: str = "[0,0],[1,1]"
+priv const DAMAGED: str = "The preset file is damaged or incomplete."
+
+test "a preset comes back from its file as it was, without anything of its photo" {
+    let edit = full_edit(.Some(Look { id: "film-portra-400", name: "Portra 400", amount: 70.0 }))
+    let shot = Edit { crop: Crop { x: 0.2, y: 0.2, w: 0.5, h: 0.5 }, angle: 3.0, rot: 1, flip: true, preset: "Silver", strength: 50.0, repairs: [Repair { id: 7, x: 0.1, y: 0.1, w: 0.1, h: 0.1 }], ..edit.clone() }
+    let file = preset_file(own("Übung \"1\"\n", .Mine, shot), .None)
+    assert file.error.is_empty() && file.note.is_empty() && !file.lut && !std.text.contains(file.text, "patch")
+    let got = read_preset(std.bytes.of_str(file.text))?
+    assert got.name == "Übung \"1\"" && got.edit == edit && got.left_out.is_empty() && got.table is .None && got.film.is_empty()
+    // The film is named, not copied.
+    assert file.text.len() < 2000
+}
+
+test "a LUT goes along, and its number stays here" {
+    let edit = full_edit(.Some(Look { id: "5", name: "Teal", amount: 40.0 }))
+    let file = preset_file(own("Evening", .Mine, edit), .Some(lut_of()))
+    assert file.lut && file.note.is_empty() && !std.text.contains(file.text, "\"id\":\"5\"")
+    let s = photos_for_edit(2)
+    s.last_look = 8
+    let got = read_preset(std.bytes.of_str(file.text))?
+    assert got.table == .Some(lut_of())
+    s.add_preset_file(got, got.name, "evening", "")?
+    let p = s.presets[s.presets.len() - 1].clone()
+    assert p.folder is .Imported && p.edit == Edit { look: .Some(Look { id: "9", name: "Teal", amount: 40.0 }), ..edit.clone() }
+    // A LUT alone is a look again, called as the preset.
+    let alone = preset_file(own("Blue", .Looks, Edit { look: .Some(Look { id: "3", name: "Blue" }), ..Edit.new() }), .Some(lut_of()))
+    let look = read_preset(std.bytes.of_str(alone.text))?
+    s.add_preset_file(look, look.name, "blue", "")?
+    let q = s.presets[s.presets.len() - 1].clone()
+    assert q.folder is .Looks && q.edit.look == .Some(Look { id: "10", name: "Blue" })
+    // Without its table it isn't worth a file.
+    assert preset_file(own("Blue", .Looks, q.edit), .None).error == "Its look is missing."
+    let gone = preset_file(own("Evening", .Mine, edit), .None)
+    assert std.text.contains(gone.note, "“Teal”, is missing") && verdict(gone.text) == "the look “Teal”, which isn’t in the file"
+}
+
+test "an imported film stays out of the file, and is found again by its name" {
+    let film = Table { dims: FILM, n: 2, range: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], rgb: [0.1] }
+    let edit = full_edit(.Some(Look { id: "5", name: "Matinee", amount: 40.0 }))
+    let file = preset_file(own("Evening", .Mine, edit), .Some(film.clone()))
+    assert !file.lut && std.text.contains(file.note, "“Matinee”") && !std.text.contains(file.text, "rgb")
+    assert !preset_file(own("Matinee", .Stocks, edit), .Some(film.clone())).error.is_empty()
+    let got = read_preset(std.bytes.of_str(file.text))?
+    let s = photos_for_edit(2)
+    s.intake.busy = true
+    s.add_preset_file(got, got.name, "evening", "matinee")?
+    assert s.presets[s.presets.len() - 1].edit.look is .None && s.intake.results[0].left_out == ["the film “Matinee”, which has to be imported separately"]
+    s.add_import("Matinee", "matinee", Edit.new(), [], .Some(film.clone()))
+    s.add_preset_file(got, got.name, "evening", "matinee")?
+    let p = s.presets[s.presets.len() - 1].clone()
+    assert p.name == "Evening 2" && p.edit.look == .Some(Look { id: "1", name: "Matinee", amount: 40.0 })
+}
+
+test "settings this version doesn't know are left out, and said" {
+    assert verdict(file_with("\"exposure\":1", STRAIGHT, "")) == ""
+    assert verdict(file_with("\"exposure\":1,\"glow\":5", STRAIGHT, "")) == "glow, which this version of Phos doesn’t know"
+    assert verdict(file_with("\"exposure\":1,\"a\":5,\"b\":\"x\",\"c\":[],\"d\":0", STRAIGHT, ",\"masks\":[1]")) == "a, b, c and 2 more, which this version of Phos doesn’t know"
+    assert verdict(file_with("\"glow\":5", STRAIGHT, "")) == "There is nothing in it that Phos can use. Left out: glow, which this version of Phos doesn’t know."
+    assert verdict(file_with("\"exposure\":1", STRAIGHT, ",\"look\":{\"id\":\"film-new-1\",\"name\":\"New\",\"amount\":100}")) == "the look “New”, which isn’t in the file"
+    // A number from another database means nothing here.
+    assert verdict(file_with("\"exposure\":1", STRAIGHT, ",\"look\":{\"id\":\"5\",\"name\":\"Teal\",\"amount\":100}")) == "the look “Teal”, which isn’t in the file"
+}
+
+test "the file in the fixtures opens as it did when it was made" {
+    provide { std.sys.SystemFs } {
+        let got = read_preset(std.sys.Fs.read("fixtures/blue-evening.phospreset")?)?
+        assert got.name == "Blue evening" && got.left_out == ["glow, which this version of Phos doesn’t know"]
+        assert got.edit.p[EXPOSURE] == -0.3 && got.edit.p[TEMP] == -25.0 && got.edit.p[SHADOW_HUE] == 230.0 && got.edit.p[VIGNETTE] == -20.0
+        assert got.edit.curve.len() == 3 && got.edit.curve[1] == CurvePoint { x: 0.5, y: 0.45 }
+        assert got.edit.look == .Some(Look { id: "", name: "Negative", amount: 15.0 })
+        assert got.table == .Some(Table { dims: 1, n: 2, range: [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], rgb: [1.0, 1.0, 1.0, 0.0, 0.0, 0.0] })
+    }
+}
+
+test "values are held to their ranges" {
+    let got = read_preset(std.bytes.of_str(file_with("\"exposure\":99,\"contrast\":-1000", STRAIGHT, ",\"look\":{\"id\":\"film-ektar-100\",\"name\":\"\\u0007other\",\"amount\":900}")))?
+    assert got.edit.p[EXPOSURE] == 4.0 && got.edit.p[CONTRAST] == -100.0
+    assert got.edit.look == .Some(Look { id: "film-ektar-100", name: "Ektar 100", amount: 100.0 })
+}
+
+test "broken files are refused with a reason" {
+    let good = preset_file(own("Evening", .Mine, full_edit(.Some(Look { id: "5", name: "Teal" }))), .Some(lut_of())).text
+    assert verdict(good) == ""
+    // Cut off anywhere.
+    for n in 1..good.len() - 2 { if good.is_char_boundary(n) { assert !verdict(good[0..n].clone()).is_empty() } }
+    assert verdict("{}") == "It doesn’t look like a preset from Phos." && verdict("") == DAMAGED && verdict("[1]") == DAMAGED
+    assert verdict("{\"phos_preset\":2}") == "It was made with a newer version of Phos."
+    assert verdict(std.text.replace(good, "\"v\":2", "\"v\":99")) == "It was made with a newer version of Phos."
+    assert verdict(file_with("", STRAIGHT, "")) == "It doesn’t change anything."
+    for curve in ["[0,0],[1,2]", "[0.5,0],[0.5,1]", "[1,0],[0,1]", "[-1,0],[1,1]", "[0]", "0,1", "[0,0.5]"] { assert verdict(file_with("\"exposure\":1", curve, "")) == if curve == "[0,0.5]" { "" } else { DAMAGED } }
+    // The same goes for the curves of one color.
+    for curve in ["[0,0],[1,2]", "[1,0],[0,1]", "[0]", std.text.repeat("[0,0],", 300).clone()] { assert verdict(file_with("\"exposure\":1", STRAIGHT, ",\"green\":[$curve]")) == DAMAGED }
+    assert verdict(file_with("", STRAIGHT, ",\"green\":[[0,0.2],[1,1]]")) == ""
+    let many = ""
+    for i in 0..2000 { many.push("\"k$i\":1,") }
+    assert verdict(file_with("$many\"exposure\":1", STRAIGHT, "")) == DAMAGED
+    assert verdict(file_with("\"exposure\":1", std.text.repeat("[0,0],", 300).clone(), "")) == DAMAGED
+    assert verdict("{\"phos_preset\":1,\"edit\":${std.text.repeat("[", 100000)}") == DAMAGED
+    let lut = "Its look is damaged."
+    for (was, now) in [("\"dims\":1", "\"dims\":4"), ("\"n\":2,", "\"n\":3,"), ("\"n\":2,", "\"n\":1,"), ("\"n\":2,", "\"n\":4000000000,"), ("\"range\":[0", "\"range\":[7"), ("\"range\":[", "\"range\":[0,")] {
+        assert verdict(std.text.replace(good, was, now)) == lut
+    }
+    // Not a number.
+    let bad = Table { rgb: [std.f32.NAN, 0.0, 0.0, 0.0, 0.0, 0.0], ..lut_of() }
+    assert verdict(preset_file(own("E", .Mine, full_edit(.Some(Look { id: "5", name: "T" }))), .Some(bad)).text) == lut
+}
+
+test "names of files" {
+    assert preset_file_name("Teal") == "Teal" && preset_file_name(" ../a:b/c ") == "-.-a-b-c" && preset_file_name("  ") == "Preset"
+    assert preset_file_name(std.text.repeat("ü", 100)).len() == 120
+}
+
+test "exporting all, and importing them into another database" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp).clone()
+        let s = photos_for_edit(2)
+        // One of that name is there already, and stays.
+        std.sys.Fs.write("$dir/Teal.phospreset", std.bytes.of_str("x"))?
+        let d = Disk { path: "$dir/a.sqlite", read: true }
+        s.add_import("Teal", "teal", Edit.new(), [], .Some(lut_of()))
+        s.add_import("a/b", "a/b", full_edit(.Some(Look { id: "", name: "Inside", amount: 30.0 })), [], .Some(lut_of()))
+        s.add_import("Plain", "plain", full_edit(.None), [], .None)
+        let changes = std.mem.take(mut s.todo)
+        for t in changes { if t is .SavePreset { .. } { d.save(mut s, t.clone()) } }
+        assert s.trouble.is_empty()
+        pre(mut s, .ExportAll)
+        assert s.todo.contains(.ExportPresets { ids: [1, 2, 3] })
+        save_presets(mut s, mut d, [1, 2, 3], dir)
+        assert s.to_say == "Exported 3 presets. LUTs are in the files, so check that you may share them" && s.dialog is .None
+        save_presets(mut s, mut d, [3], "$dir/one.phospreset")
+        assert s.to_say == "Exported Plain"
+        save_presets(mut s, mut d, [3], "$dir/nowhere/one.phospreset")
+        assert s.dialog is .PresetsSent && s.sent_done == 0 && s.sent[0].error == "The file couldn’t be saved there."
+        d.close()
+        assert std.sys.Fs.read_text("$dir/Teal.phospreset")? == "x"
+
+        let t = photos_for_edit(2)
+        t.take_files(["$dir/Teal 2.phospreset", "$dir/a-b.PHOSPRESET", "$dir/one.phospreset", "$dir/Teal.phospreset"])
+        std.sys.Fs.rename("$dir/a-b.phospreset", "$dir/a-b.PHOSPRESET")?
+        while !t.intake.waiting.is_empty() { import_next(mut t) }
+        let n = built_in().len()
+        assert t.presets.len() == n + 3 && t.intake.results.len() == 4 && t.intake.results[3].error == DAMAGED
+        assert t.presets[n].folder is .Looks && t.presets[n].name == "Teal"
+        assert t.presets[n + 1].name == "a/b" && t.presets[n + 1].edit == full_edit(.Some(Look { id: "2", name: "Inside", amount: 30.0 }))
+        assert t.presets[n + 2].edit == full_edit(.None)
+        for x in t.todo { if x is .SavePreset { look, table, .. } && look != 0 { assert table == .Some(lut_of()) } }
+    }
+}

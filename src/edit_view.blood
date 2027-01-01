@@ -504,6 +504,7 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
             v.row("a", ui.Box { gap: 8.0 }) { mut v =>
                 button(mut v, "copy", "Copy edits", ButtonLook { fill: true, off: busy }, act(.Copy))
                 button(mut v, "paste", "Paste edits", ButtonLook { fill: true, off: busy || s.desk.clip is .None }, act(.Paste))
+                button(mut v, "some", "Paste some edits…", ButtonLook { off: busy || s.desk.clip is .None, symbol: "checklist", bare: true, side: 8.0 }, act(.PasteAsk))
             }
             v.row("b", ui.Box { gap: 8.0 }) { mut v =>
                 button(mut v, "save", "Save as preset", ButtonLook { fill: true, off: busy }, .Ask { dialog: .NewPreset })

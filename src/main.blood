@@ -294,6 +294,7 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     s.sight.off = st.pref("search")? == "paused"
     s.quick = st.pref("repair")? == "quick"
     s.update.off = st.pref("updates")? == "off"
+    s.pasting = groups_from(st.pref("paste")?)
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
@@ -380,6 +381,7 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pref("search", if s.sight.off { "paused" } else { "" })?
             st.set_pref("repair", if s.quick { "quick" } else { "" })?
             st.set_pref("updates", if s.update.off { "off" } else { "" })?
+            st.set_pref("paste", groups_text(s.pasting))?
             st.set_pref("ai", if s.ai { "on" } else { "off" })?
             st.set_pref("window_w", "${s.win.w.to_u32()}")?
             st.set_pref("window_h", "${s.win.h.to_u32()}")?
@@ -542,7 +544,7 @@ priv fn take_names(mut s: State, mut d: Disk, all: bool, mut waiting: Vec<SavedN
 }
 
 /// Reads the next file to import.
-priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
+fn import_next(mut s: State) needs { Native, std.sys.Fs } {
     let .Some(path) = try { .Some(s.intake.waiting.pop()?) } catch { std.NotFound { .. } => .None } else { return }
     let (name, ext) = file_parts(path)
     let shown = path_name(path)
@@ -550,12 +552,12 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
         s.refuse_file(shown, "This is Lightroom’s older preset format. Open it in Lightroom and export it as .xmp first.")
         return
     }
-    if ext != "cube" && ext != "xmp" && ext != "phosfilm" {
+    if ext != "cube" && ext != "xmp" && ext != "phosfilm" && ext != PRESET_ENDING {
         match Native.file_kind(std.bytes.of_str(path).view_of()) {
             1 => Native.add_photo(std.bytes.of_str(path).view_of(), s.photo_dropped(path))
             2 => s.refuse_file(shown, "Phos doesn’t show videos, so it doesn’t add them either.")
             3 => s.refuse_file(shown, "Folders can’t be added. Open it and drag the photos in it.")
-            _ => s.refuse_file(shown, "Only photos, and .cube, .xmp and .phosfilm files, can be imported.")
+            _ => s.refuse_file(shown, "Only photos, and .cube, .xmp, .phosfilm and .phospreset files, can be imported.")
         }
         return
     }
@@ -571,6 +573,12 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
             let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
             let folded = fold(title)
             s.add_import(title, folded, Edit.new(), [], .Some(got.table.clone()))
+        } else if ext == PRESET_ENDING {
+            let got = read_preset(file)?
+            let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
+            let folded = fold(title)
+            let film = fold(got.film)
+            s.add_preset_file(got, title, folded, film)?
         } else {
             let got = read_xmp(file)?
             let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
@@ -589,7 +597,7 @@ priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
         let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
             title: .Some("Import films, LUTs and presets"), prompt: .Some("Import"), allows_multiple: true
             // The older format is listed so that choosing one can explain what to do.
-            allowed_extensions: ["cube", "xmp", "phosfilm", "lrtemplate"]
+            allowed_extensions: ["cube", "xmp", "phosfilm", PRESET_ENDING, "lrtemplate"]
         })?
         if got is .Some(paths) { s.take_files(paths) }
     } catch { e => {
@@ -598,6 +606,71 @@ priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
     } }
 }
 
+/// Asks where to save presets as files: a save panel for one, a folder for several.
+priv fn export_presets(mut s: State, mut d: Disk, ids: [u32]) needs { Native, ui.desktop.Host, std.sys.Fs } {
+    if ids.is_empty() { return }
+    try {
+        if ids.len() == 1 {
+            let .Some(ix) = s.preset_ix(ids[0]) else { return }
+            let got = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+                title: .Some("Export preset"), prompt: .Some("Export")
+                default_name: .Some("${preset_file_name(s.presets[ix].name)}.$PRESET_ENDING"), allowed_extensions: [PRESET_ENDING]
+            })?
+            if got is .Some(path) { save_presets(mut s, mut d, ids, path) }
+        } else {
+            let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Choose a folder for ${ids.len()} presets"), prompt: .Some("Export")
+                can_choose_files: false, can_choose_directories: true
+            })?
+            if got is .Some(paths) && !paths.is_empty() { save_presets(mut s, mut d, ids, paths[0]) }
+        }
+    } catch { e => {
+        log("save dialog: $e")
+        s.to_say = "The dialog for choosing a folder couldn’t be opened. Nothing was exported."
+    } }
+}
+
+/// Saves one preset at `path`, or several in the folder `path`, where a name in use gets a number.
+fn save_presets(mut s: State, mut d: Disk, ids: [u32], path: str) needs { Native, std.sys.Fs } {
+    let snags: Vec<Snag> = []
+    let done: u64 = 0
+    let luts: u64 = 0
+    let last = ""
+    for id in ids {
+        let .Some(ix) = s.preset_ix(id) else { continue }
+        let name = s.presets[ix].name.clone()
+        last = name.clone()
+        let table: Option<Table> = .None
+        if s.presets[ix].edit.look is .Some(l) && stock_of(l.id) is .None {
+            d.with { mut st => try { table = st.look(std.num.parse_u32(l.id) ?? 0)? } catch { why => log("look: $why") } }
+        }
+        let file = preset_file(s.presets[ix], table)
+        if !file.error.is_empty() {
+            snags.push(Snag { name, error: file.error.clone() })
+            continue
+        }
+        try {
+            let to = path.clone()
+            if ids.len() > 1 {
+                let stem = preset_file_name(name)
+                to = "$path/$stem.$PRESET_ENDING"
+                let n: u64 = 2
+                while std.sys.Fs.exists(to)? {
+                    to = "$path/$stem $n.$PRESET_ENDING"
+                    n += 1
+                }
+            }
+            std.sys.Fs.write(to, std.bytes.of_str(file.text))?
+            done += 1
+            if file.lut { luts += 1 }
+            if !file.note.is_empty() { snags.push(Snag { name, note: file.note.clone() }) }
+        } catch { e => {
+            log("preset file: $e")
+            snags.push(Snag { name, error: "The file couldn’t be saved there." })
+        } }
+    }
+    s.presets_left(ids.len(), done, luts, last, snags)
+}
 
 /// Asks where to export to: a save panel for one photo, a folder for several.
 priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs } {
@@ -878,6 +951,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .DeleteEvent { keys } => Native.delete_photos(keys)
             .ChooseFiles => choose_files(mut s)
             .ChooseFolder => choose_folder(mut s)
+            .ExportPresets { ids } => export_presets(mut s, mut d, ids)
             .ExportOpen { key } => {
                 s.out.name = photo_name(key)
                 s.out.run = Native.export_open(key, 1)

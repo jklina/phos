@@ -228,13 +228,16 @@ priv fn stage_edit(mut s: State, scene: str) {
         step(mut s, .Settle { ix: HALATION, to: 40.0 })
         return
     }
-    if scene == "editdepth" || scene == "editdepthlibrary" {
+    if scene.starts_with("editdepth") {
         s.desk.folds = [false, false, false, false, false, false, true, false, false, false, false, false]
         step(mut s, .Settle { ix: NEAR_LIGHT, to: 40.0 })
         step(mut s, .Settle { ix: NEAR_WARMTH, to: 40.0 })
         step(mut s, .Settle { ix: FAR_LIGHT, to: -70.0 })
         step(mut s, .Settle { ix: FAR_WARMTH, to: -30.0 })
-        if scene == "editdepth" { step(mut s, .Compare) } else {
+        if scene == "editdepth" { step(mut s, .Compare) } else if scene == "editdepthpaste" {
+            step(mut s, .Copy)
+            step(mut s, .PasteAsk)
+        } else {
             step(mut s, .Copy)
             on(mut s, .Go { to: .Library }, mut cmds)
             s.pick(s.shown[0], .Range)
@@ -294,6 +297,10 @@ priv fn stage_presets(mut s: State, scene: str) {
         if scene == "presetslist" { for f in ["luts/bad-row.cube", "lightroom/bad-old-format.lrtemplate", "lightroom/dusk-and-film.xmp", "lightroom/child-elements.xmp", "README.md"] { files.push("fixtures/$f") } }
         s.take_files(files)
         if scene == "presetsmenu" { s.menu = .Tile { id: 1 } }
+    } else if scene == "presetsfile" {
+        s.take_files(["fixtures/blue-evening.phospreset"])
+    } else if scene == "presetssent" {
+        s.presets_left(3, 2, 1, "", [Snag { name: "Matinee evening", note: "Its film, “Matinee”, isn’t in the file. It has to be imported separately." }, Snag { name: "Teal", error: "Its look is missing." }])
     } else if scene == "presetsfolders" { s.menu = .Folder }
     else if scene == "presetsrename" || scene == "presetsdelete" {
         s.take_files(["fixtures/lightroom/mono.xmp"])

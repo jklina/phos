@@ -39,6 +39,8 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .Ai => ai_access(s, mut v)
                     .Updates => updates(s, mut v)
                     .Taken => camera_result(s, mut v)
+                    .PasteSome => paste_some(s, mut v)
+                    .PresetsSent => presets_sent(s, mut v)
                     .None => {}
                 }
             }
@@ -167,9 +169,8 @@ const SNAGS_MAX: u64 = 200
 /// The photos that weren't exported, or not quite as asked.
 priv fn exported(s: State, mut v: ui.View<Msg>) {
     let all = s.out.keys.len()
-    let n = s.out.snags.len()
     title(mut v, if s.out.done == 0 { "Nothing was exported" } else if s.out.done == all { "Exported ${photos_text(all)}" } else { "Exported ${grouped(s.out.done)} of ${photos_text(all)}" })
-    if n <= 5 { snags(s, mut v) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => snags(s, mut v) } }
+    snag_list(mut v, s.out.snags)
     v.key(.Enter, ui.Mods {}, .Ask { dialog: .None })
     v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
         if s.out.done > 0 { button(mut v, "show", "Show in Finder", ButtonLook {}, send_out(.Show)) }
@@ -177,13 +178,25 @@ priv fn exported(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn snags(s: State, mut v: ui.View<Msg>) {
-    let n = s.out.snags.len()
+/// Presets that couldn't be saved as files, or not all of them.
+priv fn presets_sent(s: State, mut v: ui.View<Msg>) {
+    title(mut v, if s.sent_done == 0 { "Nothing was exported" } else if s.sent_done == 1 { "Exported 1 preset" } else { "Exported ${s.sent_done} presets" })
+    snag_list(mut v, s.sent)
+    done(mut v)
+}
+
+/// Scrolls when there are many.
+priv fn snag_list(mut v: ui.View<Msg>, list: [Snag]) {
+    if list.len() <= 5 { snags(mut v, list) } else { v.scroll("list", ui.Box { w: .Fill, h: pt(320.0) }) { mut v => snags(mut v, list) } }
+}
+
+priv fn snags(mut v: ui.View<Msg>, list: [Snag]) {
+    let n = list.len()
     v.col("files", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
         for i in 0..std.num.min(n, SNAGS_MAX) {
             v.col_ix(i, ui.Box { h: .Hug, gap: 1.0 }) { mut v =>
-                words(mut v, s.out.snags[i].name, 13.0, ui.FACE_SEMIBOLD, TEXT)
-                if s.out.snags[i].error.is_empty() { note(mut v, "note", s.out.snags[i].note, MUTED) } else { note(mut v, "bad", s.out.snags[i].error, ERROR) }
+                words(mut v, list[i].name, 13.0, ui.FACE_SEMIBOLD, TEXT)
+                if list[i].error.is_empty() { note(mut v, "note", list[i].note, MUTED) } else { note(mut v, "bad", list[i].error, ERROR) }
             }
         }
         if n > SNAGS_MAX { words(mut v, "And ${grouped(n - SNAGS_MAX)} more.", 13.0, ui.FACE_REGULAR, MUTED) }
@@ -195,7 +208,7 @@ fn drop_here(mut v: ui.View<Msg>) {
     v.col("drop", ui.Box { pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(BG, 0.9)), border_w: 2.0, border: .Some(rgb(ACCENT)), radius: 12.0 })
         v.col("box", ui.Box { align: .Center, justify: .Center, gap: 6.0, style: st, ..ui.Box.fill() }) { mut v => words(mut v, "Drop photos to add them to Apple Photos", 15.0, ui.FACE_SEMIBOLD, TEXT)
-            words(mut v, "or .cube, .xmp and .phosfilm files to import them as looks and presets", 13.0, ui.FACE_REGULAR, MUTED) }
+            words(mut v, "or .cube, .xmp, .phosfilm and .phospreset files to import them as looks and presets", 13.0, ui.FACE_REGULAR, MUTED) }
     }
 }
 
@@ -312,6 +325,35 @@ priv fn album_row(s: State, mut v: ui.View<Msg>, ix: u64) {
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
+/// The groups of the copied edit, to tick.
+priv fn paste_some(s: State, mut v: ui.View<Msg>) {
+    let .Some(clip) = s.desk.clip.clone() else { return }
+    title(mut v, "Paste some edits")
+    note(mut v, "what", "What you tick replaces that part of the edit on ${photos_text(s.chosen().len())}. It is reset if you didn’t change it on the photo you copied.", MUTED)
+    v.col("groups", ui.Box { h: .Hug }) { mut v =>
+        for ix in 0..GROUPS.len() {
+            let on = s.pasting.contains(GROUPS[ix])
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE)), radius: 6.0, focus_for: v.scope_id().index(ix) })
+            v.row_ix(ix, ui.Box { h: pt(30.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+                v.on_click(.Edit { do: .PasteTick { ix } })
+                tick_box(mut v, on)
+                words(mut v, GROUPS[ix].title(), 13.0, ui.FACE_REGULAR, TEXT)
+                v.space()
+                if on && !clip.uses(GROUPS[ix]) { words(mut v, "Resets", 13.0, ui.FACE_REGULAR, MUTED) }
+            }
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+    let go: Msg = .Edit { do: .PasteTicked }
+    v.key(.Enter, ui.Mods {}, go.clone())
+    v.row("ends", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, "all", if s.pasting.len() == GROUPS.len() { "Untick all" } else { "Tick all" }, ButtonLook { plain: true }, .Edit { do: .PasteTickAll })
+        v.space()
+        button(mut v, "cancel", "Cancel", ButtonLook {}, .Ask { dialog: .None })
+        button(mut v, "ok", "Paste", ButtonLook { primary: true, off: s.pasting.is_empty() }, go)
+    }
+}
+
 /// Which version this is, the newer one if there is one, and whether to look for them.
 priv fn updates(s: State, mut v: ui.View<Msg>) {
     let u = s.update.stage
@@ -346,7 +388,7 @@ priv fn updates(s: State, mut v: ui.View<Msg>) {
 
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 22] = [
+    let rows: [(str, str); 23] = [
         ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Library: select more photos")
@@ -359,6 +401,7 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("W / J", "Edit: pick a gray, mark clipping")
         ("⌘Z / ⇧⌘Z", "Undo, redo")
         ("⌘C / ⌘V", "Copy and paste edits")
+        ("⇧⌘V", "Paste some edits")
         ("Double-click", "Open a photo in Edit")
         ("⌘A", "Select all shown")
         ("⌘F", "Search")

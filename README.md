@@ -24,7 +24,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Film.** Put a photo on one of 19 films, such as Portra 400, Velvia 100, Kodachrome 64, Vision3 500T and Tri-X 400, or on [a film of your own](docs/film.md). They aren’t filters: light falls on the film’s layers, they develop, and the negative is printed, with its grain and glow.
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
-- **Presets.** 16 are built in, besides the films, and you can import Lightroom `.xmp` presets and `.cube` looks.
+- **Presets.** 16 are built in, besides the films, and you can import Lightroom `.xmp` presets and `.cube` looks. Your own can be saved as files and shared.
 - **Export.** JPEG, PNG, WebP, JPEG XL, HEIF or TIFF, one photo or many, with a copyright and the location if you want them in. See the file at 100% next to the photo, with its size, before you save it.
 - **AI access.** A local MCP server, off until you turn it on, lets an AI app find, sort and edit photos.
 
