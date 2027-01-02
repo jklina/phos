@@ -312,6 +312,7 @@ priv fn stage_export(mut s: State, scene: str) {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     s.only(s.shown[16])
     if scene == "exportmany" || scene == "exportseveral" { s.pick(s.shown[14], .Range) }
+    if scene == "exportframes" || scene == "exportframesizes" { s.pick(s.shown[9], .Range) }
     on(mut s, .Go { to: .Presets }, mut cmds)
     on(mut s, .Export { do: .Ask }, mut cmds)
     if scene == "exportpng" { on(mut s, .Export { do: .Format { ix: PNG } }, mut cmds) }
@@ -319,15 +320,19 @@ priv fn stage_export(mut s: State, scene: str) {
         on(mut s, .Export { do: .Format { ix: HEIF } }, mut cmds)
         on(mut s, .Export { do: .Copyright { text: "© 2027 Zoë Müller" } }, mut cmds)
         on(mut s, .Export { do: .Place }, mut cmds)
+        on(mut s, .Export { do: .Fold { ix: OUT_DETAILS } }, mut cmds)
     }
+    stage_frame(mut s, scene)
     if scene == "exportjxl" {
         on(mut s, .Export { do: .Format { ix: JXL } }, mut cmds)
         on(mut s, .Export { do: .Quality { to: 50.0 } }, mut cmds)
         on(mut s, .Export { do: .Size { to: .Wide { px: 1100 } } }, mut cmds)
+        on(mut s, .Export { do: .Fold { ix: OUT_SIZE } }, mut cmds)
     }
     if scene == "exportseveral" {
         on(mut s, .Export { do: .Format { ix: WEBP } }, mut cmds)
         on(mut s, .Export { do: .Size { to: .Long { px: 1080 } } }, mut cmds)
+        on(mut s, .Export { do: .Fold { ix: OUT_SIZE } }, mut cmds)
     }
     if scene == "exportmany" || scene == "exportlist" || scene == "exportnone" {
         s.out.running = true
@@ -340,6 +345,22 @@ priv fn stage_export(mut s: State, scene: str) {
             s.out.snags = [Snag { name: "IMG_2041.HEIC", error: export_error(2) }, Snag { name: "Panorama.jpg", note: "Made smaller: 16,384 pixels is the longest edge Phos can save." }]
         }
     }
+}
+
+/// Frames and watermarks in it: "exportframe", "exportframeown", "exportframesize", "exportmark", "exportlogo", "exportlogobad", and for
+/// several photos "exportframes" and "exportframesizes".
+priv fn stage_frame(mut s: State, scene: str) {
+    if !scene.starts_with("exportframe") && !scene.starts_with("exportmark") && !scene.starts_with("exportlogo") { return }
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    let f = Frame { on: true }
+    if scene == "exportframeown" { f = Frame { on: true, shape: 2, ink: .Own, width: 9 } }
+    if scene == "exportframes" { f = Frame { on: true, ink: .Photo { role: 3 } } }
+    if !scene.starts_with("exportlogo") { on(mut s, .Export { do: .Frame { to: f } }, mut cmds) }
+    let m = Stamp { on: true, text: "© 2027 Zoë Müller" }
+    if scene.starts_with("exportlogo") { m = Stamp { on: true, picture: true, file: if scene == "exportlogo" { "site/img/icon.png" } else { "site/gone.png" }, x: 0.0, size: 8 } }
+    if scene != "exportframeown" { on(mut s, .Export { do: .Stamp { to: m } }, mut cmds) }
+    if scene.starts_with("exportframesize") { on(mut s, .Export { do: .Size { to: if scene == "exportframesize" { .Wide { px: 2048 } } else { .Wide { px: 1080 } } } }, mut cmds) }
+    on(mut s, .Export { do: .Fold { ix: if scene.starts_with("exportframesize") { OUT_SIZE } else if scene.starts_with("exportframe") { OUT_FRAME } else { OUT_STAMP } } }, mut cmds)
 }
 
 /// The People page once faces were found, and one of them: "people", "person", "personname".

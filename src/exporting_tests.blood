@@ -337,8 +337,16 @@ test "every format is saved with the size and date, and lossless is exact" {
     }
 }
 
-/// Waits for the next event of a preview: what it is about, its number and the image.
-priv fn wait_proof(run: u32) -> (u64, u64, u32) needs { Native, std.sys.Clock } {
+/// Waits for the next event of a preview that isn't about colors or a watermark: what it is about, its number and the image.
+fn wait_proof(run: u32) -> (u64, u64, u32) needs { Native, std.sys.Clock } {
+    while true {
+        let got = next_proof(run)
+        if got.0 < PROOF_COLOR { return got }
+    }
+    (0, 0, 0)
+}
+
+fn next_proof(run: u32) -> (u64, u64, u32) needs { Native, std.sys.Clock } {
     let ev = wait_for(run)
     ((ev.total >> 40) & 0xff, ev.total & 0xff_ffff_ffff, ev.count.to_u32())
 }

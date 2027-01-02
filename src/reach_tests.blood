@@ -147,7 +147,11 @@ test "the export dialog by keyboard" {
     assert k.to("Lossless") && k.ringed()
     k.key(.Space, ui.Mods {})
     assert k.a.s.out.lossless
-    assert k.to("Copyright") && k.ringed()
+    assert k.to("Details: No copyright") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.to("Copyright, such") && k.ringed()
+    assert k.to("Size: ") && k.ringed()
+    k.key(.Space, ui.Mods {})
     let (w, h) = k.a.s.own_size()
     assert k.to("Width") && k.ringed()
     k.key(.Down, ui.Mods { shift: true })
@@ -161,6 +165,43 @@ test "the export dialog by keyboard" {
     assert k.a.s.dialog is .None && k.said().starts_with("Export, button")
 }
 
+test "a frame and a watermark by keyboard alone" {
+    let k = Keys.new(some_photos(30))
+    assert k.to("Export, button")
+    k.key(.Space, ui.Mods {})
+    // The tick works without opening anything.
+    assert k.to("Add a frame") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.out.frame.on && k.a.s.out.open == OUT_FORMAT
+    assert k.to("Frame: White, square, 6%") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.to("4:5, shape") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.to("Frame width") && k.ringed()
+    k.key(.Right, ui.Mods {})
+    assert k.to("Accent color of the photo") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.out.frame == Frame { on: true, shape: 2, width: 7, ink: .Photo { role: 3 } }
+    assert k.to("Watermark: Off")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Watermark text") && k.ringed()
+    assert k.to("Top center of the photo") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.out.stamp.on && k.a.s.out.stamp.x == 0.5 && k.a.s.out.stamp.y == 0.0
+    assert k.to("Black text")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Watermark size")
+    k.key(.Right, ui.Mods {})
+    assert k.to("Watermark opacity")
+    k.key(.Left, ui.Mods {})
+    assert k.a.s.out.stamp.black && k.a.s.out.stamp.size == 5 && k.a.s.out.stamp.strength == 79
+    assert k.to("Image, button")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Choose a picture")
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.todo.contains(Todo.ChooseStamp)
+}
+
 test "in the smallest window the export dialog scrolls to what has the keyboard" {
     let s = some_photos(30)
     s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
@@ -169,8 +210,12 @@ test "in the smallest window the export dialog scrolls to what has the keyboard"
     k.key(.Space, ui.Mods {})
     assert k.to("WebP")
     k.key(.Space, ui.Mods {})
+    assert k.to("Frame: Off")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Another color")
+    k.key(.Space, ui.Mods {})
     let choices = ui.Id.root().child("root").child("all").child("dialog").child("center").child("panel").child("both").child("side").child("choices")
-    for name in ["Width", "Height", "Original", "Half"] {
+    for name in ["Square, shape", "Frame width", "Darkest color", "Brightness of the frame", "Color code"] {
         assert k.to(name) && k.ringed()
         assert k.w.rect_of(choices) is .Some(area) && k.w.rect_of(k.w.focused()) is .Some(it) && it.y >= area.y && it.y + it.h <= area.y + area.h
     }

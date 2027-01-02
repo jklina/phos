@@ -197,6 +197,8 @@ pub enum Todo {
     ChooseFiles
     /// Asks where to export to, then calls `State.begin_export`.
     ChooseFolder
+    /// Asks for the picture of a watermark, then calls `State.stamp_chosen`.
+    ChooseStamp
     ExportOpen { key: u32 }
     /// Loads the photo that the export dialog shows, and makes its files from it as they are asked for now.
     ProofOpen { key: u32 }
@@ -1492,6 +1494,7 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
         for (from, to) in [(a, b), (b, end), (first, a)] {
             for i in from..to { if s.shown[i] != s.active { out.push(want(s, s.shown[i], s.grid.ratios[i] * FILM_THUMB, FILM_THUMB, scale)) } }
         }
+        s.want_strip(scale, mut out)
         return out
     }
     let view = s.grid_h().to_f64()
@@ -1504,7 +1507,22 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
     // Once is enough: a photo asked for in two sizes would be loaded twice.
     for (key, _, whole) in s.peek_photos() { if !(out.any { x => x.key == key }) && !(near.any { x => x.key == key }) { out.push(want(s, key, whole.w, whole.h, scale)) } }
     out.append_move(move near)
+    s.want_strip(scale, mut out)
     out
+}
+
+/// The photos in the strip of the export dialog, those that aren't there already.
+priv fn State.want_strip(s: State, scale: f32, mut out: Vec<Want>) {
+    if !(s.dialog is .Export) { return }
+    let (first, end) = s.strip()
+    for i in first..end {
+        let key = s.out.keys[i]
+        let .Some(a) = s.asset(key) else { continue }
+        if (out.any { x => x.key == key }) { continue }
+        let (w, h) = s.size_of(a)
+        let box = fit(w, h, ui.Size { w: 200.0, h: 200.0 })
+        out.push(want(s, key, box.w, box.h, scale))
+    }
 }
 
 /// Steps of 64 pixels, so nudging the size slider doesn't reload everything.

@@ -371,7 +371,7 @@ test "the export dialog works with the mouse and keyboard" {
     r.send(.Up { x: line - 260.0, y: top + 280.0 })
     assert r.s.proof_stage() is .Some(st) && std.f32.abs(st.see.x - (st.w - st.see.w) / 2.0 - 60.0) < 1.0 && std.f32.abs(st.see.y - (st.h - st.see.h) / 2.0 - 20.0) < 1.0
     // Taken by its knob, and by the line above that.
-    for (y, to) in [(size.h / 2.0, -100.0f32), (60.0f32, 50.0f32)] {
+    for (y, to) in [(r.s.proof_room().h / 2.0, -100.0f32), (60.0f32, 50.0f32)] {
         let from = (WINDOW_W - size.w) / 2.0 + 1.0 + r.s.out.proof.wipe * r.s.proof_room().w
         let was = r.s.out.proof.wipe
         r.send(.Down { x: from, y: top + y })
@@ -382,6 +382,24 @@ test "the export dialog works with the mouse and keyboard" {
     }
     r.key(.Enter, ui.Mods {})
     assert r.s.todo.contains(Todo.ChooseFolder)
+    // The watermark by the pointer, over the photo, and the other photo in the strip below.
+    r.s.out.stamp = Stamp { on: true, text: "Mine" }
+    r.s.out.proof.stamp = [600, 200]
+    r.s.out.proof.fit = true
+    r.click(left + 150.0, top + 110.0)
+    if r.s.proof_stamp() is .Some(at) && r.s.proof_stage() is .Some(st) {
+        let room = r.s.proof_room()
+        let x = (WINDOW_W - size.w) / 2.0 + 1.0 + (room.w - st.see.w) / 2.0 + at.x + at.w / 2.0
+        let y = top + 1.0 + (room.h - st.see.h) / 2.0 + at.y + at.h / 2.0
+        r.send(.Down { x, y })
+        r.send(.Move { x: x - 50.0, y: y - 50.0 })
+        r.send(.Move { x: x - 100.0, y: y - 80.0 })
+        r.send(.Up { x: x - 100.0, y: y - 80.0 })
+        assert r.s.proof_stamp() is .Some(now) && std.f32.abs(at.x - now.x - 100.0) < 1.5 && std.f32.abs(at.y - now.y - 80.0) < 1.5 && r.s.out.proof.hold is .None
+    } else { assert false }
+    let was = r.s.out.proof.key
+    r.click((WINDOW_W - size.w) / 2.0 + 1.0 + r.s.proof_room().w / 2.0 + PROOF_CELL / 2.0, top + size.h - PROOF_STRIP / 2.0)
+    assert r.s.out.proof.key != was && r.s.out.proof.key == r.s.out.keys[1]
     r.key(.Escape, ui.Mods {})
     assert r.s.dialog is .None
 }

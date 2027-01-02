@@ -63,6 +63,9 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 | Progress mark | 16 across, between name and count: a ring of 2 that fills, with a pause sign when paused; ten dots while a group waits |
 | Section heading | 40 high |
 | Dialog | 400 wide, 24 padding |
+| Export dialog | Up to 1180 × 760, the settings at the right 336 wide. They come in parts that fold, one open at a time, each with a line that says what is set. Frame and Watermark have a tick, which keeps the settings when it is off |
+| Color to choose | Round, 22, with a ring of 2 around the chosen one |
+| Strip of an export | 84 high, below the preview, with each photo in its frame |
 
 Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset panels become 240, 280 and 264. Set the minimum window size to 900 × 600 and open at 1360 × 840.
 

@@ -25,7 +25,7 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
 - **Presets.** 16 are built in, besides the films, and you can import Lightroom `.xmp` presets and `.cube` looks. Your own can be saved as files and shared.
-- **Export.** JPEG, PNG, WebP, JPEG XL, HEIF or TIFF, one photo or many, with a copyright and the location if you want them in. See the file at 100% next to the photo, with its size, before you save it.
+- **Export.** JPEG, PNG, WebP, JPEG XL, HEIF or TIFF, one photo or many, with a copyright and the location if you want them in. Add a frame, also to make every photo square, and a text or logo as a watermark. See the file at 100% next to the photo, with its size, before you save it.
 - **AI access.** A local MCP server, off until you turn it on, lets an AI app find, sort and edit photos.
 
 | Library | Presets |

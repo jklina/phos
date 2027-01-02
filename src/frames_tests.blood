@@ -1,0 +1,549 @@
+namespace phos
+
+priv const SQUARE_6: Frame = Frame { on: true }
+
+// ---- sizes ----
+
+test "without a frame a file is laid out as it always was" {
+    for (own, span) in [((4000u32, 2446u32), Span.Own), ((4000, 2446), .Wide { px: 2048 }), ((900, 1600), .Long { px: 1080 }), ((500, 400), .High { px: 9000 })] {
+        let (w, h) = fitted(own, span)
+        assert laid(own, Frame { width: 20 }, span, 16_384) == Laid { w, h, pw: w, ph: h }
+        assert finish_for(laid(own, Frame {}, span, 16_384), Frame {}, Stamp { text: "not on" }) == Finish {}
+    }
+    // Ticked, but there is nothing to add.
+    let bare = Frame { on: true, shape: AS_PHOTO, width: 0 }
+    assert laid((4000, 2446), bare, .Own, 16_384) == Laid { w: 4000, h: 2446, pw: 4000, ph: 2446 }
+    assert finish_for(laid((4000, 2446), bare, .Own, 16_384), bare, Stamp { on: true, text: "  " }) == Finish {}
+}
+
+test "the size is the whole file's, and the photo keeps its own pixels when nothing is asked" {
+    // 6% of 2,568 is 154.
+    assert laid((4200, 2568), Frame { on: true, shape: AS_PHOTO }, .Own, 16_384) == Laid { w: 4508, h: 2876, pw: 4200, ph: 2568, x: 154, y: 154 }
+    assert laid((4200, 2568), SQUARE_6, .Own, 16_384) == Laid { w: 4508, h: 4508, pw: 4200, ph: 2568, x: 154, y: 970 }
+    assert laid((4200, 2568), SQUARE_6, .Wide { px: 2048 }, 16_384) == Laid { w: 2048, h: 2048, pw: 1908, ph: 1167, x: 70, y: 440 }
+}
+
+test "every shape and size comes out whole: portraits, panoramas and tiny ones" {
+    for own in [(4200u32, 2568u32), (3900, 6942), (3000, 3000), (16_384, 1200), (900, 16_384), (301, 200), (3, 2), (1, 1)] {
+        for shape in 0..FRAME_SHAPES.len() {
+            for width in [0u32, 1, 6, 30] {
+                for span in [Span.Own, .Wide { px: 1080 }, .High { px: 777 }, .Long { px: 2048 }, .Wide { px: 7 }, .High { px: 1 }] {
+                    for most in [16_384u32, 16_383] {
+                        let full = (std.num.min(own.0, most), std.num.min(own.1, most))
+                        let l = laid(full, Frame { on: true, shape, width }, span, most)
+                        assert std.num.max(l.w, l.h) <= most && l.w > 0 && l.h > 0
+                        assert l.pw > 0 && l.ph > 0 && l.pw <= full.0 && l.ph <= full.1
+                        // In the middle, to a pixel.
+                        assert l.x + l.pw <= l.w && l.w - l.pw - l.x - l.x <= 1
+                        assert l.y + l.ph <= l.h && l.h - l.ph - l.y - l.y <= 1
+                        let (a, b) = (FRAME_RATIOS[shape].0.to_f64(), FRAME_RATIOS[shape].1.to_f64())
+                        if a > 0.0 && std.num.min(l.w, l.h) > 100 { assert std.f64.abs(l.h.to_f64() - l.w.to_f64() * b / a) <= 1.0 }
+                        if shape == SQUARE && std.num.min(l.w, l.h) > 100 { assert l.w == l.h }
+                        // The photo keeps its shape.
+                        if std.num.min(l.pw, l.ph) > 300 { assert std.f64.abs(l.pw.to_f64() / l.ph.to_f64() * full.1.to_f64() / full.0.to_f64() - 1.0) < 0.01 }
+                    }
+                }
+            }
+        }
+    }
+    assert laid((3000, 4000), Frame { on: true, shape: 2 }, .Wide { px: 1080 }, 16_384).h == 1350
+    assert laid((4000, 3000), Frame { on: true, shape: 3 }, .Wide { px: 1080 }, 16_384).h == 1920
+    // Never larger than the photo with its frame.
+    assert laid((400, 300), SQUARE_6, .Wide { px: 1080 }, 16_384) == laid((400, 300), SQUARE_6, .Own, 16_384)
+}
+
+// ---- pixels ----
+
+priv fn spot_of(px: [u8], w: u32, x: u32, y: u32) -> (u8, u8, u8) {
+    let i = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+    (px[i], px[i + 1], px[i + 2])
+}
+
+test "the watermark is mixed in at its place, and nothing else changes" {
+    let px = detail_picture(100, 60)
+    let l = laid((100, 60), Frame {}, .Own, 16_384)
+    // Half solid red, 10 by 4.
+    let mark: Vec<u8> = []
+    for _ in 0u32..40 { mark.push_bytes([128, 0, 0, 128]) }
+    for (x, y) in [(0.0f64, 0.0f64), (1.0, 1.0), (0.5, 0.25)] {
+        let f = finish_for(l, Frame {}, Stamp { on: true, text: "x", x, y, strength: 50 })
+        assert f.edge == 2 && f.room_w == 96 && f.room_h == 56
+        let out = Vec.filled<u8>(px.len(), 7)
+        finish(px, 400, 100, 60, mark, 10, 4, f, mut out)
+        let (mx, my) = f.mark_at(10, 4)
+        assert (mx, my) == (2 + std.f64.round(86.0 * x).to_u32(), 2 + std.f64.round(52.0 * y).to_u32())
+        for j in 0u32..60 {
+            for i in 0u32..100 {
+                let (was, now) = (spot_of(px, 100, i, j), spot_of(out, 100, i, j))
+                if i >= mx && i < mx + 10 && j >= my && j < my + 4 {
+                    // A quarter of red.
+                    assert off_by(now.0, was.0.to_f64() * 0.749 + 64.0) <= 1.0 && off_by(now.1, was.1.to_f64() * 0.749) <= 1.0
+                } else { assert now == was }
+            }
+        }
+    }
+}
+
+test "light above white ends where the photo does, also at odd pixels, and under the watermark" {
+    for (x, y, pw, ph) in [(4u32, 6u32, 20u32, 12u32), (5, 7, 21, 11), (4, 7, 21, 12)] {
+        let (w, h) = (pw + x * 2, ph + y * 2)
+        let (sw, sh) = ((pw + 1) / 2, (ph + 1) / 2)
+        let px = flat(200, 200, 200, sw, sh)
+        let f = Finish { w, h, x, y, mark: 1, strength: 100, room_w: pw, room_h: ph }
+        let (lw, lh) = ((w + 1) / 2, (h + 1) / 2)
+        let out = Vec.filled<u8>(lw.to_u64() * lh.to_u64() * 4, 9)
+        finish_stops(px, sw, sh, pw, ph, flat(0, 0, 0, 6, 4), 6, 4, f, mut out)
+        let lit: u64 = 0
+        for j in 0..lh {
+            for i in 0..lw {
+                let v = spot_of(out, lw, i, j).0
+                let inside = i * 2 >= x && j * 2 >= y && i * 2 + 1 < x + pw && j * 2 + 1 < y + ph
+                // Points wholly under the watermark have none, those at its edge some.
+                let under = i * 2 + 1 >= x && j * 2 + 1 >= y && i * 2 < x + 6 && j * 2 < y + 4
+                if !inside { assert v == 0 } else if !under { assert v == 200
+                    lit += 1 } else { assert v < 200 }
+            }
+        }
+        assert lit > 30
+    }
+}
+
+test "the colors of a photo are its own" {
+    // Mostly gray, a fifth blue-black, a little white and some orange.
+    let px: Vec<u8> = []
+    for i in 0u32..10_000 { px.push_bytes(if i < 2000 { [10, 12, 30, 255] } else if i < 8600 { [120, 122, 118, 255] } else if i < 9400 { [230, 130, 30, 255] } else { [250, 248, 240, 255] }) }
+    let c = colors_of(px, 100, 100, 400)
+    assert c[0] == 0x0a0c1e && c[2] == 0x787a76 && c[3] == 0xe6821e && c[4] == 0xfaf8f0
+    // One color is all five, and a single pixel is enough.
+    assert colors_of(flat(9, 9, 9, 40, 3), 40, 3, 160) == [0x090909; 5]
+    assert colors_of([255, 0, 0, 255], 1, 1, 4) == [0xff0000; 5]
+}
+
+// ---- remembering ----
+
+test "the settings come back as they were, and nonsense is the default" {
+    for ink in [FrameInk.White, .Black, .Own, .Photo { role: 0 }, .Photo { role: 4 }] {
+        let f = Frame { on: true, shape: 3, width: 12, ink, own: 0x00a1ff }
+        assert frame_from(f.to_text()) == f && frame_from(Frame { on: false, ..f }.to_text()) == Frame { on: false, ..f }
+    }
+    let m = Stamp { on: true, picture: true, text: "© Zoë", file: "/a b/logo.png", x: 0.25, y: 0.5, size: 9, strength: 45, black: true }
+    assert stamp_from(m.to_text(), m.text.clone(), m.file.clone()) == m
+    for bad in ["", "on", "on x y z w", "maybe 99 9999 pink zzzzzz"] { assert frame_from(bad).shape < FRAME_SHAPES.len() && frame_from(bad).width <= FRAME_MAX && frame_from(bad).own == 0xc9b79c }
+    assert stamp_from("", "", "") == Stamp {} && stamp_from("on text 5000 1 900 0 white", "", "") == Stamp { on: true, x: 1.0, y: 0.001, size: MARK_MAX, strength: STRENGTH_MIN }
+}
+
+test "both are kept between runs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = Disk { path: "${std.r#test.TempDir.path(tmp)}/x.sqlite" }
+        let s = State {}
+        d.load(mut s)
+        assert s.out.frame == Frame {} && s.out.stamp == Stamp {}
+        s.out.frame = Frame { on: true, shape: 4, width: 3, ink: .Own, own: 0x102030 }
+        s.out.stamp = Stamp { on: true, text: "© Zoë", file: "/a/logo.png", x: 0.5 }
+        d.save(mut s, .SavePrefs)
+        let path = d.path.clone()
+        d.close()
+        let next = State {}
+        let again = Disk { path }
+        again.load(mut next)
+        again.close()
+        assert next.out.frame == s.out.frame && next.out.stamp == s.out.stamp && next.out.own.rgb() == 0x102030
+    }
+}
+
+test "color codes and sliders agree" {
+    for rgb in [0u32, 0xffffff, 0xc9b79c, 0x123456, 0xff0000, 0x00ff01, 0x0102ff, 0x808080] { assert hue_from(rgb).rgb() == rgb && from_hex(hex(rgb)) == .Some(rgb) }
+    assert hex(0xff) == "0000ff" && from_hex(" #C9b79C") == .Some(0xc9b79cu32)
+    for bad in ["", "#", "c9b79", "c9b79cc", "c9b79g", "é1234"] { assert from_hex(bad) is .None }
+}
+
+// ---- the dialog ----
+
+/// The dialog for `n` photos, the first of which has opened with 4000 by 2446 pixels.
+priv fn framing(n: u32) -> State {
+    let s = photos_for_edit(n)
+    s.only(n)
+    tell(mut s, .All)
+    out(mut s, .Ask)
+    s.out.proof.run = 7
+    s.scale = 2.0
+    s.apply(NativeEvent { kind: EV_EXPORT_READY, status: 7, count: 5, total: 4000 | (2446u64 << 16) })
+    s.todo = []
+    s
+}
+
+priv fn hears(mut s: State, what: u64, n: u64) { s.apply(NativeEvent { kind: EV_PROOF, status: 7, count: if what == PROOF_DRAWN { 8 } else { 0 }, total: n | (what << 40) | (s.out.proof.turn.to_u64() << 48) }) }
+
+test "a tick keeps the settings, and changing one turns it on" {
+    let s = framing(1)
+    assert !s.out.frame.on && s.new_size() == (4000u32, 2446u32)
+    out(mut s, .Frame { to: Frame { width: 10, ink: .Black, ..s.out.frame } })
+    assert s.out.frame.on && s.out.proof.fit && s.todo == [Todo.ProofMake] && s.new_size() == s.full_size() && s.new_size().0 == s.new_size().1
+    out(mut s, .FrameOn)
+    assert !s.out.frame.on && s.out.frame.width == 10 && s.new_size() == (4000u32, 2446u32)
+    out(mut s, .FrameOn)
+    assert s.out.frame == Frame { on: true, width: 10, ink: .Black }
+    // The watermark starts with what the copyright says.
+    s.out.copyright = "© 2027 Zoë "
+    out(mut s, .StampOn)
+    assert s.out.stamp.on && s.out.stamp.what() == "© 2027 Zoë"
+    out(mut s, .Stamp { to: Stamp { text: "Mine", ..s.out.stamp.clone() } })
+    out(mut s, .Stamp { to: Stamp { text: std.text.repeat("x", 201), ..s.out.stamp.clone() } })
+    assert s.out.stamp.text == "Mine"
+    out(mut s, .StampOn)
+    assert s.out.stamp.what().is_empty() && s.out.stamp.text == "Mine"
+    // What is off changes nothing about the files.
+    let turn = s.out.proof.turn
+    out(mut s, .Fold { ix: OUT_STAMP })
+    assert s.out.proof.turn == turn && part_sum(s, OUT_STAMP) == "Off" && part_sum(s, OUT_FRAME) == "Black, square, 10%"
+    // Both go along, and are there the next time.
+    out(mut s, .StampOn)
+    s.begin_export("/tmp", "lake")
+    assert s.out.running && s.out.frame.on && s.out.stamp.text == "Mine" && s.todo.contains(Todo.SavePrefs)
+    out(mut s, .Stop)
+    out(mut s, .Ask)
+    assert s.out.frame.width == 10 && s.out.stamp.on && s.out.proof.fit && s.out.open == OUT_STAMP
+}
+
+test "several photos share a width once their frames have one shape, and a long edge otherwise" {
+    let s = framing(3)
+    out(mut s, .Size { to: .Long { px: 1080 } })
+    out(mut s, .Frame { to: Frame { shape: 2, ..s.out.frame } })
+    assert s.out.span == .Wide { px: 1080 } && !s.by_long()
+    for i in 0u64..3 { assert s.sizes_of(i).1 == (1080u32, 1350u32) }
+    out(mut s, .Type { wide: false, text: "1000" })
+    assert s.out.span == .High { px: 1000 } && s.sizes_of(1).1 == (800u32, 1000u32)
+    out(mut s, .Frame { to: Frame { shape: AS_PHOTO, ..s.out.frame } })
+    assert s.out.span == .Long { px: 1000 } && s.sizes_of(1).1.0 == 1000
+    // The estimate goes by the photos in the files, as frames take next to nothing.
+    out(mut s, .Size { to: .Own })
+    let l = s.out.laid(s.own_size())
+    hears(mut s, PROOF_DRAWN, l.w.to_u64() | (l.h.to_u64() << 16))
+    hears(mut s, JPEG, 1_000_000)
+    let one = 4000.0f64 * 2446.0
+    assert s.weight(JPEG) == .Some((1_000_000.0 * (one + 2.0 * 960_000.0) / one).to_u64())
+}
+
+test "another photo of several can be looked at" {
+    let s = framing(30)
+    let (first, end) = s.strip()
+    assert first == 0 && end < 30 && end > 3
+    s.out.proof.before = 9
+    let turn = s.out.proof.turn
+    out(mut s, .Look { ix: 20 })
+    assert s.out.proof.key == s.out.keys[20] && s.todo.contains(Todo.ProofOpen { key: s.out.keys[20] }) && s.todo.contains(Todo.DropImage { image: 9 }) && s.out.proof.turn == turn
+    assert s.strip().0 < 20 && s.strip().1 > 20 && s.strip().1 - s.strip().0 == end
+    out(mut s, .Look { ix: 29 })
+    assert s.strip().1 == 30
+    // Only the strip's own photos are asked for their colors, and once.
+    assert !s.needs_colors(s.out.keys[29])
+    out(mut s, .Frame { to: Frame { ink: .Photo { role: 2 }, ..s.out.frame } })
+    assert s.needs_colors(s.out.keys[29]) && !s.needs_colors(s.out.keys[0]) && s.frame_rgb(s.out.keys[29]) is .None
+    s.out.colors.insert(s.out.keys[29], [1, 2, 3, 4, 5])
+    assert !s.needs_colors(s.out.keys[29]) && s.frame_rgb(s.out.keys[29]) == .Some(3u32)
+}
+
+test "the watermark is dragged along with the pointer, holds on to the edges, and goes by arrow keys" {
+    let s = framing(1)
+    out(mut s, .Stamp { to: Stamp { text: "Mine", ..s.out.stamp.clone() } })
+    hears(mut s, PROOF_STAMP, 400 | (100u64 << 16))
+    hears(mut s, PROOF_DRAWN, 4000 | (2446u64 << 16))
+    let .Some(at) = s.proof_stamp() else { assert false
+        return }
+    let .Some(st) = s.proof_stage() else { assert false
+        return }
+    let k = st.w / 4000.0
+    assert std.f32.abs(at.x + at.w - (4000.0 - 73.0) * k) < 1.0 && std.f32.abs(at.y + at.h - (2446.0 - 73.0) * k) < 1.0
+    out(mut s, .TakeStamp)
+    out(mut s, .DragStamp { dx: -100.0, dy: -50.0 })
+    let .Some(now) = s.proof_stamp() else { assert false
+        return }
+    assert std.f32.abs(at.x - now.x - 100.0) < 1.0 && std.f32.abs(at.y - now.y - 50.0) < 1.0
+    // From where it was taken, not from the last place.
+    out(mut s, .DragStamp { dx: -3.0, dy: -9000.0 })
+    assert s.out.stamp.x == 1.0 && s.out.stamp.y == 0.0
+    out(mut s, .DropStamp)
+    out(mut s, .DragStamp { dx: -300.0, dy: 0.0 })
+    assert s.out.stamp.x == 1.0
+    out(mut s, .NudgeStamp { dx: -10.0, dy: -10.0 })
+    assert std.f64.abs(s.out.stamp.x - (1.0 - 10.0 / (4000.0 - 146.0 - 400.0))) < 0.0001 && s.out.stamp.y == 0.0
+}
+
+test "a picture that can't be read stops the export until another is chosen or the watermark is off" {
+    let s = framing(1)
+    out(mut s, .Stamp { to: Stamp { picture: true, ..s.out.stamp.clone() } })
+    assert part_sum(s, OUT_STAMP) == "No picture"
+    s.stamp_chosen("/gone/logo.png")
+    assert part_sum(s, OUT_STAMP) == "logo.png" && s.todo == [Todo.ProofMake]
+    hears(mut s, PROOF_NO_STAMP, 1)
+    assert s.out.proof.stamp_bad == 1 && s.proof_stamp() is .None
+    s.todo = []
+    out(mut s, .Start)
+    assert s.todo.is_empty()
+    // The same one again is read again.
+    s.stamp_chosen("/gone/logo.png")
+    assert s.todo == [Todo.ProofMake]
+    hears(mut s, PROOF_STAMP, 0)
+    out(mut s, .Start)
+    assert s.todo.contains(Todo.ChooseFolder)
+}
+
+// ---- the files ----
+
+/// Saves `px` with a frame and watermark as a PNG, and opens it again.
+priv fn in_frame(run: u32, dir: str, name: str, px: [u8], own: (u32, u32), f: Frame, m: Stamp, span: Span, format: FileFormat) -> (Laid, Vec<u8>) needs { Native, std.sys.Clock } {
+    let l = laid(own, f, span, most_pixels(format.kind.to_u64()))
+    let image = Native.image_put(px, own.0, own.1)
+    let e = Edit.new()
+    Native.export_finish(finish_for(l, f, m), std.bytes.of_str(m.what()))
+    Native.export_save(run, image, e.recipe(e.geometry(own.0, own.1, false), 0), e.curves(), l.pw, l.ph, std.bytes.of_str(dir), std.bytes.of_str(name), format)
+    Native.export_finish(Finish {}, [])
+    let ev = wait_for(run)
+    if ev.kind != EV_EXPORT_SAVED { return (l, []) }
+    (l, opened("$dir/$name.${Outbox { format: format.kind.to_u64() }.ext()}", l.w, l.h))
+}
+
+priv fn opened(path: str, w: u32, h: u32) -> Vec<u8> needs { Native } {
+    let image = Native.image_file(std.bytes.of_str(path), 16_384, 1)
+    let e = Edit.new()
+    let out = develop(image, e.recipe(e.geometry(w, h, false), 0), e.curves(), w, h, Tile { w, h })
+    Native.image_drop(image)
+    out
+}
+
+test "every format has the frame around the photo, in the right size and color" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(980, 1)
+        assert wait_for(run).total == 1
+        let n: u64 = 0
+        for (w, h) in [(301u32, 200u32), (200, 333), (900, 61)] {
+            let px = detail_picture(w.to_u64(), h.to_u64())
+            for (kind, lossless) in EVERY_KIND {
+                n += 1
+                let f = Frame { on: true, shape: n % 5, width: 7, ink: if n % 2 == 0 { .Black } else { .Own }, own: 0x3a80c6 }
+                let want: (u8, u8, u8) = if n % 2 == 0 { (0, 0, 0) } else { (0x3a, 0x80, 0xc6) }
+                let (l, out) = in_frame(run, dir, "f$n", px, (w, h), f, Stamp {}, .Own, FileFormat { kind, lossless, quality: 1.0 })
+                assert out.len() == l.w.to_u64() * l.h.to_u64() * 4 && l.pw == w && l.ph == h
+                let exact = lossless == 1 || keeps_all(kind.to_u64())
+                let near = if exact { 0.0 } else { 6.0 }
+                for (x, y) in [(0u32, 0u32), (l.w - 1, l.h - 1), (l.w / 2, 0), (l.w - 1, l.h / 2)] {
+                    let (r, g, b) = spot_of(out, l.w, x, y)
+                    assert off_by(r, want.0.to_f64()) <= near && off_by(g, want.1.to_f64()) <= near && off_by(b, want.2.to_f64()) <= near
+                }
+                // The photo's own pixels, and right beside them the frame's.
+                if exact {
+                    for j in 0..l.h {
+                        for i in 0..l.w {
+                            let inside = i >= l.x && j >= l.y && i < l.x + w && j < l.y + h
+                            assert spot_of(out, l.w, i, j) == if inside { spot_of(px, w, i - l.x, j - l.y) } else { want }
+                        }
+                    }
+                }
+            }
+        }
+        // Smaller, with the frame in the size that was asked for.
+        let (l, out) = in_frame(run, dir, "small", detail_picture(600, 400), (600, 400), Frame { on: true, shape: 2, ink: .White }, Stamp {}, .Wide { px: 240 }, FileFormat { kind: 1 })
+        assert l.w == 240 && l.h == 300 && out.len() == 240u64 * 300 * 4 && spot_of(out, 240, 3, 3) == (255, 255, 255) && spot_of(out, 240, 120, 150) != (255, 255, 255)
+        Native.export_stop(1)
+    }
+}
+
+/// The box around all pixels that differ: left, top, right and bottom, past the last.
+priv fn changed(a: [u8], b: [u8], w: u32, h: u32) -> (u32, u32, u32, u32) {
+    let (l, t, r, d) = (w, h, 0u32, 0u32)
+    for y in 0..h {
+        for x in 0..w {
+            if spot_of(a, w, x, y) == spot_of(b, w, x, y) { continue }
+            l = std.num.min(l, x)
+            t = std.num.min(t, y)
+            r = std.num.max(r, x + 1)
+            d = std.num.max(d, y + 1)
+        }
+    }
+    (l, t, r, d)
+}
+
+test "a text is where it was put, inside the photo, also one too long for it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(981, 1)
+        assert wait_for(run).total == 1
+        let px = flat(90, 90, 90, 600, 400)
+        let png = FileFormat { kind: 1 }
+        let f = Frame { on: true, shape: SQUARE, ink: .Photo { role: 0 } }
+        let (_, bare) = in_frame(run, dir, "bare", px, (600, 400), f, Stamp {}, .Own, png)
+        for (i, text) in [(0u32, "© 2027 Zoë"), (1, "写真家 🦊"), (2, std.text.repeat("A long name ", 15))] {
+            for (x, y) in [(0.0f64, 0.0f64), (1.0, 1.0), (0.5, 1.0)] {
+                let m = Stamp { on: true, text: text.clone(), x, y, size: 10, strength: 100 }
+                let (l, with) = in_frame(run, dir, "t$i${x > 0.0}${x > 0.6}", px, (600, 400), f, m, .Own, png)
+                let (left, top, right, low) = changed(bare, with, l.w, l.h)
+                // 3% of 400 from the photo's edges.
+                assert left >= l.x + 12 && right <= l.x + 588 && top >= l.y + 12 && low <= l.y + 388 && right > left + 50
+                if i == 2 { assert right - left > 480 } else {
+                    assert low - top > 15 && low - top < 60
+                    if x == 0.0 { assert left < l.x + 22 && top < l.y + 32 }
+                    if x == 1.0 { assert right > l.x + 578 && low > l.y + 360 }
+                    if x == 0.5 { assert std.i64.abs((left + right).to_i64() - l.w.to_i64()) < 12 }
+                }
+            }
+        }
+        // White letters, and black ones half see-through.
+        let (_, white) = in_frame(run, dir, "white", px, (600, 400), Frame {}, Stamp { on: true, text: "██", strength: 100, size: 20 }, .Own, png)
+        let (_, black) = in_frame(run, dir, "black", px, (600, 400), Frame {}, Stamp { on: true, text: "██", strength: 50, size: 20, black: true }, .Own, png)
+        let (most, least) = (0u8, 255u8)
+        for i in 0..white.len() { if i % 4 != 3 {
+            most = std.num.max(most, white[i])
+            least = std.num.min(least, black[i])
+        } }
+        assert most == 255 && least == 45
+        Native.export_stop(1)
+    }
+}
+
+test "a picture as the watermark, and files that aren't one" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(982, 1)
+        assert wait_for(run).total == 1
+        let png = FileFormat { kind: 1 }
+        assert !in_frame(run, dir, "logo", flat(250, 20, 30, 300, 100), (300, 100), Frame {}, Stamp {}, .Own, png).1.is_empty()
+        let px = detail_picture(600, 400)
+        let m = Stamp { on: true, picture: true, file: "$dir/logo.png", x: 0.0, y: 1.0, size: 5, strength: 100 }
+        let (_, with) = in_frame(run, dir, "with", px, (600, 400), Frame {}, m, .Own, png)
+        // 5% of 400 is 20 for letters, so the picture is 40 high and 120 wide.
+        assert changed(px, with, 600, 400) == (12u32, 348u32, 132u32, 388u32)
+        assert spot_of(with, 600, 70, 370) == (250, 20, 30) && spot_of(with, 600, 11, 370) == spot_of(px, 600, 11, 370)
+
+        let whole = std.sys.Fs.read("$dir/with.png")?
+        std.sys.Fs.write("$dir/cut.png", whole[0..whole.len() / 2].to_vec())?
+        let photo = std.sys.Fs.read("mockups/assets/stock/lake.jpg")?
+        std.sys.Fs.write("$dir/cut.jpg", photo[0..photo.len() - 3000].to_vec())?
+        std.sys.Fs.write("$dir/text.png", std.bytes.of_str("not a picture"))?
+        std.sys.Fs.write("$dir/empty.png", [])?
+        std.sys.Fs.write("$dir/page.pdf", std.bytes.of_str("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 50 50]>>endobj\ntrailer<</Root 1 0 R>>"))?
+        std.sys.Fs.write("$dir/heavy.png", Vec.filled<u8>(20 * 1_048_576 + 1, 0))?
+        let wide = Native.image_put(flat(1, 2, 3, 13_000, 2), 13_000, 2)
+        let e = Edit.new()
+        Native.export_save(run, wide, e.recipe(e.geometry(13_000, 2, false), 0), e.curves(), 13_000, 2, std.bytes.of_str(dir), std.bytes.of_str("wide"), png)
+        assert wait_for(run).kind == EV_EXPORT_SAVED
+        let image = Native.image_put(px, 600, 400)
+        let recipe = e.recipe(e.geometry(600, 400, false), 0)
+        let turn: u32 = 0
+        for (name, why) in [("gone.png", 1u64), ("cut.png", 3), ("cut.jpg", 3), ("text.png", 3), ("empty.png", 3), ("page.pdf", 3), ("heavy.png", 2), ("wide.png", 2), ("", 3), ("logo.png", 0)] {
+            turn += 1
+            let bad = Stamp { file: "$dir/$name", ..m.clone() }
+            let l = laid((600, 400), Frame {}, .Own, 16_384)
+            Native.export_finish(finish_for(l, Frame {}, bad), std.bytes.of_str(bad.file))
+            // The preview says what is wrong, and shows the photo all the same.
+            Native.export_try(run, turn, image, recipe, e.curves(), 600, 400, png)
+            let got = next_proof(run)
+            while got.0 >= PROOF_COLOR && got.0 < PROOF_STAMP { got = next_proof(run) }
+            assert if why == 0 { got.0 == PROOF_STAMP && got.1 == 120 | (40u64 << 16) } else { got.0 == PROOF_NO_STAMP && got.1 == why }
+            while got.0 != PROOF_DONE {
+                got = next_proof(run)
+                Native.image_drop(got.2)
+            }
+            // A file isn't saved without it.
+            let copy = Native.image_put(px, 600, 400)
+            Native.export_save(run, copy, recipe, e.curves(), 600, 400, std.bytes.of_str(dir), std.bytes.of_str("n$turn"), png)
+            let ev = wait_for(run)
+            if why == 0 { assert ev.kind == EV_EXPORT_SAVED } else { assert ev.kind == EV_EXPORT_FAILED && ev.total == 8 && !std.sys.Fs.exists("$dir/n$turn.png")? }
+        }
+        // Gone in the middle of an export: what was read before still does.
+        std.sys.Fs.remove("$dir/logo.png")?
+        let (_, still) = in_frame(run, dir, "still", px, (600, 400), Frame {}, m, .Own, png)
+        assert still == with
+        Native.image_drop(image)
+        Native.export_stop(1)
+    }
+}
+
+test "the preview shows the file with its frame, and colors it again without drawing the photo again" {
+    provide { std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let run = Native.export_open(983, 0)
+        assert wait_for(run).total == 1
+        let px = detail_picture(300, 200)
+        let image = Native.image_put(px, 300, 200)
+        let e = Edit.new()
+        let colors: u64 = 0
+        for (i, ink) in [(0u32, FrameInk.White), (1, .Photo { role: 3 }), (2, .Black)] {
+            let f = Frame { on: true, ink }
+            let l = laid((300, 200), f, .Own, 16_384)
+            Native.export_finish(finish_for(l, f, Stamp {}), [])
+            Native.export_try(run, i + 1, image, e.recipe(e.geometry(300, 200, false), 0), e.curves(), l.pw, l.ph, FileFormat { kind: 1 })
+            let got = next_proof(run)
+            while got.0 >= PROOF_COLOR {
+                if got.0 < PROOF_STAMP { colors += 1 }
+                got = next_proof(run)
+            }
+            assert got.0 == PROOF_DRAWN && got.1 == l.w.to_u64() | (l.h.to_u64() << 16)
+            let plain = e.recipe(e.geometry(l.w, l.h, false), 0)
+            let before = develop(got.2, plain, e.curves(), l.w, l.h, Tile { w: l.w, h: l.h })
+            Native.image_drop(got.2)
+            got = next_proof(run)
+            let after = develop(got.2, plain, e.curves(), l.w, l.h, Tile { w: l.w, h: l.h })
+            Native.image_drop(got.2)
+            assert got.0 == PNG && before == after
+            let want = match ink { .White => 0xffffffu32, .Black => 0u32, _ => colors_of(px, 300, 200, 1200)[3] }
+            let (r, g, b) = spot_of(after, l.w, 2, 2)
+            assert r.to_u32() << 16 | g.to_u32() << 8 | b.to_u32() == want
+            while got.0 != PROOF_DONE { got = next_proof(run) }
+        }
+        // Once, with the photo.
+        assert colors == 5
+        Native.export_finish(Finish {}, [])
+        Native.image_drop(image)
+        Native.export_stop(1)
+    }
+}
+
+test "in an HDR file the photo shines, its frame and watermark don't" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(984, 1)
+        assert wait_for(run).total == 1
+        let e = Edit.new()
+        let f = Frame { on: true, shape: AS_PHOTO, width: 9 }
+        let m = Stamp { on: true, text: "█████", x: 1.0, y: 0.5, size: 20, strength: 100 }
+        let l = laid((384, 256), f, .Own, 16_384)
+        let image = Native.image_file(std.bytes.of_str("fixtures/raw/steps.dng"), 4096, 0)
+        Native.export_finish(finish_for(l, f, m), std.bytes.of_str(m.text))
+        Native.export_save(run, image, e.recipe(e.geometry(384, 256, false), 0), e.curves(), l.pw, l.ph, std.bytes.of_str(dir), std.bytes.of_str("hdr"), FileFormat { hdr: 1, quality: 1.0 })
+        Native.export_finish(Finish {}, [])
+        assert wait_for(run).kind == EV_EXPORT_SAVED
+        let back = Native.image_file(std.bytes.of_str("$dir/hdr.jpg"), 4096, 0)
+        assert back != 0 && Native.image_hdr(back) == 1
+        Native.image_drop(back)
+        // The gain map is a JPEG of its own after the picture: gray for how bright, half the size.
+        let file = std.sys.Fs.read("$dir/hdr.jpg")?
+        let at: u64 = 0
+        for i in 1..file.len() - 2 { if file[i] == 0xff && file[i + 1] == 0xd8 && file[i + 2] == 0xff { at = i } }
+        assert at > 0
+        std.sys.Fs.write("$dir/map.jpg", file[at..file.len()].to_vec())?
+        let (mw, mh) = ((l.w + 1) / 2, (l.h + 1) / 2)
+        let map = opened("$dir/map.jpg", mw, mh)
+        // The right end of the test file is far brighter than white.
+        assert spot_of(map, mw, (l.x + 372) / 2, (l.y + 30) / 2).0 > 25
+        // Nothing of that on the frame, right beside it too, nor on the watermark.
+        for (x, y) in [(l.x + 384 + 2, l.y + 30), (l.x + 384 + 9, l.y + 30), (l.w - 2, 100), (l.x + 372, 2), (l.x + 372, l.y - 3), (l.x + 360, l.y + 128), (2, 2)] {
+            assert spot_of(map, mw, x / 2, y / 2).0 <= 4
+        }
+        Native.export_stop(1)
+    }
+}

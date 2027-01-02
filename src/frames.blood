@@ -1,0 +1,383 @@
+/// Frames and watermarks of exported files: what is chosen, how large everything gets, and the pixels. Neither is part of a
+/// photo's edit. `native/marks.m` draws the watermark by itself and calls the functions at the end with the finished photo.
+namespace phos
+
+/// The shapes of a framed file, and width and height of each; 0 for the photo's own shape.
+pub const FRAME_SHAPES: [str; 5] = ["As photo", "Square", "4:5", "9:16", "2:1"]
+pub const FRAME_RATIOS: [(u32, u32); 5] = [(0, 0), (1, 1), (4, 5), (9, 16), (2, 1)]
+pub const AS_PHOTO: u64 = 0
+pub const SQUARE: u64 = 1
+
+pub const FRAME_MAX: u32 = 30
+pub const MARK_MIN: u32 = 2
+pub const MARK_MAX: u32 = 20
+pub const STRENGTH_MIN: u32 = 10
+
+/// The colors taken from a photo, in the order of `colors_of`.
+pub const ROLES: [str; 5] = ["Darkest", "Dark", "Main", "Accent", "Lightest"]
+
+@derive(Copy, Eq, Show)
+pub enum FrameInk { White, Black, Photo { role: u64 }, Own }
+
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub on: bool = false
+    /// Which of `FRAME_SHAPES`.
+    pub shape: u64 = 1
+    /// Percent of the photo's shorter side.
+    pub width: u32 = 6
+    pub ink: FrameInk = .White
+    /// The user's own color, for `.Own`.
+    pub own: u32 = 0xc9b79c
+}
+
+@derive(Eq)
+pub struct Stamp {
+    pub on: bool = false
+    pub picture: bool = false
+    pub text: str = ""
+    /// The picture's path, or empty.
+    pub file: str = ""
+    /// 0 at the left and top of the photo, 1 at the right and bottom.
+    pub x: f64 = 1.0
+    pub y: f64 = 1.0
+    /// Of the letters, as percent of the photo's shorter side. A picture is twice as high.
+    pub size: u32 = 4
+    /// Percent.
+    pub strength: u32 = 80
+    pub black: bool = false
+}
+
+/// Files always have the same shape, so a width means one for several photos too.
+pub fn Frame.fixed(f: Frame) -> bool { f.on && f.shape != AS_PHOTO }
+/// What is drawn: the text, or the path of the picture. Empty when there is nothing to draw.
+pub fn Stamp.what(m: Stamp) -> str { if !m.on { "" } else if m.picture { m.file.clone() } else { std.text.trim(m.text) } }
+
+/// The longest watermark text, in bytes.
+pub const MARK_TEXT_MAX: u64 = 200
+
+/// A file's size in pixels, that of the photo in it, and where the photo is.
+@derive(Copy, Eq, Show)
+pub struct Laid { pub w: u32, pub h: u32, pub pw: u32, pub ph: u32, pub x: u32 = 0, pub y: u32 = 0 }
+
+/// `span` is the size of the whole file. The frame grows around the photo, which is never cropped and never made larger, and the
+/// file is never longer than `most`.
+pub fn laid(own: (u32, u32), f: Frame, span: Span, most: u32) -> Laid {
+    if !f.on {
+        let (w, h) = fitted(own, span)
+        return Laid { w, h, pw: w, ph: h }
+    }
+    let side = (std.num.min(own.0, own.1) * f.width + 50) / 100
+    let fw = (own.0 + side * 2).to_u64()
+    let fh = (own.1 + side * 2).to_u64()
+    let (a, b) = (FRAME_RATIOS[f.shape].0.to_u64(), FRAME_RATIOS[f.shape].1.to_u64())
+    if a > 0 { if fw * b < fh * a { fw = (fh * a + b / 2) / b } else { fh = (fw * b + a / 2) / a } }
+    let full = (fw.to_u32(), fh.to_u32())
+    let asked = fitted(full, span)
+    let (w, h) = if std.num.max(asked.0, asked.1) > most { fitted(full, .Long { px: most }) } else { asked }
+    let pw = follows(own.0, full.0, w)
+    let ph = follows(own.1, full.1, h)
+    if f.shape == AS_PHOTO {
+        // The same number of pixels on every side.
+        let edge = (side.to_u64() * w.to_u64() * 2 + fw) / (fw * 2)
+        pw = std.num.max(w.to_i64() - edge.to_i64() * 2, 1).to_u32()
+        ph = std.num.max(h.to_i64() - edge.to_i64() * 2, 1).to_u32()
+    }
+    pw = std.num.min(pw, std.num.min(w, own.0))
+    ph = std.num.min(ph, std.num.min(h, own.1))
+    Laid { w, h, pw, ph, x: (w - pw) / 2, y: (h - ph) / 2 }
+}
+
+/// What is put around and on a drawn photo, `sl_finish` in C; `w` is 0 for nothing at all.
+@repr(C) @derive(Copy, Eq)
+pub struct Finish {
+    /// The file's size, and where the photo is in it.
+    pub w: u32 = 0, pub h: u32 = 0, pub x: u32 = 0, pub y: u32 = 0
+    /// The frame's color: 0 for `rgb`, or 1 more than a number of `ROLES`.
+    pub ink: u32 = 0, pub rgb: u32 = 0
+    /// The watermark: 1 a text, 2 a picture. `strength` is percent.
+    pub mark: u32 = 0, pub black: u32 = 0, pub strength: u32 = 0
+    /// The part of the photo it can be in, `edge` from each side.
+    pub edge: u32 = 0, pub room_w: u32 = 0, pub room_h: u32 = 0
+    /// How large the letters or how high the picture are to be, in pixels, and where it is from 0 to 1.
+    pub tall: f32 = 0.0, pub across: f32 = 0.0, pub down: f32 = 0.0
+}
+
+pub fn finish_for(l: Laid, f: Frame, m: Stamp) -> Finish {
+    let framed = l.w != l.pw || l.h != l.ph
+    let marked = !m.what().is_empty()
+    if !framed && !marked { return Finish {} }
+    let ink: u32 = if f.ink is .Photo { role } { role.to_u32() + 1 } else { 0 }
+    let rgb: u32 = match f.ink { .White => 0xffffff, .Own => f.own, _ => 0 }
+    let out = Finish { w: l.w, h: l.h, x: l.x, y: l.y, ink, rgb }
+    if !marked { return out }
+    let short = std.num.min(l.pw, l.ph)
+    let edge = (short * 3 + 50) / 100
+    let tall = short.to_f32() * m.size.to_f32() / 100.0 * (if m.picture { 2.0 } else { 1.0 })
+    Finish { mark: if m.picture { 2 } else { 1 }, black: if m.black { 1 } else { 0 }, strength: m.strength, edge, room_w: std.num.max(l.pw - edge * 2, 1), room_h: std.num.max(l.ph - edge * 2, 1)
+        tall: std.num.max(tall, 1.0), across: m.x.to_f32(), down: m.y.to_f32(), ..out }
+}
+
+/// Where a watermark of `mw` by `mh` pixels is in the file.
+pub fn Finish.mark_at(f: Finish, mw: u32, mh: u32) -> (u32, u32) {
+    (f.x + f.edge + in_room(f.room_w, mw, f.across), f.y + f.edge + in_room(f.room_h, mh, f.down))
+}
+priv fn in_room(room: u32, size: u32, part: f32) -> u32 { if size >= room { 0 } else { std.f32.round((room - size).to_f32() * std.num.clamp(part, 0.0, 1.0)).to_u32() } }
+
+// ---- remembering ----
+
+pub fn Frame.to_text(f: Frame) -> str {
+    let ink = match f.ink { .White => "white", .Black => "black", .Own => "own", .Photo { role } => "photo$role" }
+    "${if f.on { "on" } else { "off" }} ${f.shape} ${f.width} $ink ${hex(f.own)}"
+}
+
+/// What isn't there or makes no sense stays as it is at first.
+pub fn frame_from(text: str) -> Frame {
+    let out = Frame {}
+    let p = std.text.split(text, " ")
+    if p.len() != 5 { return out }
+    out.on = p[0] == "on"
+    out.shape = std.num.min(std.num.parse_u64(p[1]) ?? out.shape, FRAME_SHAPES.len() - 1)
+    out.width = std.num.min(std.num.parse_u32(p[2]) ?? out.width, FRAME_MAX)
+    out.ink = match p[3] { "black" => .Black, "own" => .Own, _ => .White }
+    for role in 0..ROLES.len() { if p[3] == "photo$role" { out.ink = .Photo { role } } }
+    out.own = from_hex(p[4]) ?? out.own
+    out
+}
+
+/// Everything but the text and the path, which are kept by themselves.
+pub fn Stamp.to_text(m: Stamp) -> str {
+    "${if m.on { "on" } else { "off" }} ${if m.picture { "picture" } else { "text" }} ${std.f64.round(m.x * 1000.0).to_u32()} ${std.f64.round(m.y * 1000.0).to_u32()} ${m.size} ${m.strength} ${if m.black { "black" } else { "white" }}"
+}
+
+pub fn stamp_from(how: str, move text: str, move file: str) -> Stamp {
+    let out = Stamp { text, file }
+    let p = std.text.split(how, " ")
+    if p.len() != 7 { return out }
+    out.on = p[0] == "on"
+    out.picture = p[1] == "picture"
+    out.x = thousandths(p[2])
+    out.y = thousandths(p[3])
+    out.size = std.num.clamp(std.num.parse_u32(p[4]) ?? out.size, MARK_MIN, MARK_MAX)
+    out.strength = std.num.clamp(std.num.parse_u32(p[5]) ?? out.strength, STRENGTH_MIN, 100)
+    out.black = p[6] == "black"
+    out
+}
+
+priv fn thousandths(s: str) -> f64 { std.num.min(std.num.parse_u32(s) ?? 1000, 1000).to_f64() / 1000.0 }
+
+// ---- colors ----
+
+/// "c9b79c"
+pub fn hex(rgb: u32) -> str {
+    let out = ""
+    std.text.push_hex_u64(mut out, rgb.to_u64(), 6)
+    out
+}
+
+/// A color as people type it, with or without "#".
+pub fn from_hex(text: str) -> Option<u32> {
+    let s = std.text.trim(text)
+    if s.starts_with("#") { s = "${s[1..s.len()]}" }
+    if s.len() != 6 { return .None }
+    let out: u32 = 0
+    for c in std.bytes.of_str(std.text.lower(s)).view_of() {
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        out = out * 16 + d.to_u32()
+    }
+    .Some(out)
+}
+
+/// A color by hue, 0 to 360, saturation and brightness, 0 to 100.
+@derive(Copy, Eq, Show)
+pub struct Hue { pub h: f64, pub s: f64, pub v: f64 }
+
+pub fn hue_from(rgb: u32) -> Hue {
+    let (r, g, b) = (((rgb >> 16) & 255).to_f64(), ((rgb >> 8) & 255).to_f64(), (rgb & 255).to_f64())
+    let top = std.f64.max(r, std.f64.max(g, b))
+    let d = top - std.f64.min(r, std.f64.min(g, b))
+    let h = if d == 0.0 { 0.0 } else if top == r { (g - b) / d } else if top == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    Hue { h: (if h < 0.0 { h + 6.0 } else { h }) * 60.0, s: if top == 0.0 { 0.0 } else { d / top * 100.0 }, v: top / 2.55 }
+}
+
+pub fn Hue.rgb(c: Hue) -> u32 {
+    let out: u32 = 0
+    for n in [5.0f64, 3.0, 1.0] {
+        let k = n + c.h / 60.0
+        if k >= 6.0 { k -= 6.0 }
+        let low = std.f64.clamp(std.f64.min(k, 4.0 - k), 0.0, 1.0)
+        out = out * 256 + std.f64.clamp(std.f64.round(c.v * 2.55 * (1.0 - c.s / 100.0 * low)), 0.0, 255.0).to_u32()
+    }
+    out
+}
+
+/// How many points across and down are looked at for `colors_of`.
+priv const LOOKS: u64 = 128
+
+@derive(Copy)
+priv struct Heap { n: u64 = 0, r: u64 = 0, g: u64 = 0, b: u64 = 0 }
+
+priv fn Heap.add(mut a: Heap, b: Heap) {
+    a.n += b.n
+    a.r += b.r
+    a.g += b.g
+    a.b += b.b
+}
+priv fn Heap.mean(a: Heap) -> (u64, u64, u64) { if a.n == 0 { (0, 0, 0) } else { ((a.r + a.n / 2) / a.n, (a.g + a.n / 2) / a.n, (a.b + a.n / 2) / a.n) } }
+priv fn Heap.rgb(a: Heap) -> u32 {
+    let (r, g, b) = a.mean()
+    (r << 16 | g << 8 | b).to_u32()
+}
+
+/// What lies between two percents of all points, by brightness.
+priv fn between(light: [Heap], from: u64, to: u64) -> Heap {
+    let all: u64 = 0
+    for k in light { all += k.n }
+    let out = Heap {}
+    let seen: u64 = 0
+    for k in light {
+        if k.n > 0 && (seen + k.n) * 100 > from * all && seen * 100 < to * all { out.add(k) }
+        seen += k.n
+    }
+    out
+}
+
+/// The photo's colors, one for each of `ROLES`: its darkest and lightest parts, the color most of it has, and the liveliest one.
+pub fn colors_of(px: [u8], w: u32, h: u32, stride: u64) -> [u32; 5] {
+    let light = Vec.filled<Heap>(256, Heap {})
+    let kinds = Vec.filled<Heap>(512, Heap {})
+    let across = std.num.min(w.to_u64(), LOOKS)
+    let down = std.num.min(h.to_u64(), LOOKS)
+    for j in 0..down {
+        let row = (j * 2 + 1) * h.to_u64() / (down * 2) * stride
+        for i in 0..across {
+            let at = row + (i * 2 + 1) * w.to_u64() / (across * 2) * 4
+            let (r, g, b) = (px[at].to_u64(), px[at + 1].to_u64(), px[at + 2].to_u64())
+            let one = Heap { n: 1, r, g, b }
+            light[(r * 54 + g * 183 + b * 19) / 256].add(one)
+            kinds[r / 32 * 64 + g / 32 * 8 + b / 32].add(one)
+        }
+    }
+    let all = across * down
+    let main = Heap {}
+    let accent = Heap {}
+    let best = 0.0f64
+    for k in kinds {
+        if k.n == 0 { continue }
+        let (r, g, b) = k.mean()
+        let top = std.num.max(r, std.num.max(g, b))
+        let gap = (top - std.num.min(r, std.num.min(g, b))).to_f64()
+        if k.n > main.n && top > 30 && top - gap.to_u64() < 235 { main = k }
+        // A few stray points don't count.
+        let worth = gap * gap * std.f64.sqrt(k.n.to_f64())
+        if k.n * 300 >= all && worth > best {
+            best = worth
+            accent = k
+        }
+    }
+    if main.n == 0 { main = between(light, 0, 100) }
+    if accent.n == 0 { accent = main }
+    [between(light, 0, 4).rgb(), between(light, 12, 30).rgb(), main.rgb(), accent.rgb(), between(light, 96, 100).rgb()]
+}
+
+// ---- pixels ----
+
+/// Copies `n` bytes.
+priv fn put(from: [u8], at: u64, mut out: [u8], to: u64, n: u64) {
+    let i: u64 = 0
+    while i + 16 <= n {
+        std.simd.u8x16.store(std.simd.u8x16.load(from, at + i), mut out, to + i)
+        i += 16
+    }
+    while i < n {
+        out[to + i] = from[at + i]
+        i += 1
+    }
+}
+
+/// `out` gets `f.w` by `f.h` pixels: the frame with the photo `px`, `pw` by `ph`, in it, and the watermark on that.
+/// The watermark's own colors have been multiplied with how solid they are.
+pub fn finish(px: [u8], stride: u64, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) {
+    let rgb = if f.ink == 0 { f.rgb } else { colors_of(px, pw, ph, stride)[(f.ink - 1).to_u64()] }
+    let row = f.w.to_u64() * 4
+    let inner = pw.to_u64() * 4
+    let left = f.x.to_u64() * 4
+    let edge = Vec.filled<u8>(row, 255)
+    for i in 0..f.w.to_u64() {
+        edge[i * 4] = (rgb >> 16 & 255).to_u8()
+        edge[i * 4 + 1] = (rgb >> 8 & 255).to_u8()
+        edge[i * 4 + 2] = (rgb & 255).to_u8()
+    }
+    for y in 0..f.h {
+        let at = y.to_u64() * row
+        if y < f.y || y >= f.y + ph {
+            put(edge, 0, mut out, at, row)
+            continue
+        }
+        put(edge, 0, mut out, at, left)
+        put(px, (y - f.y).to_u64() * stride, mut out, at + left, inner)
+        put(edge, 0, mut out, at + left + inner, row - left - inner)
+    }
+    if mw == 0 || mh == 0 { return }
+    let (mx, my) = f.mark_at(mw, mh)
+    let t = f.strength
+    for y in 0..std.num.min(mh, f.h - my) {
+        for x in 0..std.num.min(mw, f.w - mx) {
+            let m = (y.to_u64() * mw.to_u64() + x.to_u64()) * 4
+            let a = mark[m + 3].to_u32()
+            if a == 0 { continue }
+            let to = (my + y).to_u64() * row + (mx + x).to_u64() * 4
+            for c in 0u64..3 { out[to + c] = std.num.min((mark[m + c].to_u32() * t * 255 + out[to + c].to_u32() * (25_500 - a * t) + 12_750) / 25_500, 255).to_u8() }
+        }
+    }
+}
+
+/// The same for how much brighter than white the photo is, a picture of half the size. The frame isn't, and nor is the watermark.
+pub fn finish_stops(px: [u8], sw: u32, sh: u32, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) {
+    let w = ((f.w + 1) / 2).to_u64()
+    let h = ((f.h + 1) / 2).to_u64()
+    let (sx, sy) = (sw.to_u64(), sh.to_u64())
+    let (left, top) = (f.x.to_u64(), f.y.to_u64())
+    for y in 0..h {
+        for x in 0..w {
+            let to = (y * w + x) * 4
+            let v: u64 = 0
+            // A point that is partly frame stays dark, or the frame would shine at its edge.
+            if x * 2 >= left && y * 2 >= top && std.num.min(x * 2 + 1, f.w.to_u64() - 1) < left + pw.to_u64() && std.num.min(y * 2 + 1, f.h.to_u64() - 1) < top + ph.to_u64() {
+                // Between two points of the photo's when it starts at an odd pixel.
+                let (i, j) = ((x * 2 - left) / 2, (y * 2 - top) / 2)
+                let (i2, j2) = (std.num.min((x * 2 - left + 1) / 2, sx - 1), std.num.min((y * 2 - top + 1) / 2, sy - 1))
+                v = (px[(j * sx + i) * 4].to_u64() + px[(j * sx + i2) * 4].to_u64() + px[(j2 * sx + i) * 4].to_u64() + px[(j2 * sx + i2) * 4].to_u64() + 2) / 4
+            }
+            for c in 0u64..3 { out[to + c] = v.to_u8() }
+            out[to + 3] = 255
+        }
+    }
+    if mw == 0 || mh == 0 { return }
+    let (mx, my) = f.mark_at(mw, mh)
+    for y in (my / 2).to_u64()..std.num.min(((my + mh + 1) / 2).to_u64(), h) {
+        for x in (mx / 2).to_u64()..std.num.min(((mx + mw + 1) / 2).to_u64(), w) {
+            let solid: u64 = 0
+            for (i, j) in [(x * 2, y * 2), (x * 2 + 1, y * 2), (x * 2, y * 2 + 1), (x * 2 + 1, y * 2 + 1)] {
+                if i < mx.to_u64() || j < my.to_u64() || i >= (mx + mw).to_u64() || j >= (my + mh).to_u64() { continue }
+                solid += mark[((j - my.to_u64()) * mw.to_u64() + i - mx.to_u64()) * 4 + 3].to_u64()
+            }
+            let to = (y * w + x) * 4
+            let v = (out[to].to_u64() * (102_000 - solid * f.strength.to_u64()) / 102_000).to_u8()
+            for c in 0u64..3 { out[to + c] = v }
+        }
+    }
+}
+
+/// The three for `native/marks.m`.
+@export("phos_finish")
+pub fn finish_picture(px: [u8], stride: u64, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) { finish(px, stride, pw, ph, mark, mw, mh, f, mut out) }
+
+@export("phos_finish_stops")
+pub fn finish_light(px: [u8], sw: u32, sh: u32, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) { finish_stops(px, sw, sh, pw, ph, mark, mw, mh, f, mut out) }
+
+@export("phos_colors")
+pub fn picture_colors(px: [u8], w: u32, h: u32, stride: u64, mut out: [u32]) {
+    let found = colors_of(px, w, h, stride)
+    for i in 0u64..5 { out[i] = found[i] }
+}

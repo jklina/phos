@@ -46,7 +46,7 @@ enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCE
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
 
-enum { SL_NO_PHOTO = 1, SL_NO_ORIGINAL = 2, SL_NO_PICTURE = 3, SL_NO_SPACE = 4, SL_NO_PERMISSION = 5, SL_NO_FOLDER = 6, SL_NO_WRITE = 7 };
+enum { SL_NO_PHOTO = 1, SL_NO_ORIGINAL = 2, SL_NO_PICTURE = 3, SL_NO_SPACE = 4, SL_NO_PERMISSION = 5, SL_NO_FOLDER = 6, SL_NO_WRITE = 7, SL_NO_MARK = 8 };
 
 typedef struct { uint32_t kind, status; uint64_t count, total; } sl_event;
 
@@ -215,7 +215,9 @@ void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees
 // One photo at a time: open it, then save it when it is ready. Files are only ever added.
 
 enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_HEIF = 4, SL_TIFF = 5, SL_FORMATS = 6,
-       SL_PROOF_DRAWN = 16, SL_PROOF_DONE = 17, SL_PROOF_FAILED = 18 };
+       SL_PROOF_DRAWN = 16, SL_PROOF_DONE = 17, SL_PROOF_FAILED = 18,
+       SL_PROOF_COLOR = 19 /* and the four after it */, SL_PROOF_MARK = 24, SL_PROOF_NO_MARK = 25 };
+enum { SL_MARK_GONE = 1, SL_MARK_LARGE = 2, SL_MARK_BROKEN = 3 };  // what is wrong with the picture of a watermark
 // quality: 0-1, not for PNG and TIFF. lossless: only for WebP and JPEG XL.
 typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_format;  // hdr 1: with what is brighter than white, in a JPEG
 
@@ -228,6 +230,10 @@ uint32_t sl_export_file(const uint8_t *path, uint64_t len, int32_t lat, int32_t 
 // What files saved from now on say besides the date: a copyright, "" for none, and with place 1 where the photo was taken.
 // The preview's files leave it out: it's a few bytes, and needn't be made again while the user types.
 void     sl_export_about(const uint8_t *copyright, uint64_t len, uint32_t place);
+// What is put around and on pictures saved and shown from now on, all in pixels; w is 0 for nothing. src/frames.blood says
+// what each is. text is the watermark's, or the path of its picture.
+typedef struct { uint32_t w, h, x, y, ink, rgb, mark, black, strength, edge, room_w, room_h; float tall, across, down; } sl_finish;
+void     sl_export_finish(const sl_finish *how, const uint8_t *text, uint64_t len);
 // Draws the image as w by h pixels and saves it as "stem.jpg" in dir, with the ending of its format, or
 // "stem 2.jpg" and so on when that exists. Takes the image.
 void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
@@ -236,6 +242,8 @@ void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const 
 // Makes the files without saving them, and leaves the image alone. In SL_EV_PROOF, what is SL_PROOF_DRAWN with the
 // picture as drawn, and its size as width plus height * 2^16; then the format, with the bytes of its file, 0 when it
 // couldn't be made; the first is the one asked for, and has the file as it looks when opened. Then SL_PROOF_DONE.
+// Before all that SL_PROOF_COLOR and on with the photo's colors, and SL_PROOF_MARK with the watermark's size in the same way,
+// or SL_PROOF_NO_MARK with one of SL_MARK_*: the picture is then shown without it, but a file isn't saved.
 // A new call takes the place of the last one, whose events may still come.
 void     sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                        uint32_t w, uint32_t h, const sl_format *format);
