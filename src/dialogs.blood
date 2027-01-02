@@ -388,7 +388,7 @@ priv fn updates(s: State, mut v: ui.View<Msg>) {
 
 priv fn shortcuts(mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
-    let rows: [(str, str); 23] = [
+    let rows: [(str, str); 25] = [
         ("G / E / D", "Library, Edit, Presets")
         ("Arrow keys", "Move between photos")
         ("⇧ and arrow keys", "Library: select more photos")
@@ -399,6 +399,8 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("Q", "Repair. [ ] brush size, T tries again")
         ("\\", "Show the original")
         ("W / J", "Edit: pick a gray, mark clipping")
+        ("M / ⌥1 to ⌥9", "Edit: add a mask, choose one")
+        ("S / N / H / ⌫", "Mask: show, invert, hide, delete")
         ("⌘Z / ⇧⌘Z", "Undo, redo")
         ("⌘C / ⌘V", "Copy and paste edits")
         ("⇧⌘V", "Paste some edits")

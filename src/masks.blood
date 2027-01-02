@@ -1,0 +1,299 @@
+/// Masks: parts of a photo with adjustments of their own. What they are, how they are saved, and what the shader gets.
+/// Formulas: `docs/image-pipeline.md`. The Edit screen's side is in `masking.blood` and `masks_view.blood`.
+namespace phos
+
+/// Most masks a photo can have. The shader and `sl_recipe` in `native/phos.h` have room for as many.
+pub const MASKS_MOST: u64 = 8
+
+/// The settings a mask has of its own, in the order of `MaskArgs.set`. They are added to those of the whole photo.
+pub const MASK_SETS: [u64; 6] = [EXPOSURE, CONTRAST, HIGHLIGHTS, SHADOWS, TEMP, SATURATION]
+
+/// What a mask goes by. The shader knows them by this order.
+@derive(Copy, Eq, Show)
+pub enum MaskKind { Linear, Radial, Depth, Color, Light }
+
+pub const MASK_KINDS: [MaskKind; 5] = [.Linear, .Radial, .Depth, .Color, .Light]
+
+priv fn MaskKind.number(k: MaskKind) -> u32 { match k { .Linear => 0, .Radial => 1, .Depth => 2, .Color => 3, .Light => 4 } }
+
+pub fn MaskKind.title(k: MaskKind) -> str { match k { .Linear => "Linear", .Radial => "Radial", .Depth => "Depth", .Color => "Color", .Light => "Brightness" } }
+
+/// How a kind is saved.
+pub fn MaskKind.key(k: MaskKind) -> str { std.text.lower(k.title()) }
+
+/// Whether it has a place on the photo that can be moved.
+pub fn MaskKind.placed(k: MaskKind) -> bool { k is .Linear | .Radial }
+
+/// A mask. It belongs to one photo, like its crop, and lies on the photo as it was before turning and cropping.
+@derive(Eq, Show)
+pub struct Mask {
+    /// Its number among the masks of this edit, from 1. It stays the same when others go.
+    pub id: u32 = 0
+    pub kind: MaskKind = .Linear
+    pub name: str = ""
+    pub on: bool = true
+    pub inverted: bool = false
+    /// Its middle, 0-1 across and down. For Depth, Color and Light the spot it was taken from.
+    pub x: f64 = 0.5
+    pub y: f64 = 0.5
+    /// Degrees clockwise. At 0 a linear one is full above its middle.
+    pub angle: f64 = 0.0
+    /// How far a radial one reaches from its middle, each way, in long edges of the photo.
+    pub w: f64 = 0.3
+    pub h: f64 = 0.2
+    /// How soft its edge is. For a linear one half the width of that edge, in percent of the long edge.
+    pub feather: f64 = 50.0
+    /// The distances it acts at, 0 for the nearest thing and 100 for the farthest.
+    pub near: f64 = 0.0
+    pub far: f64 = 100.0
+    /// The color it is about, 0-1, and how far from that others may be.
+    pub color: [f64; 3] = [0.5, 0.5, 0.5]
+    pub reach: f64 = 35.0
+    /// The brightness it is about, from and to, 0-100.
+    pub low: f64 = 0.0
+    pub high: f64 = 100.0
+    /// Its adjustments, as `MASK_SETS`.
+    pub set: [f64; 6] = [0.0; 6]
+}
+
+pub fn Mask.new(kind: MaskKind) -> Mask {
+    Mask { kind, name: kind.title(), feather: match kind { .Linear | .Depth => 20.0, .Light => 40.0, _ => 50.0 } }
+}
+
+/// The softness of the limits of Only at this distance, which has no slider for it.
+priv const LIMIT_SOFT: f64 = 20.0
+/// The longest name.
+pub const MASK_NAME_MOST: u64 = 40
+/// The sizes a radial mask can have, in long edges.
+pub const OVAL_MIN: f64 = 0.01
+pub const OVAL_MAX: f64 = 2.0
+
+pub fn Mask.feather_min(m: Mask) -> f64 { if m.kind is .Linear { 1.0 } else { 0.0 } }
+pub fn Mask.feather_max(m: Mask) -> f64 { if m.kind is .Linear { 80.0 } else { 100.0 } }
+
+/// `v` held to a range and rounded to one in `steps`; `other` when it is no number.
+priv fn kept(v: f64, lo: f64, hi: f64, steps: f64, other: f64) -> f64 {
+    if !std.f64.is_finite(v) { return other }
+    let out = std.f64.clamp(std.f64.round(v * steps) / steps, lo, hi)
+    if out == 0.0 { 0.0 } else { out }  // never -0, which is saved differently
+}
+
+/// One line of a name, without what can't be shown.
+pub fn mask_name(text: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == MASK_NAME_MOST { break }
+        if c < 32 || c == 127 { continue }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// The mask with everything in its range, whatever it was made from.
+pub fn Mask.held(m: Mask) -> Mask {
+    let out = m.clone()
+    let plain = Mask.new(m.kind)
+    out.name = mask_name(m.name)
+    out.x = kept(m.x, -1.0, 2.0, 100000.0, 0.5)
+    out.y = kept(m.y, -1.0, 2.0, 100000.0, 0.5)
+    let a = if std.f64.is_finite(m.angle) && std.f64.abs(m.angle) < 1000000.0 { m.angle } else { 0.0 }
+    a -= 360.0 * std.f64.round(a / 360.0)
+    out.angle = kept(a, -180.0, 180.0, 100.0, 0.0)
+    out.w = kept(m.w, OVAL_MIN, OVAL_MAX, 100000.0, plain.w)
+    out.h = kept(m.h, OVAL_MIN, OVAL_MAX, 100000.0, plain.h)
+    out.feather = kept(m.feather, m.feather_min(), m.feather_max(), 100.0, plain.feather)
+    out.near = kept(std.f64.min(m.near, m.far), 0.0, 100.0, 100.0, 0.0)
+    out.far = kept(std.f64.max(m.near, m.far), 0.0, 100.0, 100.0, 100.0)
+    for c in 0u64..3 { out.color[c] = kept(m.color[c], 0.0, 1.0, 1000.0, 0.5) }
+    out.reach = kept(m.reach, 0.0, 100.0, 100.0, plain.reach)
+    out.low = kept(std.f64.min(m.low, m.high), 0.0, 100.0, 100.0, 0.0)
+    out.high = kept(std.f64.max(m.low, m.high), 0.0, 100.0, 100.0, 100.0)
+    for i in 0..MASK_SETS.len() { out.set[i] = kept(m.set[i], setting_min(MASK_SETS[i]), setting_max(MASK_SETS[i]), 100.0, 0.0) }
+    out
+}
+
+/// Whether it takes a depth map. Without one it does nothing.
+pub fn Mask.deep(m: Mask) -> bool { m.kind is .Depth || m.near > 0.0 || m.far < 100.0 }
+
+/// Whether it changes the picture, as far as can be told without looking at it.
+pub fn Mask.acts(m: Mask) -> bool {
+    if !m.on { return false }
+    for v in m.set { if v != 0.0 { return true } }
+    false
+}
+
+pub fn Edit.mask(e: Edit, id: u32) -> Option<u64> {
+    for i in 0..e.masks.len() { if e.masks[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A number no mask of `e` has.
+pub fn Edit.mask_id(e: Edit) -> u32 {
+    let id: u32 = 1
+    while e.mask(id) is .Some(_) { id += 1 }
+    id
+}
+
+/// "Linear", then "Linear 2": the first such name that isn't taken.
+pub fn Edit.mask_title(e: Edit, kind: MaskKind) -> str {
+    let n: u64 = 1
+    while true {
+        let name = if n == 1 { kind.title() } else { "${kind.title()} $n" }
+        if !(e.masks.any { m => m.name == name }) { return name }
+        n += 1
+    }
+    kind.title()
+}
+
+// ---- for the shader ----
+
+/// A mask as the shader reads it, `sl_mask` in C. Everything 0-1 but the exposure.
+@repr(C) @derive(Copy)
+pub struct MaskArgs {
+    pub kind: u32 = 0
+    pub inverted: u32 = 0
+    pub deep: u32 = 0
+    pub at: [f32; 2] = [0.0; 2]
+    /// Cosine and sine of the angle.
+    pub turn: [f32; 2] = [0.0; 2]
+    pub size: [f32; 2] = [0.0; 2]
+    pub feather: f32 = 0.0
+    pub near: f32 = 0.0
+    pub far: f32 = 0.0
+    pub soft: f32 = 0.0
+    pub color: [f32; 3] = [0.0; 3]
+    pub reach: f32 = 0.0
+    pub low: f32 = 0.0
+    pub high: f32 = 0.0
+    pub set: [f32; 6] = [0.0; 6]
+}
+
+priv fn hundredth(percent: f64) -> f32 { (percent / 100.0).to_f32() }
+
+pub fn Mask.args(m: Mask) -> MaskArgs {
+    let a = m.angle * std.f64.PI / 180.0
+    let out = MaskArgs {
+        kind: m.kind.number(), inverted: if m.inverted { 1 } else { 0 }, deep: if m.deep() { 1 } else { 0 }
+        at: [m.x.to_f32(), m.y.to_f32()], turn: [std.f64.cos(a).to_f32(), std.f64.sin(a).to_f32()], size: [m.w.to_f32(), m.h.to_f32()]
+        // Without any softness the edge would be jagged.
+        feather: std.f32.max(hundredth(m.feather), if m.kind is .Linear | .Radial { 0.005 } else { 0.0 })
+        near: hundredth(m.near), far: hundredth(m.far), soft: hundredth(if m.kind is .Depth { m.feather } else { LIMIT_SOFT })
+        color: [m.color[0].to_f32(), m.color[1].to_f32(), m.color[2].to_f32()], reach: hundredth(m.reach), low: hundredth(m.low), high: hundredth(m.high)
+    }
+    for i in 0..MASK_SETS.len() { out.set[i] = if MASK_SETS[i] == EXPOSURE { m.set[i].to_f32() } else { hundredth(m.set[i]) } }
+    out
+}
+
+/// Gives the shader the masks that change something. Without any it draws as if there were no masks at all.
+pub fn Recipe.take_masks(mut r: Recipe, masks: [Mask]) {
+    for m in masks {
+        if !m.acts() || r.mask_n.to_u64() >= MASKS_MOST { continue }
+        r.masks[r.mask_n.to_u64()] = m.args()
+        r.mask_n += 1
+    }
+}
+
+/// Asks for the area of one mask, also of one that is off or changes nothing.
+pub fn Recipe.show_mask(mut r: Recipe, e: Edit, id: u32) {
+    let .Some(ix) = e.mask(id) else { return }
+    let at: u32 = 0
+    for i in 0..ix { if e.masks[i].acts() { at += 1 } }
+    if !e.masks[ix].acts() {
+        at = r.mask_n
+        if at.to_u64() >= MASKS_MOST { return }
+        r.masks[at.to_u64()] = MaskArgs { set: [0.0; 6], ..e.masks[ix].args() }
+        r.mask_n += 1
+    }
+    r.mask_shown = at + 1
+}
+
+/// What `Native.mask_pixels` can draw.
+pub const MASK_AREA: u32 = 0
+pub const MASK_DISTANCE: u32 = 1
+pub const MASK_COLOR: u32 = 2
+
+/// Where mask `id` of `e` acts on the whole edited picture, `w` by `h`, 0 to 255 for each pixel. Empty while it lacks its depth map.
+pub fn mask_picture(image: u32, e: Edit, g: Geometry, id: u32, w: u32, h: u32) -> Vec<u8> needs { Native } {
+    let r = e.recipe(g, 0)
+    r.show_mask(e, id)
+    gray_picture(image, r, w, h, MASK_AREA)
+}
+
+/// How far off everything in the edited picture is, 0 for the nearest and 255 for the farthest. Empty without a depth map.
+pub fn distance_picture(image: u32, e: Edit, g: Geometry, w: u32, h: u32) -> Vec<u8> needs { Native } { gray_picture(image, e.recipe(g, 0), w, h, MASK_DISTANCE) }
+
+priv fn gray_picture(image: u32, r: Recipe, w: u32, h: u32, what: u32) -> Vec<u8> needs { Native } {
+    let px: Vec<u8> = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0)
+    if Native.mask_pixels(image, r, w, h, Tile { w, h }, what, mut px) == 0 { return [] }
+    [px[i * 4] for i in 0..px.len() / 4]
+}
+
+// ---- saving ----
+
+/// What of it isn't as in a new one of its kind, as JSON.
+pub fn Mask.to_text(m: Mask) -> str {
+    let plain = Mask.new(m.kind)
+    let out = "{\"id\":${m.id},\"kind\":\"${m.kind.key()}\",\"name\":${std.json.encode(m.name)}"
+    if !m.on { out.push(",\"on\":false") }
+    if m.inverted { out.push(",\"inverted\":true") }
+    for (key, v, was) in [("x", m.x, plain.x), ("y", m.y, plain.y), ("angle", m.angle, plain.angle), ("w", m.w, plain.w), ("h", m.h, plain.h), ("feather", m.feather, plain.feather)
+        ("near", m.near, plain.near), ("far", m.far, plain.far), ("reach", m.reach, plain.reach), ("low", m.low, plain.low), ("high", m.high, plain.high)] {
+        if v != was { out.push(",\"$key\":$v") }
+    }
+    if m.color != plain.color { out.push(",\"color\":[${m.color[0]},${m.color[1]},${m.color[2]}]") }
+    let set = ""
+    for i in 0..MASK_SETS.len() {
+        if m.set[i] == 0.0 { continue }
+        if !set.is_empty() { set.push(",") }
+        set.push("\"${setting_key(MASK_SETS[i])}\":${m.set[i]}")
+    }
+    if !set.is_empty() { out.push(",\"set\":{$set}") }
+    out.push("}")
+    out
+}
+
+/// A mask from its JSON, or none of a kind this version doesn't know.
+priv fn mask_from(c: std.json.Cursor) -> Option<Mask> fails { std.json.Bad } {
+    let key = c.str_or("kind", "")?
+    let kind: Option<MaskKind> = .None
+    for k in MASK_KINDS { if k.key() == key { kind = .Some(k) } }
+    let .Some(k) = kind else { return .None }
+    let m = Mask.new(k)
+    m.id = std.num.min(c.u64_or("id", 0)?, std.u32.MAX.to_u64()).to_u32()
+    m.name = c.str_or("name", m.name)?
+    m.on = c.bool_or("on", true)?
+    m.inverted = c.bool_or("inverted", false)?
+    m.x = c.f64_or("x", m.x)?
+    m.y = c.f64_or("y", m.y)?
+    m.angle = c.f64_or("angle", m.angle)?
+    m.w = c.f64_or("w", m.w)?
+    m.h = c.f64_or("h", m.h)?
+    m.feather = c.f64_or("feather", m.feather)?
+    m.near = c.f64_or("near", m.near)?
+    m.far = c.f64_or("far", m.far)?
+    m.reach = c.f64_or("reach", m.reach)?
+    m.low = c.f64_or("low", m.low)?
+    m.high = c.f64_or("high", m.high)?
+    if c.opt_field("color")? is .Some(list) { for i in 0u64..3 { m.color[i] = list.index(i)?.as_f64()? } }
+    if c.opt_field("set")? is .Some(all) {
+        let at = all
+        while at.next_field()? is .Some(f) {
+            let name = f.key_str()?
+            for i in 0..MASK_SETS.len() { if setting_key(MASK_SETS[i]) == name { m.set[i] = f.value.as_f64()? } }
+        }
+    }
+    .Some(m.held())
+}
+
+/// Reads the masks of an edit: as many as there can be, each with a number of its own.
+pub fn Edit.take_masks(mut e: Edit, list: std.json.Cursor) fails { std.json.Bad } {
+    let all = list
+    while all.next_elem()? is .Some(c) {
+        if e.masks.len() >= MASKS_MOST { return }
+        let .Some(m) = mask_from(c)? else { continue }
+        if m.id == 0 || e.mask(m.id) is .Some(_) { m.id = e.mask_id() }
+        e.masks.push(m)
+    }
+}

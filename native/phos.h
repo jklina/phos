@@ -144,6 +144,16 @@ uint32_t sl_text_take(uint32_t ask, float *out, uint64_t cap);  // 0 when it cou
 // Preview, thumbnails, preset tiles and export all go through the same shader.
 // Images and looks are numbers, 1 and up; 0 means it failed.
 
+// One mask as the shader reads it: MaskArgs in src/masks.blood, which says what the numbers mean.
+enum { SL_MASKS = 8 };
+typedef struct {
+    uint32_t kind, inverted, deep;   // deep 1: it needs the depth map, and does nothing without one
+    float at[2], turn[2], size[2], feather;
+    float near, far, soft;           // distances, 0 for the nearest
+    float color[3], reach, low, high;
+    float set[6];                    // exposure, contrast, highlights, shadows, temperature, saturation
+} sl_mask;
+
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
     float lean[2];       // perspective: all that divided by 1 + lean[0] * x + lean[1] * y
@@ -151,6 +161,8 @@ typedef struct {
     float look_amount;
     uint32_t look;       // 0 for none
     uint32_t mended;     // 1: with the patches of sl_image_mend
+    uint32_t mask_n, mask_shown;  // mask_shown: 1 and up for the one whose area is asked for, 0 for none
+    sl_mask masks[SL_MASKS];
 } sl_recipe;
 typedef struct { uint32_t x, y, w, h; } sl_part;
 
@@ -185,9 +197,14 @@ uint32_t sl_patch_put(const uint8_t *data, uint64_t len);    // from sl_repair_t
 // Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps each for red, green and blue.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);
+// What masks go by, in the place of the picture: where the shown one acts, white on black; how far off everything is, black for
+// the nearest; or the photo's colors before any editing. 0 when that takes a depth map that isn't there.
+enum { SL_MASK_AREA = 0, SL_MASK_DISTANCE = 1, SL_MASK_COLOR = 2 };
+uint32_t sl_mask_pixels(uint32_t image, const sl_recipe *r, uint32_t w, uint32_t h, const sl_part *part, uint32_t what, uint8_t *out, uint64_t cap);
 // The same into a surface the window can show: an IOSurfaceRef that stays valid until two renders
 // later in the same slot, or 0 when it failed or the window still uses all of them. slot: 0 or 1.
-// marks 1: with what is clipped in flat red and blue. Nothing else can draw those, so they stay in the window.
+// marks 1: with what is clipped in flat red and blue; 2: with what is outside the shown mask in gray. Nothing else can draw
+// those, so they stay in the window.
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                            uint32_t w, uint32_t h, const sl_part *part, uint32_t marks);
 // The first screen's eclipse, the same way. turn: 0-1, how far around its light is.

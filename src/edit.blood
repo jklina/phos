@@ -160,6 +160,8 @@ pub struct Edit {
     pub look: Option<Look> = .None
     /// In the order they were made. They belong to this photo, like its crop.
     pub repairs: Vec<Repair> = []
+    /// Also of this photo: where parts of it lie.
+    pub masks: Vec<Mask> = []
 }
 
 pub fn Edit.new() -> Edit {
@@ -193,13 +195,13 @@ pub fn Edit.set(mut e: Edit, ix: u64, to: f64) {
 pub fn Edit.is_plain(e: Edit) -> bool {
     let plain = Edit.new()
     e.p == plain.p && e.curve == plain.curve && e.tints == plain.tints && e.crop == plain.crop && e.angle == 0.0 && e.rot == 0 && !e.flip && !e.leans()
-        && e.look is .None && e.repairs.is_empty()
+        && e.look is .None && e.repairs.is_empty() && e.masks.is_empty()
 }
 
 /// Whether drawing it takes a depth map.
 pub fn Edit.wants_depth(e: Edit) -> bool {
     for ix in NEAR_LIGHT..=FAR_WARMTH { if e.p[ix] != 0.0 { return true } }
-    e.p[FOG] != 0.0 || e.p[LAMP] != 0.0 || e.p[CLOUD] != 0.0 || e.p[RAYS] != 0.0
+    e.p[FOG] != 0.0 || e.p[LAMP] != 0.0 || e.p[CLOUD] != 0.0 || e.p[RAYS] != 0.0 || e.masks.any { m => m.acts() && m.deep() }
 }
 
 /// Where the edited picture comes from: position `(vx, vy)` in it, 0-1, shows the photo at
@@ -433,6 +435,7 @@ pub fn Edit.recipe(e: Edit, g: Geometry, look: u32) -> Recipe {
         r.v[ix] = (if ix == EXPOSURE || is_hue(ix) { e.p[ix] } else { e.p[ix] / 100.0 }).to_f32()
     }
     if e.look is .Some(l) && look != 0 { r.look_amount = (l.amount / 100.0).to_f32() }
+    r.take_masks(e.masks)
     r
 }
 
@@ -505,9 +508,10 @@ pub fn Edit.to_text(e: Edit) -> str {
         if !repairs.is_empty() { repairs.push(",") }
         repairs.push("{\"patch\":${r.id},\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h}}")
     }
+    let masks = if e.masks.is_empty() { "" } else { ",\"masks\":[${std.text.join([m.to_text() for m in e.masks], ",")}]" }
     let lean = if e.leans() { ",\"vertical\":${e.vertical},\"horizontal\":${e.horizontal}" } else { "" }
     let crop = "{\"x\":${e.crop.x},\"y\":${e.crop.y},\"w\":${e.crop.w},\"h\":${e.crop.h}}"
-    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":${points_text(e.curve)}$tints,\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip}$lean,\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}}"
+    "{\"v\":$EDIT_VERSION,\"p\":{$p},\"curve\":${points_text(e.curve)}$tints,\"crop\":$crop,\"angle\":${e.angle},\"rot\":${e.rot},\"flip\":${e.flip}$lean,\"preset\":${std.json.encode(e.preset)},\"strength\":${e.strength},\"look\":$look${if repairs.is_empty() { "" } else { ",\"repairs\":[$repairs]" }}$masks}"
 }
 
 priv fn points_text(pts: [CurvePoint]) -> str {
@@ -555,18 +559,19 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
             e.repairs.push(Repair { id: r.field("patch")?.as_u64()?.to_u32(), x: r.field("x")?.as_f64()?, y: r.field("y")?.as_f64()?, w: r.field("w")?.as_f64()?, h: r.field("h")?.as_f64()? })
         }
     }
+    if doc.opt_field("masks")? is .Some(list) { e.take_masks(list)? }
     e
 }
 
 // ---- parts that go together ----
 
-/// `e` with everything but crop, straighten, perspective, rotate, flip and repairs taken from `from`.
+/// `e` with everything but crop, straighten, perspective, rotate, flip, repairs and masks taken from `from`.
 pub fn Edit.with_looks(e: Edit, from: Edit) -> Edit {
-    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, vertical: e.vertical, horizontal: e.horizontal, repairs: e.repairs.clone(), ..from.clone() }
+    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, vertical: e.vertical, horizontal: e.horizontal, repairs: e.repairs.clone(), masks: e.masks.clone(), ..from.clone() }
 }
 
-/// Only the crop, straighten, perspective, rotate and flip of `e`: the photo without adjustments and repairs.
-pub fn Edit.shape_only(e: Edit) -> Edit { Edit { repairs: [], ..e.with_looks(Edit.new()) } }
+/// Only the crop, straighten, perspective, rotate and flip of `e`: the photo without adjustments, repairs and masks.
+pub fn Edit.shape_only(e: Edit) -> Edit { Edit { repairs: [], masks: [], ..e.with_looks(Edit.new()) } }
 
 /// "None", "Custom", a preset's name, or "Golden Hour + teal" when there is a look.
 pub fn Edit.summary(e: Edit) -> str {

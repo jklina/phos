@@ -1007,6 +1007,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 }
                 s.spot_found(of, l.measured(mut d, s, edit, w, h, part), ev)
             }
+            .TakeSpot { mask, x, y } => take_spot(mut s, mask, x, y)
             _ => d.save(mut s, t.clone())
         }
     }
@@ -1140,7 +1141,9 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
     }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
     let table = shot.edit.curves()
-    let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part, if shot.marks { 1 } else { 0 })
+    let recipe = shot.edit.recipe(g, look)
+    recipe.show_mask(shot.edit, shot.mask)
+    let surface = Native.render_surface(n, shot.image, recipe, table, shot.w, shot.h, shot.part, if shot.mask != 0 { 2 } else if shot.marks { 1 } else { 0 })
     if surface == 0 { return true }
     let bound = false
     let _ = r.with_window(ui.app.MAIN) { mut w => bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false) }
@@ -1158,7 +1161,7 @@ priv struct Glow { shot: Shot, room: f32, x: f32, y: f32, w: f32, h: f32 }
 /// Lays the light above white over the photo, which Blood can't draw. It lies over everything, so it is only there while
 /// nothing but the lamp's and rays' handles is drawn on the photo. True when it has to be tried again.
 priv fn paint_glow(host: u64, s: State, want: Option<Shot>, mut have: Option<Glow>, a: Asset, look: u32) -> bool needs { Native } {
-    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && !s.marking() && !s.picking() && s.dialog is .None && s.menu is .None && !s.intake.over
+    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && !s.marking() && s.mask_shown() == 0 && !s.picking() && s.dialog is .None && s.menu is .None && !s.intake.over
     let room = if free { Native.glow_room(host) } else { 0.0 }
     let show: Option<Shot> = if want is .Some(x) && room > 0.0 && x.edit.p[HDR] != 0.0 { .Some(x.clone()) } else { .None }
     let .Some(shot) = show else {
@@ -1190,7 +1193,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     let look = if shot is .Some(x) { l.ready(mut d, x.image, x.edit, true) } else { 0 }
     if shot is .Some(x) {
         // Opening the section already asks for the map, so the first drag finds it there.
-        let wants = x.edit.wants_depth()
+        let wants = x.edit.wants_depth() || s.mask_waits()
         if wants || (s.screen is .Edit && (s.desk.folds[6] || s.desk.folds[7] || s.desk.folds[8] || s.desk.folds[9])) {
             let is = Native.depth_want(x.image, 1)
             let at: [f32; 2] = [0.0; 2]
@@ -1595,7 +1598,9 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let .Some(six) = ui.ExternalSlot.new(6) else { return 4 }
     let .Some(seven) = ui.ExternalSlot.new(7) else { return 4 }
     let proofs = Proofs { slots: [five, six, seven] }
-    for n in 8u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
+    let .Some(eight) = ui.ExternalSlot.new(8) else { return 4 }
+    let mask_tiles = MaskTiles { slot: eight }
+    for n in 9u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
     let looks = Looks {}
     let words: Option<Words> = .None
     let fresh = Fresh {}
@@ -1747,6 +1752,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         }
         paint_sun(mut r, mut s, mut sun, win.scale, still)
         paint_edit(mut r, mut s, mut easel, mut looks, mut d, win.scale)
+        paint_masks(mut r, mut s, mut mask_tiles, win.scale)
         paint_proof(mut r, mut s, mut proofs)
         if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
         if redraw_late(mut r, mut s, mut looks, mut d, mut late, mut deep) { r.wake_now() }
@@ -1764,6 +1770,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == 300 && scene == "camerawiped" { let _ = r.send(mut s, ui.app.MAIN, .Camera { do: .Delete }, on) }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
             if settled == 200 && scene.starts_with("editspot") { stage_spot(mut s, scene) }
+            if settled == 200 && scene.starts_with("editmask") { stage_masks(mut s, scene) }
             if scene == "updateall" {
                 stage_update(mut s)
                 // Done when there is nothing newer, or something is wrong.

@@ -436,7 +436,7 @@ priv fn State.editing_options(s: State) -> str {
     "{\"settings_as_min_max_default\":{$settings},\"presets\":{$presets},\"notes\":${list_of(NOTES)}}"
 }
 
-priv const NOTES: [str; 9] = [
+priv const NOTES: [str; 10] = [
     "hdr is how much of what is brighter than white shows, on screens that can: 100 is all of it. It only does something on photos that have it, such as RAW files and most from phones."
     "Exposure is in stops. Most others go from -100 to 100, with 0 for no change; 10 to 30 is a normal amount."
     "shadow_color, midtone_color, highlight_color and overall_color are hues in degrees and only show when the amount that goes with them, such as shadow_amount, is above 0."
@@ -446,6 +446,7 @@ priv const NOTES: [str; 9] = [
     "perspective_vertical above 0 makes the top wider, for buildings that lean back because the camera looked up; perspective_horizontal above 0 makes the right side wider."
     "Presets in Looks are color tables and films: they add to the settings instead of replacing them. A film brings its own contrast, color and grain. bloom (a glow around bright parts) and halation (a red rim on them) look natural from 10 to 40, and add to what a film does."
     "repairs counts the things the user took out of the photo by hand. They always stay, also with reset."
+    "masks are parts of the photo that the user gave adjustments of their own, on top of the settings here. You can see their names, but not change them; they stay with reset too."
 ]
 
 priv fn State.edits_json(s: State, key: u32) -> str needs { Native } {
@@ -475,6 +476,7 @@ priv fn State.edits_json(s: State, key: u32) -> str needs { Native } {
     if e.flip { out.push(",\"flipped\":true") }
     if !e.preset.is_empty() { out.push(",\"preset\":${quoted(e.preset)}") }
     if !e.repairs.is_empty() { out.push(",\"repairs\":${e.repairs.len()}") }
+    if !e.masks.is_empty() { out.push(",\"masks\":${list_of([m.name.clone() for m in e.masks])}") }
     if e.look is .Some(l) { out.push(",\"look\":${quoted(l.name)},\"look_amount\":${number(l.amount)}") }
     out.push("}")
     out
@@ -520,8 +522,8 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     let changes: Vec<Change> = []
     for k in keys {
         let e = s.edit_of(k)
-        // The user made the repairs by hand, and an app can't make them again.
-        if reset { e = Edit { repairs: e.repairs.clone(), ..Edit.new() } }
+        // The user made the repairs and masks by hand, and an app can't make them again.
+        if reset { e = Edit { repairs: e.repairs.clone(), masks: e.masks.clone(), ..Edit.new() } }
         if preset is .Some(i) { e = e.applied(s.presets[i], strength) }
         for (ix, to) in sets { e.set(ix, to) }
         for k in 0..CURVES.len() { if curves[k] is .Some(c) { e.set_line(k, c.clone()) } }

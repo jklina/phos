@@ -113,7 +113,7 @@ priv fn unpack(file: [u8]) -> FoundPreset fails { Refused, std.json.Bad, std.Mal
         n += 1
         if n > PARTS_MAX { fail .Because { why: damaged } }
         let key = f.key_str()?
-        if key != "repairs" && kept.opt_field(key)? is .None { unknown.push(key) }
+        if key != "repairs" && key != "masks" && kept.opt_field(key)? is .None { unknown.push(key) }
     }
     if !curve_is_good(all.curve) || (all.tints.any { x => !curve_is_good(x) }) { fail .Because { why: damaged } }
 

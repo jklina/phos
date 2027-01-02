@@ -80,7 +80,7 @@ test "an imported film stays out of the file, and is found again by its name" {
 test "settings this version doesn't know are left out, and said" {
     assert verdict(file_with("\"exposure\":1", STRAIGHT, "")) == ""
     assert verdict(file_with("\"exposure\":1,\"glow\":5", STRAIGHT, "")) == "glow, which this version of Phos doesn’t know"
-    assert verdict(file_with("\"exposure\":1,\"a\":5,\"b\":\"x\",\"c\":[],\"d\":0", STRAIGHT, ",\"masks\":[1]")) == "a, b, c and 2 more, which this version of Phos doesn’t know"
+    assert verdict(file_with("\"exposure\":1,\"a\":5,\"b\":\"x\",\"c\":[],\"d\":0", STRAIGHT, ",\"layers\":[1]")) == "a, b, c and 2 more, which this version of Phos doesn’t know"
     assert verdict(file_with("\"glow\":5", STRAIGHT, "")) == "There is nothing in it that Phos can use. Left out: glow, which this version of Phos doesn’t know."
     assert verdict(file_with("\"exposure\":1", STRAIGHT, ",\"look\":{\"id\":\"film-new-1\",\"name\":\"New\",\"amount\":100}")) == "the look “New”, which isn’t in the file"
     // A number from another database means nothing here.

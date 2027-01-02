@@ -7,7 +7,7 @@ namespace phos
 pub enum Spot { None, Mixer, Neutral }
 
 /// How far a click may slip, in points. What goes farther is a drag.
-priv const SPOT_SLIP: f32 = 4.0
+const SPOT_SLIP: f32 = 4.0
 /// Half the side of the square that is looked at, in points.
 pub const SPOT_REACH: f32 = 2.0
 /// Photos are measured this many stops darker, so that what a RAW file has above white isn't bent or cut off.
@@ -23,6 +23,7 @@ fn State.start_spot(mut s: State, of: Spot) {
     s.end_spot()
     if stop || s.cropping() || s.desk.image == 0 || !(s.screen is .Edit) { return }
     s.end_mend()
+    s.disarm()
     s.menu = .None
     s.desk.original = false
     s.desk.point = .None
@@ -67,6 +68,7 @@ pub fn Edit.before_mixer(e: Edit) -> Edit {
     let out = Edit { look: .None, ..e.clone() }
     for ix in [VIBRANCE, SATURATION, VIGNETTE, GRAIN, SHADOW_AMOUNT, HIGHLIGHT_AMOUNT, MIDTONE_AMOUNT, OVERALL_AMOUNT, BLOOM, HALATION] { out.p[ix] = 0.0 }
     for ix in MIXER..NEAR_LIGHT { out.p[ix] = 0.0 }
+    for i in 0..out.masks.len() { for k in 0..MASK_SETS.len() { if MASK_SETS[k] == SATURATION { out.masks[i].set[k] = 0.0 } } }
     out
 }
 
@@ -196,7 +198,7 @@ pub fn clipped(px: [u8]) -> (f32, f32) {
 pub const CLIP_LEAST: f32 = 0.0005
 
 /// Whether clipped areas are marked on the photo now. Not while something is drawn on it or chosen from it.
-pub fn State.marking(s: State) -> bool { s.desk.marks && s.screen is .Edit && !s.cropping() && !s.desk.mending && !s.picking() }
+pub fn State.marking(s: State) -> bool { s.desk.marks && s.screen is .Edit && !s.cropping() && !s.desk.mending && !s.picking() && s.mask_shown() == 0 }
 
 /// "Shadows: 3% clipped"
 pub fn clip_text(name: str, part: f32) -> str {

@@ -36,6 +36,7 @@ typedef struct {
     float fit;       // how much of that the screen can show, 0-1
     uint32_t pass;   // PASS_*
     uint32_t in_x, in_y;  // where this part starts in the pictures of the passes before
+    uint32_t mask_depth;  // 1 when masks have a depth map to use
 } job;
 
 // A film and the glow need the photo around each spot, so those are drawn in passes: all up to the look, the glow's (glow_*)
@@ -46,12 +47,21 @@ enum { PASS_ALL, PASS_BEFORE, PASS_AFTER, PASS_AFTER_GLOW };
 enum { V_BLOOM = 73, V_HALATION = 74 };
 
 // The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS;
-// the picture with what is clipped marked, for the window only.
-enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS, MADE_MARKED };
+// the picture with what is clipped marked, for the window only; the same with what is outside the shown mask in gray; that mask
+// by itself; how far off everything is; the photo's colors as the masks see them.
+enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS, MADE_MARKED, MADE_SHOWN, MADE_MASK, MADE_DISTANCE, MADE_COLOR };
 
 static NSString *const SHADER = @R"MSL(
 #include <metal_stdlib>
 using namespace metal;
+
+struct Mask {
+    uint kind, inverted, deep;
+    float at[2], turn[2], size[2], feather;
+    float near, far, soft;
+    float color[3], reach, low, high;
+    float set[6];
+};
 
 struct Job {
     float geo[6], lean[2];
@@ -69,6 +79,8 @@ struct Job {
     float look_amount;
     uint look;
     uint mended;
+    uint mask_n, mask_shown;
+    Mask masks[SL_MASKS];
     float look_min[3], look_max[3];
     float look_n;
     uint w, h, x, y;
@@ -78,6 +90,7 @@ struct Job {
     uint raw, made, gain;
     float fit;
     uint pass, in_x, in_y;
+    uint mask_depth;
 };
 
 // Whether there is perspective. Built in, not asked of j, so that pictures without it come out the same to the last bit.
@@ -267,6 +280,52 @@ static float2 ray_shadows(constant Job &j, texture2d<float> shape, float2 at, fl
 static float3 bent(float3 c) { return select(c, .8 + .2 * (1 - exp(-(c - .8) * 5)), c > .8); }
 static float3 unbent(float3 c) { return select(c, min(.8 - log(max(1 - (c - .8) * 5, 1e-3)) / 5, 1.8), c > .8); }
 
+// ---- masks: docs/image-pipeline.md ----
+
+#if MASKS  // left out, not skipped, in the program for photos without them: even code that never runs can change the last bit
+
+// 1 from lo to hi, with soft ends of about s. An end at the limit has none.
+static float band(float v, float lo, float hi, float s) {
+    float a = lo <= .001 ? 1 : smoothstep(lo - s, lo + .3 * s, v);
+    float b = hi >= .999 ? 1 : 1 - smoothstep(hi - .3 * s, hi + s, v);
+    return a * b;
+}
+
+// 0 for the nearest to 1 for the farthest. source: the photo there, which the map's formulas take.
+static float distance_at(texture2d<float> depth, float2 uv, float3 source) {
+    float4 a = depth.sample(smp, uv);
+    return 1 - clamp(dot(a.rgb, min(source, 1.)) + a.a, 0., 1.);
+}
+
+// How much a mask acts at a place of the photo, 0-1. It looks at the photo before any editing, so that no slider moves it.
+// soft: the photo there, without its finest detail; away: distance_at.
+static float mask_at(constant Mask &m, float2 uv, float2 sides, float3 soft, float away, bool deep) {
+    if (m.deep && !deep) return 0;  // also when it is inverted
+    float w = 1;
+    if (m.kind < 2) {
+        float2 p = (uv - float2(m.at[0], m.at[1])) * sides;  // in long edges
+        float2 q = float2(p.x * m.turn[0] + p.y * m.turn[1], p.y * m.turn[0] - p.x * m.turn[1]);
+        w = m.kind == 0 ? 1 - smoothstep(-m.feather, m.feather, q.y)
+                        : 1 - smoothstep(1 - m.feather, 1., length(q / float2(m.size[0], m.size[1])));
+    } else if (m.kind == 3) {
+        float3 want = float3(m.color[0], m.color[1], m.color[2]);
+        float off = distance(soft / (lum(soft) + .08), want / (lum(want) + .08));
+        w = 1 - smoothstep(m.reach * .45, m.reach * .45 + .04 + m.feather * .3, off);
+    } else if (m.kind == 4) w = band(lum(soft), m.low, m.high, .02 + m.feather * .3);
+    if (m.deep) w *= band(away, m.near, m.far, .01 + m.soft * .35);
+    return m.inverted ? 1 - w : w;
+}
+
+static float3 softened(texture2d<float> img, float2 uv, float lod) { return clamp(img.sample(smp, uv, level(lod)).rgb, 0., 1.); }
+#endif
+
+// A setting with what masks add to it here. Without masks it is read where it is used: in a variable of its own it can change the last bit.
+#if MASKS
+#define OWN(x) x##_
+#else
+#define OWN(x) j.x
+#endif
+
 // Steps 2 to 16 of develop. stops: how far above white it was, step 11b; g: how bright it was before toning.
 static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> depth, texture2d<float> shape, texture2d<float> gain_map, constant float *curve,
                       float2 uv, float2 gx, float2 gy, float2 size, thread float &stops, thread float &g) {
@@ -276,6 +335,24 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     float scale = max(longest / 1300, 1.), near_lod = max(lod, log2(scale));
     float4 here = img.sample(smp, uv, level(lod));
     float3 source = here.rgb, c = source;
+    // 1b. What the masks add to those here
+#if MASKS
+    float exposure_ = j.exposure, contrast_ = j.contrast, highlights_ = j.highlights, shadows_ = j.shadows, temp_ = j.temp, saturation_ = j.saturation;
+    {
+        float add[6] = {0, 0, 0, 0, 0, 0}, away = j.mask_depth ? distance_at(depth, uv, source) : 0;
+        float3 soft = softened(img, uv, near_lod);
+        for (uint i = 0; i < min(j.mask_n, uint(SL_MASKS)); i++) {
+            float w = mask_at(j.masks[i], uv, size / longest, soft, away, j.mask_depth);
+            for (int k = 0; k < 6; k++) add[k] += w * j.masks[i].set[k];
+        }
+        exposure_ = clamp(exposure_ + add[0], -8., 8.);
+        contrast_ = clamp(contrast_ + add[1], -1., 1.);
+        highlights_ = clamp(highlights_ + add[2], -2., 2.);
+        shadows_ = clamp(shadows_ + add[3], -2., 2.);
+        temp_ = clamp(temp_ + add[4], -2., 2.);
+        saturation_ = clamp(saturation_ + add[5], -1., 2.);
+    }
+#endif
 
     // 2. Noise reduction
     if (j.noise > 0) {
@@ -296,7 +373,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     }
     // 4. Wide blur
     float3 wide = 0;
-    if (j.clarity != 0 || j.shadows != 0 || j.highlights != 0 || (j.depth && j.lamp > 0)) {
+    if (j.clarity != 0 || OWN(shadows) != 0 || OWN(highlights) != 0 || (j.depth && j.lamp > 0)) {
         float far = max(0., log2(longest) - 5.5);
         float2 s = exp2(far) * px;
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
@@ -365,9 +442,9 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
         }
     }
     // 7. Exposure and white balance
-    float gain = exp2(j.exposure);
+    float gain = exp2(OWN(exposure));
     L *= gain;
-    L *= float3(1 + j.temp * .38, 1 + j.temp * .03 - j.tint * .2, 1 - j.temp * .42)
+    L *= float3(1 + OWN(temp) * .38, 1 + OWN(temp) * .03 - j.tint * .2, 1 - OWN(temp) * .42)
        * float3(1 + j.tint * .1, 1, 1 + j.tint * .1);
     // 7b. Depth light: brightness and warmth by how near things are
     if (j.depth) {
@@ -389,8 +466,8 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     c = pow(max(L, 0.), 1 / 2.2);
     // 8, 9. Shadows and highlights, by how bright the surroundings are
     float wl = pow(lum(pow(max(wide, 0.), 2.2)) * gain, 1 / 2.2);
-    c *= exp2(j.shadows * 1.15 * (1 - smoothstep(0., .62, wl)));
-    c *= exp2(j.highlights * .85 * smoothstep(.35, 1., wl));
+    c *= exp2(OWN(shadows) * 1.15 * (1 - smoothstep(0., .62, wl)));
+    c *= exp2(OWN(highlights) * .85 * smoothstep(.35, 1., wl));
     // 10. Whites and blacks
     c += j.whites * .28 * c * c;
     float3 inv = 1 - clamp(c, 0., 1.);
@@ -399,7 +476,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     float3 soft = 1 - exp(-(c - .8) * 5) * .2, high = step(.8, c), full = c;
     // A RAW photo goes up to 1.2: it ends there, about as macOS would have ended it.
     if (j.raw) c = mix(c, min(.8 + (soft - .8) / (1 - exp(-2.)), 1.), high);
-    c = mix(c, soft, high * clamp(j.exposure, 0., 1.));
+    c = mix(c, soft, high * clamp(OWN(exposure), 0., 1.));
     c = clamp(c, 0., 1.);
     // 11b. What a screen for normal brightness has to leave out, in stops
     if (j.made > 0 || j.pass == 1) {
@@ -411,7 +488,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
         }
     }
     // 12. Contrast
-    c = j.contrast > 0 ? mix(c, c * c * (3 - 2 * c), j.contrast) : mix(c, .5 + (c - .5) * .55, -j.contrast);
+    c = OWN(contrast) > 0 ? mix(c, c * c * (3 - 2 * c), OWN(contrast)) : mix(c, .5 + (c - .5) * .55, -OWN(contrast));
     // 13. Curve
     c = float3(curve_at(curve, c.r), curve_at(curve + 1024, c.g), curve_at(curve + 2048, c.b));
     // 13b. Fade
@@ -433,7 +510,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     float s = hsv(clamp(c, 0., 1.)).y;
     g = lum(c);
     c = mix(float3(g), c, 1 + j.vibrance * (1 - s) * .9);
-    c = mix(float3(g), c, 1 + j.saturation);
+    c = mix(float3(g), c, 1 + OWN(saturation));
     // 16. Toning
     c += (rgb(float3(j.sh_hue / 360, 1, 1)) - .5) * j.sh_amt * .32 * (1 - smoothstep(0., .65, g));
     c += (rgb(float3(j.hi_hue / 360, 1, 1)) - .5) * j.hi_amt * .26 * smoothstep(.35, 1., g);
@@ -465,6 +542,19 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         gy = (gy - uv * j.lean[1]) / by;
     }
     float2 size = float2(img.get_width(), img.get_height());
+
+#if MASKS
+    float shown = 0;
+    if (j.made > 3) {
+        float longest = max(size.x, size.y), lod = max(0., log2(max(length(gx * size) / j.w, length(gy * size) / j.h)));
+        float away = j.mask_depth ? distance_at(depth, uv, img.sample(smp, uv, level(lod)).rgb) : 0;
+        float3 soft = softened(img, uv, max(lod, log2(max(longest / 1300, 1.))));
+        if (j.made > 5) { out.write(float4(j.made == 6 ? float3(away) : soft, 1), gid); return; }
+        if (j.mask_shown > 0 && j.mask_shown <= SL_MASKS)
+            shown = mask_at(j.masks[j.mask_shown - 1], uv, size / longest, soft, away, j.mask_depth);
+        if (j.made == 5) { out.write(float4(float3(shown), 1), gid); return; }
+    }
+#endif
 
     float stops = 0, g;
     float3 c;
@@ -508,6 +598,9 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         // Clipped as it ends up in 8 bits: a color at its end, or nothing left of any. The colors are MARK_LIGHT and MARK_DARK in src/edit_view.blood.
         float top = max3(c.r, c.g, c.b) * 255;
         if (j.made == 3) c = top >= 254.5 ? float3(1, .251, .188) : top < .5 ? float3(.251, .478, 1) : c;
+#if MASKS
+        if (j.made == 4) c = mix(float3(lum(c) * .38 + .05), c, shown);
+#endif
         out.write(float4(c, 1), gid);
     }
 }
@@ -730,10 +823,16 @@ static id<MTLTexture> cube_texture(uint32_t n) {
     return [g_dev newTextureWithDescriptor:d];
 }
 
-static id<MTLComputePipelineState> develop_made(BOOL leans, NSError **e) {
+static id<MTLLibrary> shader_made(BOOL masks, NSError **e) {
+    MTLCompileOptions *how = [MTLCompileOptions new];
+    how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS), @"MASKS": @(masks), @"SL_MASKS": @(SL_MASKS)};
+    return [g_dev newLibraryWithSource:SHADER options:how error:e];
+}
+
+static id<MTLComputePipelineState> develop_made(id<MTLLibrary> lib, BOOL leans, NSError **e) {
     MTLFunctionConstantValues *with = [MTLFunctionConstantValues new];
     [with setConstantValue:&leans type:MTLDataTypeBool atIndex:0];
-    id<MTLFunction> fn = [g_lib newFunctionWithName:@"develop" constantValues:with error:e];
+    id<MTLFunction> fn = [lib newFunctionWithName:@"develop" constantValues:with error:e];
     return fn ? [g_dev newComputePipelineStateWithFunction:fn error:e] : nil;
 }
 
@@ -743,11 +842,9 @@ static BOOL ready(void) {
         g_held = [NSMutableDictionary new];
         g_dev = MTLCreateSystemDefaultDevice();
         NSError *e = nil;
-        MTLCompileOptions *how = [MTLCompileOptions new];
-        how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS)};
-        id<MTLLibrary> lib = [g_dev newLibraryWithSource:SHADER options:how error:&e];
+        id<MTLLibrary> lib = shader_made(NO, &e);
         g_lib = lib;
-        g_pso = develop_made(NO, &e);
+        g_pso = develop_made(lib, NO, &e);
         id<MTLFunction> small = [lib newFunctionWithName:@"shrink"];
         if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
         id<MTLFunction> lay = [lib newFunctionWithName:@"mend"];
@@ -1077,10 +1174,17 @@ SLSource *sl_image_source(uint32_t image, uint32_t *w, uint32_t *h) {
 
 // ---- depth ----
 
-static BOOL wants_depth(const sl_recipe *r) {
+static BOOL masks_depth(const sl_recipe *r) {
+    for (uint32_t i = 0; i < MIN(r->mask_n, SL_MASKS); i++) if (r->masks[i].deep) return YES;
+    return NO;
+}
+
+static BOOL lights_depth(const sl_recipe *r) {
     const float *v = r->v;
     return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0 || v[58] != 0 || v[60] != 0;
 }
+
+static BOOL wants_depth(const sl_recipe *r) { return lights_depth(r) || masks_depth(r); }
 
 static float *shrunk(id<MTLTexture> img, const float at[4], uint32_t w, uint32_t h, uint32_t bend) {
     id<MTLTexture> to = g_shrink ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA32Float, w, h, MTLTextureUsageShaderWrite)] : nil;
@@ -1220,24 +1324,37 @@ static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->men
 
 static BOOL leans(const sl_recipe *r) { return r->lean[0] != 0 || r->lean[1] != 0; }
 
-// Made once a photo with perspective is drawn: few need it, and it takes a while.
-static id<MTLComputePipelineState> develop_for(const sl_recipe *r) {
-    if (!leans(r)) return g_pso;
-    static dispatch_once_t once;
-    static id<MTLComputePipelineState> made;
-    dispatch_once(&once, ^{
-        NSError *e = nil;
-        made = develop_made(YES, &e);
-        if (!made) fprintf(stderr, "image engine, perspective: %s\n", e.localizedDescription.UTF8String);
-    });
-    return made ?: g_pso;
-}
-
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
 // What a part is drawn from. glow: the light that spreads over the picture, near, farther and far, made for the first part;
 // edge: how far it goes on past the picture's sides, in parts of its own.
 typedef struct { uint32_t made; float fit; SLPhoto *p; SLDepth *map; SLLook *l; const sl_recipe *r; const float *curve; uint32_t w, h; __strong id<MTLTexture> glow[3]; float edge[2]; } drawing;
+
+static id<MTLLibrary> masks_lib(void) {
+    static dispatch_once_t once;
+    static id<MTLLibrary> lib;
+    dispatch_once(&once, ^{
+        NSError *e = nil;
+        lib = shader_made(YES, &e);
+        if (!lib) fprintf(stderr, "image engine, masks: %s\n", e.localizedDescription.UTF8String);
+    });
+    return lib;
+}
+
+// Made once a photo with perspective or masks is drawn: few need it, and it takes a while.
+static id<MTLComputePipelineState> develop_for(const drawing *d) {
+    BOOL masks = d->r->mask_n || d->made >= MADE_SHOWN, lean = leans(d->r);
+    int which = masks * 2 + lean;
+    if (!which) return g_pso;
+    static dispatch_once_t once[4];
+    static id<MTLComputePipelineState> made[4];
+    dispatch_once(&once[which], ^{
+        NSError *e = nil;
+        made[which] = develop_made(masks ? masks_lib() : g_lib, lean, &e);
+        if (!made[which]) fprintf(stderr, "image engine, perspective %d, masks %d: %s\n", lean, masks, e.localizedDescription.UTF8String);
+    });
+    return made[which] ?: g_pso;
+}
 
 // One pass of develop. before and film: what the passes before made, for PASS_AFTER, and where the part starts in those.
 static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass, uint32_t x, uint32_t y, id<MTLTexture> to,
@@ -1252,10 +1369,11 @@ static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass
     } else {
         j.r.look_amount = 0;
     }
-    j.depth = map && wants_depth(d->r);
+    j.depth = map && lights_depth(d->r);
+    j.mask_depth = map && (d->made == MADE_DISTANCE || masks_depth(d->r));
     if (map) { memcpy(j.air, map->air, sizeof j.air); memcpy(j.sun, map->sun, sizeof j.sun); }
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
-    id<MTLComputePipelineState> with = develop_for(d->r);
+    id<MTLComputePipelineState> with = develop_for(d);
     [e setComputePipelineState:with];
     [e setTexture:img atIndex:0];
     [e setTexture:l && l->tex ? l->tex : g_no_look atIndex:1];
@@ -1448,6 +1566,23 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
     }
 }
 
+uint32_t sl_mask_pixels(uint32_t image, const sl_recipe *r, uint32_t w, uint32_t h, const sl_part *part, uint32_t what, uint8_t *out, uint64_t cap) {
+    if (what > SL_MASK_COLOR || !can_draw(CURVE_FLOATS, w, h, part) || (uint64_t)part->x + part->w > w || (uint64_t)part->y + part->h > h || cap < (uint64_t)part->w * part->h * 4) return 0;
+    @autoreleasepool {
+        static const float no_curve[CURVE_FLOATS];
+        SLPhoto *img = held(image, SLPhoto.class);
+        id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA8Unorm, part->w, part->h, MTLTextureUsageShaderWrite)] : nil;
+        drawing d = {.made = MADE_MASK + what, .p = img, .map = img ? map_of(img) : nil, .r = r, .curve = no_curve, .w = w, .h = h};
+        BOOL deep = what == SL_MASK_DISTANCE || (what == SL_MASK_AREA && r->mask_shown && r->mask_shown <= SL_MASKS && r->masks[r->mask_shown - 1].deep);
+        if (!to || (deep && !d.map)) return 0;
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        encode_pass(cb, &d, PASS_ALL, part->x, part->y, to, nil, nil, 0, 0);
+        if (!ran(cb)) return 0;
+        [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
+        return 1;
+    }
+}
+
 // Three surfaces take turns in each slot, so none is drawn into while the window shows it.
 typedef struct { IOSurfaceRef surf[3]; __strong id<MTLTexture> tex[3]; int last; } swap_set;
 enum { SLOT_FIRST = 2, SLOT_LIGHT = 6, SLOTS };  // the first screen and light above white; 3 to 5 are for the export dialog
@@ -1501,7 +1636,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
     if (slot == SLOT_FIRST || slot >= SLOT_LIGHT || !can_draw(curve_len, w, h, part)) return 0;
     @autoreleasepool {
         SLPhoto *img = held(image, SLPhoto.class);
-        return img ? (uint64_t)(uintptr_t)draw_slot(slot, drawing_of(marks ? MADE_MARKED : MADE_PICTURE, img, r, curve, w, h), part) : 0;
+        return img ? (uint64_t)(uintptr_t)draw_slot(slot, drawing_of(marks == 2 && r->mask_shown ? MADE_SHOWN : marks == 1 ? MADE_MARKED : MADE_PICTURE, img, r, curve, w, h), part) : 0;
     }
 }
 

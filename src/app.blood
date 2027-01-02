@@ -82,6 +82,8 @@ pub enum Menu {
     Look
     Folder
     Into
+    /// The kinds of masks to add.
+    Mask
     /// Rename and Delete on one preset's tile.
     Tile { id: u32 }
 }
@@ -182,6 +184,8 @@ pub enum Todo {
     DropImage { image: u32 }
     /// Looks at the color at `(x, y)` of the picture, 0-1, then calls `State.spot_found`.
     Measure { of: Spot, x: f64, y: f64 }
+    /// Looks what is at a place of the picture, 0-1, then calls `State.spot_taken`.
+    TakeSpot { mask: u32, x: f64, y: f64 }
     SaveEdits { rows: Vec<EditRow> }
     /// Folds the typed name into `State.named`, for `State.create_preset`.
     NamePreset
