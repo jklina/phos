@@ -182,6 +182,15 @@ test "in the smallest window the export dialog scrolls to what has the keyboard"
     assert k.w.scroll_of(choices) > 0.0
 }
 
+test "the list of shortcuts leaves room for Done in the smallest window" {
+    let s = some_photos(3)
+    s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
+    s.dialog = .Keys
+    let k = Keys.new(move s)
+    assert k.to("Done, button")
+    assert k.w.rect_of(k.w.focused()) is .Some(it) && it.y > 0.0 && it.y + it.h <= WINDOW_MIN_H
+}
+
 test "the curve and the crop by keyboard" {
     let s = at_screen(.Edit)
     s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]
