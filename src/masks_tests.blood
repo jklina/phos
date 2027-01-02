@@ -304,6 +304,25 @@ test "an export with masks is what Edit shows, across its strips, with glow and 
             for i in 0..got.len() { most = std.f64.max(most, off_by(got[i], want[i].to_f64())) }
             assert got.len() == want.len() && most <= if k == 2 { 2.0 } else { 1.0 }
             Native.image_drop(back)
+            // In a frame it is the same picture, moved.
+            if k != 1 { continue }
+            let l = laid((w, h), Frame { on: true }, .Own, 16_384)
+            assert (l.pw, l.ph) == (w, h) && l.x > 0 && l.y > l.x
+            Native.export_finish(finish_for(l, Frame { on: true }, Stamp {}), [])
+            // Saving let go of the first.
+            let image = Native.image_put(mask_scene(600, 400), 600, 400)
+            lay_brushes(image, e)
+            Native.export_save(run, image, r, e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("framed"), FileFormat { kind: 1 })
+            Native.export_finish(Finish {}, [])
+            assert wait_for(run).kind == EV_EXPORT_SAVED
+            let framed = Native.image_file(std.bytes.of_str("$dir/framed.png"), 4096, 0)
+            let whole = develop(framed, Edit.new().recipe(Edit.new().geometry(l.w, l.h, false), 0), Edit.new().curves(), l.w, l.h, Tile { w: l.w, h: l.h })
+            assert whole.len() == l.w.to_u64() * l.h.to_u64() * 4 && whole[0] == 255 && whole[1] == 255 && whole[2] == 255
+            for y in 0..h.to_u64() {
+                let (from, to) = (y * w.to_u64() * 4, ((y + l.y.to_u64()) * l.w.to_u64() + l.x.to_u64()) * 4)
+                for i in 0..w.to_u64() * 4 { assert whole[to + i] == got[from + i] }
+            }
+            Native.image_drop(framed)
         }
         Native.look_drop(film)
     }
