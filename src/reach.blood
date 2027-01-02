@@ -40,7 +40,7 @@ priv fn panels(s: State) -> Vec<ui.Id> {
 
 /// A section that was just opened comes into view whole, or from its heading on.
 priv fn Reach.unfold(mut r: Reach, mut w: ui.Scene<Msg>, s: State) -> bool {
-    if !(s.screen is .Edit) || s.desk.mending { return false }
+    if !(s.screen is .Edit) || s.mending() { return false }
     let open = s.desk.folds.to_vec().find_index { x => x }
     if open == r.section { return false }
     let list = ui.Id.root().child("root").child("all").child("page").child("edit").child("panel").child("sections")
@@ -192,7 +192,7 @@ pub fn State.menu_bits(s: State) -> (u64, u64) {
     if s.screen is .Edit {
         if s.desk.original { marks |= 1u64 << 9 }
         if s.desk.compare { marks |= 1u64 << 10 }
-        if s.desk.mending { marks |= 1u64 << 38 }
+        if s.mending() { marks |= 1u64 << 38 }
     }
     (on, marks)
 }

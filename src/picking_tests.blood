@@ -188,7 +188,7 @@ test "choosing a spot ends by its button, and when another tool opens" {
     let s = spot_desk()
     edit(mut s, .Spot { of: .Mixer })
     edit(mut s, .Spot { of: .Neutral })
-    assert s.desk.spot is .Neutral
+    assert s.spot() is .Some(.Neutral)
     edit(mut s, .Spot { of: .Neutral })
     assert !s.picking()
     for m in [EditMsg.Crop, EditMsg.Mend, EditMsg.Original] {
@@ -200,7 +200,7 @@ test "choosing a spot ends by its button, and when another tool opens" {
     }
     edit(mut s, .Mend)
     edit(mut s, .Spot { of: .Neutral })
-    assert s.picking() && !s.desk.mending
+    assert s.picking() && !s.mending()
     tell(mut s, .Move { way: .Right, extend: false })
     assert !s.picking()
     edit(mut s, .Crop)

@@ -42,9 +42,9 @@ priv fn with_tool(name: str) -> State {
 priv fn tool_of(s: State) -> str {
     let out = ""
     if s.cropping() { out = "$out crop" }
-    if s.desk.mending { out = "$out mend" }
-    match s.desk.spot { .Mixer => { out = "$out spot-mixer" }, .Neutral => { out = "$out spot-gray" }, .None => {} }
-    if s.desk.masking.arm is .Some(k) { out = "$out draw-${std.text.lower(k.title())}" }
+    if s.mending() { out = "$out mend" }
+    if s.spot() is .Some(of) { out = "$out ${if of is .Mixer { "spot-mixer" } else { "spot-gray" }}" }
+    if s.drawing() is .Some(k) { out = "$out draw-${std.text.lower(k.title())}" }
     if out.is_empty() { " none" } else { out }
 }
 

@@ -43,6 +43,18 @@ pub enum Grab {
     Mask { grip: MaskGrip }
 }
 
+/// What the photo is being used for. One thing at a time: `take_up` starts one, and `lay_down` ends it.
+pub enum Tool {
+    None
+    /// With the edit from before.
+    Crop { from: Edit }
+    Mend
+    /// A click chooses a spot; the note says why the last one didn’t do.
+    Spot { of: Spot, note: str }
+    /// The next drag makes a mask of this kind.
+    Draw { kind: MaskKind }
+}
+
 pub struct Desk {
     /// The open photo, 0 for none, and the edit as it looks right now.
     pub key: u32 = 0
@@ -76,8 +88,7 @@ pub struct Desk {
     pub pan_x: f64 = 0.5
     pub pan_y: f64 = 0.5
 
-    /// While cropping: the edit from before.
-    pub crop_from: Option<Edit> = .None
+    pub tool: Tool = .None
     pub shape: Shape = .Free
     /// Width and height of the custom shape, and the one being typed: 0 or 1, and the text so far.
     pub ratio: [f64; 2] = [7.0, 5.0]
@@ -103,8 +114,7 @@ pub struct Desk {
     /// The curve point the arrow keys move.
     pub point: Option<u64> = .None
 
-    /// The Repair tool is open, its brush across in points, and where the pointer is on the photo.
-    pub mending: bool = false
+    /// The brush across in points, and where the pointer is on the photo.
     pub brush: f32 = 44.0
     pub hover: Option<(f32, f32)> = .None
     /// The line being brushed: x and y in the photo, the radius over its long edge, and 0 for the first
@@ -130,9 +140,6 @@ pub struct Desk {
 
     pub clip: Option<Edit> = .None
 
-    /// What a click on the photo is for, and why the last one didn’t do.
-    pub spot: Spot = .None
-    pub spot_note: str = ""
     /// Clipped areas are marked on the photo.
     pub marks: bool = false
     /// How much of the picture is clipped to black and to white, 0-1.
@@ -254,7 +261,10 @@ pub fn State.size_of(s: State, a: Asset) -> (f64, f64) {
     }
 }
 
-pub fn State.cropping(s: State) -> bool { s.desk.crop_from is .Some(_) }
+pub fn State.cropping(s: State) -> bool { s.desk.tool is .Crop { .. } }
+
+/// Whether the Repair tool is open.
+pub fn State.mending(s: State) -> bool { s.desk.tool is .Mend }
 
 /// Where the open photo is in its history.
 pub fn State.step_at(s: State) -> u64 { if s.edits.get_view(s.desk.key) is .Some(e) { e.at } else { 0 } }
@@ -357,22 +367,39 @@ pub fn State.set_steps(mut s: State, move steps: Vec<Step>) {
 /// Ends whatever was going on with the open photo.
 priv fn State.leave_photo(mut s: State) {
     s.wrap_up()
-    s.end_mend()
-    s.end_spot()
+    s.lay_down()
+    s.desk.hover = .None
     s.end_masks()
 }
 
-/// Puts the other tools away before one is taken up. A new tool has to be added here and to `hands_free`.
-fn State.lay_down(mut s: State) {
-    s.end_mend()
-    s.end_spot()
-    s.disarm()
+/// Starts a tool in place of the one in use, or with `.None` only ends that.
+fn State.take_up(mut s: State, move tool: Tool) {
+    s.lay_down()
+    // Repair shows its brush there at once.
+    if !(tool is .Mend) { s.desk.hover = .None }
     s.desk.original = false
     s.desk.point = .None
+    s.desk.tool = move tool
 }
 
-/// Whether the photo is open in Edit with no tool on it.
-pub fn State.hands_free(s: State) -> bool { s.screen is .Edit && !s.cropping() && !s.desk.mending && !s.picking() }
+/// Puts the tool in use away. A crop counts as Done; a line or a repair that isn't finished is dropped.
+fn State.lay_down(mut s: State) {
+    if s.cropping() { s.end_crop(true) }
+    if s.mending() {
+        s.todo.push(.StopRepair)
+        s.desk.again = []
+        s.desk.again_id = 0
+        s.desk.line = []
+        s.desk.fixing = 0
+        s.desk.mend_failed = false
+        if s.desk.grab is .Brush { s.desk.grab = .None }
+    }
+    if s.desk.tool is .Mend | .Spot { .. } { s.desk.hover = .None }
+    s.desk.tool = .None
+}
+
+/// Whether the photo is open in Edit as it is, with at most a mask to be drawn.
+pub fn State.hands_free(s: State) -> bool { s.screen is .Edit && s.desk.tool is .None | .Draw { .. } }
 
 pub fn State.go(mut s: State, to: Screen) {
     s.menu = .None
@@ -619,7 +646,7 @@ pub fn State.shot(s: State, scale: f32, before: bool) -> Option<Shot> {
     .Some(Shot { image: s.desk.image, edit, whole: s.cropping(), w, h, part, marks: !before && s.marking(), mask: if before { 0 } else { s.mask_shown() } })
 }
 
-pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit && !s.desk.original && !s.cropping() && !s.desk.mending }
+pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit && !s.desk.original && !s.cropping() && !s.mending() }
 
 // ---- controls ----
 
@@ -664,17 +691,17 @@ pub fn State.value_of(s: State, ix: u64) -> f64 {
 
 priv fn State.start_crop(mut s: State) {
     if s.cropping() || s.desk.key == 0 { return }
-    s.lay_down()
-    s.desk.crop_from = .Some(s.desk.edit.clone())
+    s.take_up(.Crop { from: s.desk.edit.clone() })
     s.desk.shape = .Free
     s.desk.across = false
 }
 
 priv fn State.end_crop(mut s: State, keep: bool) {
-    let .Some(was) = s.desk.crop_from.take() else { return }
+    if !s.cropping() { return }
+    let .Crop { from } = std.mem.replace(mut s.desk.tool, .None) else { return }
     s.menu = .None
     s.desk.grab = .None
-    if keep { s.commit("Crop") } else { s.desk.edit = move was }
+    if keep { s.commit("Crop") } else { s.desk.edit = move from }
 }
 
 /// The chosen shape as fractions of the turned photo, 0 for any.
@@ -707,7 +734,7 @@ priv fn side_of(text: str) -> Option<f64> {
 
 priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32, w: f32, h: f32) {
     if kind is .Start {
-        s.desk.grab = if s.desk.mending { if s.start_line(x, y) { .Brush } else { .None } }
+        s.desk.grab = if s.mending() { if s.start_line(x, y) { .Brush } else { .None } }
             else if s.cropping() { grab_crop(s.desk.edit.crop, x, y, w, h) }
             else if s.picking() { if s.zoomed() { .Pan { x: s.desk.pan_x, y: s.desk.pan_y } } else { .None } }
             else if s.grab_mask(x, y) is .Some(g) { g }
@@ -750,7 +777,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
 /// Where the handle of the lamp (`LAMP_X`) or of the rays (`RAYS_X`) is on the visible part of the photo,
 /// in points. Shown while its section is open. One outside the photo is shown at its edge.
 pub fn State.lamp_spot(s: State, ix: u64) -> Option<(f32, f32)> {
-    if !s.hands_free() || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.desk.original || s.desk.image == 0 || !(s.desk.masking.arm is .None) || !(s.mask_ix() is .None) { return .None }
+    if !s.hands_free() || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.desk.original || s.desk.image == 0 || s.drawing() is .Some(_) || !(s.mask_ix() is .None) { return .None }
     let .Some(a) = s.asset(s.desk.key) else { return .None }
     if ix == RAYS_X && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .None { return .None }
     let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.value_of(ix) / 100.0, s.value_of(ix + 1) / 100.0)
@@ -805,7 +832,7 @@ pub const BRUSH_MAX: f32 = 160.0
 
 /// Whether the photo can be brushed: it is there at its full size, or won't be, and nothing is being repaired.
 pub fn State.can_brush(s: State) -> bool {
-    s.desk.mending && s.desk.image != 0 && (!s.desk.rough || s.desk.failed) && s.desk.fixing == 0 && s.desk.edit.repairs.len() < REPAIRS_MOST
+    s.mending() && s.desk.image != 0 && (!s.desk.rough || s.desk.failed) && s.desk.fixing == 0 && s.desk.edit.repairs.len() < REPAIRS_MOST
 }
 
 /// Whether repairs are made by the small model: by choice, or as there is no other.
@@ -814,19 +841,7 @@ pub fn State.quick_now(s: State) -> bool { s.quick || !s.fill_there }
 /// Whether the last repair can be done over for another result.
 pub fn State.can_again(s: State) -> bool {
     let n = s.desk.edit.repairs.len()
-    s.desk.mending && s.desk.image != 0 && s.fill_there && s.desk.fixing == 0 && !s.desk.again.is_empty() && n > 0 && s.desk.edit.repairs[n - 1].id == s.desk.again_id
-}
-
-fn State.end_mend(mut s: State) {
-    if s.desk.mending { s.todo.push(.StopRepair) }
-    s.desk.again = []
-    s.desk.again_id = 0
-    s.desk.mending = false
-    s.desk.hover = .None
-    s.desk.line = []
-    s.desk.fixing = 0
-    s.desk.mend_failed = false
-    if s.desk.grab is .Brush { s.desk.grab = .None }
+    s.mending() && s.desk.image != 0 && s.fill_there && s.desk.fixing == 0 && !s.desk.again.is_empty() && n > 0 && s.desk.edit.repairs[n - 1].id == s.desk.again_id
 }
 
 priv fn State.start_line(mut s: State, x: f32, y: f32) -> bool {
@@ -1286,7 +1301,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         .Flip => if s.cropping() { s.desk.edit.mirror() }
         .Mend => {
             if s.cropping() { return }
-            if s.desk.mending { s.end_mend()
+            if s.mending() { s.lay_down()
                 return }
             if !(s.screen is .Edit) {
                 s.go(.Edit)
@@ -1294,11 +1309,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             }
             if s.desk.key == 0 { return }
             s.menu = .None
-            s.end_spot()
-            s.disarm()
-            s.desk.mending = true
-            s.desk.original = false
-            s.desk.point = .None
+            s.take_up(.Mend)
             s.todo.push(.WarmRepair)
         }
         .Brush { to } => s.desk.brush = std.f32.clamp(to, BRUSH_MIN, BRUSH_MAX)
@@ -1313,7 +1324,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.quick = on
             s.todo.push(.SavePrefs)
             if on { s.todo.push(.StopRepair) }
-            if s.desk.mending { s.todo.push(.WarmRepair) }
+            if s.mending() { s.todo.push(.WarmRepair) }
         }
         .MendAgain => {
             if !s.can_again() { return }
@@ -1335,7 +1346,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Shift { ix, dx, dy } => s.shift_light(ix, dx, dy)
         .Original => if !s.cropping() {
-            s.end_spot()
+            if s.picking() { s.lay_down() }
             s.desk.original = !s.desk.original
         }
         .Compare => {

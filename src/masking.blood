@@ -14,8 +14,6 @@ pub struct Masking {
     pub erase: bool = false
     /// Which parts of its panel are open: where it acts, light, color.
     pub folds: [bool; 3] = [true, true, true]
-    /// The kind the next drag on the photo makes.
-    pub arm: Option<MaskKind> = .None
     /// The name or the number being typed.
     pub naming: Option<str> = .None
     pub typing: Option<(MaskDial, str)> = .None
@@ -106,13 +104,16 @@ pub fn State.mask_ix(s: State) -> Option<u64> { if s.desk.masking.at == 0 { .Non
 
 pub fn State.mask_kind(s: State) -> Option<MaskKind> { if s.mask_ix() is .Some(i) { .Some(s.desk.edit.masks[i].kind) } else { .None } }
 
+/// The kind of mask the next drag on the photo makes.
+pub fn State.drawing(s: State) -> Option<MaskKind> { if s.desk.tool is .Draw { kind } { .Some(kind) } else { .None } }
+
 /// Whether anything of a mask may be drawn on the photo, or started there.
 priv fn State.can_mask(s: State) -> bool { s.hands_free() && s.desk.image != 0 && !s.desk.original }
 
 /// The mask whose area the photo shows now, 0 for none.
 pub fn State.mask_shown(s: State) -> u32 {
     if !s.can_mask() || !(s.desk.grab is .None | .Mask { .. } | .Pan { .. }) { return 0 }
-    let id = if s.desk.masking.over != 0 { s.desk.masking.over } else if s.desk.masking.show && s.desk.masking.arm is .None { s.desk.masking.at } else { 0 }
+    let id = if s.desk.masking.over != 0 { s.desk.masking.over } else if s.desk.masking.show && s.drawing() is .None { s.desk.masking.at } else { 0 }
     if s.desk.edit.mask(id) is .Some(_) { id } else { 0 }
 }
 
@@ -120,18 +121,18 @@ pub fn State.mask_shown(s: State) -> u32 {
 pub fn State.mask_waits(s: State) -> bool { if s.desk.edit.mask(s.mask_shown()) is .Some(i) { s.desk.edit.masks[i].deep() } else { false } }
 
 /// Whether a click on the photo takes the mask's color, brightness or distance from there.
-pub fn State.mask_takes(s: State) -> bool { s.can_mask() && !s.comparing() && s.desk.masking.arm is .None && s.mask_kind() is .Some(k) && !k.placed() && !(k is .Brush) }
+pub fn State.mask_takes(s: State) -> bool { s.can_mask() && !s.comparing() && s.drawing() is .None && s.mask_kind() is .Some(k) && !k.placed() && !(k is .Brush) }
 
 /// Whether a drag on the photo paints.
-pub fn State.mask_paints(s: State) -> bool { s.can_mask() && !s.comparing() && s.desk.masking.arm is .None && s.mask_kind() is .Some(.Brush) }
+pub fn State.mask_paints(s: State) -> bool { s.can_mask() && !s.comparing() && s.drawing() is .None && s.mask_kind() is .Some(.Brush) }
 
 /// Whether the chosen mask has handles on the photo.
-pub fn State.mask_held(s: State) -> bool { s.can_mask() && s.desk.masking.arm is .None && s.mask_kind() is .Some(k) && k.placed() }
+pub fn State.mask_held(s: State) -> bool { s.can_mask() && s.drawing() is .None && s.mask_kind() is .Some(k) && k.placed() }
 
 /// What is said on the photo.
 pub fn State.mask_text(s: State) -> str {
     if !s.can_mask() { return "" }
-    if s.desk.masking.arm is .Some(k) { return if k is .Linear { "Drag from where it should be full to where it should end. Return puts it in the middle." } else { "Drag outward from the center. Return puts it in the middle." } }
+    if s.drawing() is .Some(k) { return if k is .Linear { "Drag from where it should be full to where it should end. Return puts it in the middle." } else { "Drag outward from the center. Return puts it in the middle." } }
     if s.mask_paints() && s.mask_ix() is .Some(i) {
         let n = s.desk.edit.masks[i].line.len()
         if n >= SPOTS_MOST * 4 { return "There is no room for more in this mask. Add another to go on." }
@@ -315,9 +316,6 @@ priv fn State.dial_commit(mut s: State, d: MaskDial) {
     s.mask_commit("${d.title()} $plus${number(v)}")
 }
 
-/// Gives up drawing a mask.
-fn State.disarm(mut s: State) { s.desk.masking.arm = .None }
-
 /// Records a name or number that was being typed.
 fn State.end_mask_typing(mut s: State) {
     if s.desk.masking.naming.take() is .Some(text) && s.mask_ix() is .Some(i) {
@@ -335,7 +333,6 @@ fn State.end_masks(mut s: State) {
     s.desk.masking.at = 0
     s.desk.masking.over = 0
     s.desk.masking.show = false
-    s.desk.masking.arm = .None
     s.desk.masking.was = .None
     if s.desk.grab is .Mask { .. } { s.desk.grab = .None }
 }
@@ -345,7 +342,7 @@ priv fn State.put_mask(mut s: State, move m: Mask) {
     let id = s.desk.edit.mask_id()
     s.desk.edit.masks.push(Mask { id, name: s.desk.edit.mask_title(m.kind), ..m })
     s.desk.masking.at = id
-    s.desk.masking.arm = .None
+    s.lay_down()
 }
 
 /// Records a new mask.
@@ -358,12 +355,9 @@ priv fn State.add_mask(mut s: State, kind: MaskKind, mut cmds: ui.Cmds<Msg>) {
         s.say("A photo can have $MASKS_MOST masks", mut cmds)
         return
     }
-    s.lay_down()
+    s.take_up(if kind.placed() { .Draw { kind } } else { .None })
     s.desk.masking.over = 0
-    if kind.placed() {
-        s.desk.masking.arm = .Some(kind)
-        return
-    }
+    if kind.placed() { return }
     s.desk.masking.show = true
     if kind is .Brush { s.desk.masking.erase = false }
     // Depth starts with the nearer half, as where things are may not be known yet; color and brightness with what is in the middle.
@@ -422,7 +416,7 @@ pub fn State.spot_taken(mut s: State, mask: u32, x: f64, y: f64, color: Option<[
 /// Takes hold of the mask under the pointer, or starts the one to be drawn.
 fn State.grab_mask(mut s: State, x: f32, y: f32) -> Option<Grab> {
     let .Some(f) = s.ground() else { return .None }
-    if s.desk.masking.arm is .Some(kind) && s.can_mask() {
+    if s.drawing() is .Some(kind) && s.can_mask() {
         s.put_mask(f.drawn(kind, x, y, x, y))
         let .Some(i) = s.mask_ix() else { return .None }
         s.desk.masking.was = .Some(s.desk.edit.masks[i].clone())
@@ -505,9 +499,8 @@ priv fn State.drop_drag(mut s: State) {
 
 priv fn State.pick_mask(mut s: State, id: u32) {
     s.drop_drag()
-    s.end_spot()
+    if s.picking() || s.drawing() is .Some(_) { s.lay_down() }
     s.desk.masking.at = id
-    s.desk.masking.arm = .None
     s.desk.masking.over = 0
     s.menu = .None
     if id == 0 { s.desk.masking.show = false }
@@ -519,7 +512,7 @@ pub fn State.on_mask(mut s: State, move m: MaskMsg, mut cmds: ui.Cmds<Msg>) {
     match m {
         .Add { kind } => s.add_mask(kind, mut cmds)
         .Middle => {
-            let .Some(kind) = s.desk.masking.arm else { return }
+            let .Some(kind) = s.drawing() else { return }
             let .Some(f) = s.ground() else { return }
             s.put_mask(f.usual(kind, f.st.see.w / 2.0, f.st.see.h * if kind is .Linear { 0.4 } else { 0.5 }))
             s.added(kind)
@@ -530,7 +523,7 @@ pub fn State.on_mask(mut s: State, move m: MaskMsg, mut cmds: ui.Cmds<Msg>) {
         // The next tile may have been entered before this one was left.
         .Out { id } => if s.desk.masking.over == id { s.desk.masking.over = 0 }
         .Fold { ix } => if ix < 3 { s.desk.masking.folds[ix] = !s.desk.masking.folds[ix] }
-        .Back => if !(s.desk.masking.arm is .None) { s.disarm() } else { s.pick_mask(0) }
+        .Back => if s.drawing() is .Some(_) { s.lay_down() } else { s.pick_mask(0) }
         _ => {
             let .Some(i) = s.mask_ix() else { return }
             s.change_mask(move m, i)
