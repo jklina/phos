@@ -245,6 +245,16 @@ test "another photo of several can be looked at" {
     assert !s.needs_colors(s.out.keys[29]) && s.frame_rgb(s.out.keys[29]) == .Some(3u32)
 }
 
+test "a frame in a photo's own color asks for the colors again when the dialog opens" {
+    let s = framing(3)
+    out(mut s, .Frame { to: Frame { ink: .Photo { role: 2 }, ..s.out.frame } })
+    s.dialog = .None
+    for k in s.out.keys { s.pool.items.insert(k, Thumb { asked: 300 }) }
+    out(mut s, .Ask)
+    assert s.out.keys.len() == 3
+    for k in s.out.keys { assert s.needs_colors(k) && s.pool.items.lookup(k) is .Some(t) && t.asked == 0 }
+}
+
 test "the watermark is dragged along with the pointer, holds on to the edges, and goes by arrow keys" {
     let s = framing(1)
     out(mut s, .Stamp { to: Stamp { text: "Mine", ..s.out.stamp.clone() } })
@@ -395,6 +405,11 @@ test "a text is where it was put, inside the photo, also one too long for it" {
                     if x == 0.5 { assert std.i64.abs((left + right).to_i64() - l.w.to_i64()) < 12 }
                 }
             }
+        }
+        // Nothing to see, so nothing is saved: a zero-width space, and a letter that is empty.
+        for text in ["\u{200b}", "\u{3164}"] {
+            let (_, none) = in_frame(run, dir, "blank", px, (600, 400), f, Stamp { on: true, text: text.clone() }, .Own, png)
+            assert none.is_empty()
         }
         // White letters, and black ones half see-through.
         let (_, white) = in_frame(run, dir, "white", px, (600, 400), Frame {}, Stamp { on: true, text: "██", strength: 100, size: 20 }, .Own, png)

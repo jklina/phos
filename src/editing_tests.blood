@@ -153,13 +153,21 @@ test "a shape can be typed, and every shape can stand or lie" {
     edit(mut s, .Ratio { ix: 0, text: "2,39" })
     edit(mut s, .Ratio { ix: 1, text: "1" })
     assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001
-    // Nonsense and shapes too long to keep leave it as it was.
-    for t in ["", "-3", "x", "0", "90"] { edit(mut s, .Ratio { ix: 1, text: t.clone() }) }
-    assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001 && s.desk.ratio_typing == .Some((1u64, "90"))
+    // Nonsense leaves it as it was.
+    for t in ["", "-3", "x", "0"] { edit(mut s, .Ratio { ix: 1, text: t.clone() }) }
+    assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001 && s.desk.ratio_typing == .Some((1u64, "0"))
     edit(mut s, .RatioTyped)
     assert s.desk.ratio_typing is .None
     edit(mut s, .Swap)
     assert std.f64.abs(crop_ratio(s) - 1.0 / 2.39) < 0.000001 && s.desk.ratio == [1.0, 2.39]
+    // Large numbers, digit by digit: on the way the shape is too long to keep.
+    edit(mut s, .Shape { ix: SHAPES.len() - 1 })
+    for t in ["1", "19", "192", "1920"] { edit(mut s, .Ratio { ix: 0, text: t.clone() }) }
+    assert std.f64.abs(crop_ratio(s) - 10.0) < 0.000001
+    for t in ["1", "10", "108", "1080"] { edit(mut s, .Ratio { ix: 1, text: t.clone() }) }
+    assert std.f64.abs(crop_ratio(s) - 16.0 / 9.0) < 0.000001 && s.desk.ratio == [1920.0, 1080.0]
+    edit(mut s, .Ratio { ix: 0, text: "1" })
+    edit(mut s, .Ratio { ix: 1, text: "2.39" })
     // A corner keeps it.
     edit(mut s, .Stretch { dx: -0.05, dy: 0.0 })
     assert std.f64.abs(crop_ratio(s) - 1.0 / 2.39) < 0.000001

@@ -35,6 +35,13 @@ static CGContextRef canvas(size_t w, size_t h) {
     return cx;
 }
 
+// Whether anything was drawn on it.
+static BOOL seen(CGContextRef cx) {
+    const uint8_t *px = CGBitmapContextGetData(cx);
+    for (size_t i = 3, n = CGBitmapContextGetBytesPerRow(cx) * CGBitmapContextGetHeight(cx); i < n; i += 4) if (px[i]) return YES;
+    return NO;
+}
+
 NSData *sl_mark_stamp(NSString *path) {
     struct stat st;
     if (!path.length || stat(path.fileSystemRepresentation, &st)) return NSData.data;
@@ -93,10 +100,7 @@ static CGImageRef read_picture(NSString *path, uint32_t *wrong) {
         CGContextRef cx = img ? canvas(CGImageGetWidth(img), CGImageGetHeight(img)) : NULL;
         if (cx) {
             CGContextDrawImage(cx, CGRectMake(0, 0, CGImageGetWidth(img), CGImageGetHeight(img)), img);
-            const uint8_t *px = CGBitmapContextGetData(cx);
-            BOOL seen = NO;
-            for (size_t i = 3, n = CGBitmapContextGetBytesPerRow(cx) * CGBitmapContextGetHeight(cx); i < n && !seen; i += 4) seen = px[i] > 0;
-            if (seen) out = CGBitmapContextCreateImage(cx);  // a damaged one can draw nothing at all
+            if (seen(cx)) out = CGBitmapContextCreateImage(cx);  // a damaged one can draw nothing at all
             CGContextRelease(cx);
         }
         CGImageRelease(img);
@@ -186,6 +190,8 @@ uint32_t sl_finished(SLFinish *finish, CGImageRef picture, CGImageRef stops, BOO
         if (img) cx = draw_picture(img, f);
         CGImageRelease(img);
     }
+    // A text can have nothing to see in it, and memory can run out: no photo is saved as if it had its watermark.
+    if (f->mark && !wrong && !(cx && seen(cx))) wrong = SL_MARK_BLANK;
     uint32_t mw = cx ? (uint32_t)CGBitmapContextGetWidth(cx) : 0, mh = cx ? (uint32_t)CGBitmapContextGetHeight(cx) : 0;
     const uint8_t *drawn = cx ? CGBitmapContextGetData(cx) : NULL;
     if (mark) { mark[0] = mw; mark[1] = mh; }

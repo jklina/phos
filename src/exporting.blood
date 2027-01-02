@@ -299,14 +299,15 @@ pub fn export_error(why: u64) -> str {
         4 => "There isn’t enough space on the disk."
         5 => "Phos isn’t allowed to save in that folder."
         6 => "The folder isn’t there any more."
-        8 => "The picture of the watermark couldn’t be read, so the photo wasn’t saved without it."
+        8 => "The watermark couldn’t be made, so the photo wasn’t saved without it."
         _ => "The file couldn’t be saved."
     }
 }
 
-/// What is wrong with a watermark's picture, `SL_MARK_*` in C.
+/// What is wrong with a watermark, `SL_MARK_*` in C.
 pub fn stamp_error(why: u64) -> str {
     match why {
+        4 => "Nothing of the watermark can be seen."
         1 => "The picture of the watermark isn’t there any more."
         2 => "The picture of the watermark is too large. It can have 20 MB, 50 megapixels and 12,000 pixels a side."
         _ => "The picture of the watermark couldn’t be read. Choose a PNG, JPEG, HEIF, TIFF, WebP or GIF file."
@@ -380,9 +381,9 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
             s.out.colors = Map.new()
             // At 100% a frame would be out of view.
             s.out.proof = Proof { key: s.out.keys[0], fit: s.out.frame.on || s.out.stamp.on }
-            s.want_colors()
             s.todo.push(.ProofOpen { key: s.out.keys[0] })
             s.open_dialog(.Export, mut cmds)
+            s.want_colors()  // only counts once the dialog is open
         }
         .Format { ix } => {
             s.out.format = std.num.min(ix, FORMATS.len() - 1)

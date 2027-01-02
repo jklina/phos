@@ -2,7 +2,7 @@
 namespace phos
 
 /// The masks' tiles, which share one picture, and what it was last made from.
-struct MaskTiles { slot: ui.ExternalSlot, of: Option<TilesOf> = .None, areas: Vec<Area> = [], spread_of: Option<(u32, Edit)> = .None }
+struct MaskTiles { slot: ui.ExternalSlot, of: Option<TilesOf> = .None, areas: Vec<Area> = [], spread_of: Option<(u32, Edit)> = .None, spread_key: u32 = 0 }
 
 /// Where one mask acts, as gray pixels.
 priv struct Area { mask: Mask, px: Vec<u8> }
@@ -38,6 +38,11 @@ priv fn Mask.area_only(m: Mask) -> Mask { Mask { id: 1, name: "", on: true, set:
 /// Brings the tiles and the picture of distances up to date.
 fn paint_masks(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut t: MaskTiles, scale: f32) needs { Native, ui.WindowHost } {
     let .Some(a) = s.asset(s.desk.key) else { return }
+    if t.spread_key != s.desk.key {
+        t.spread_key = s.desk.key
+        t.spread_of = .None
+        s.desk.masking.spread = []
+    }
     if !(s.screen is .Edit) || s.desk.image == 0 || s.desk.edit.masks.is_empty() {
         if s.desk.masking.tiles.is_none() { return }
         s.desk.masking.tiles = ui.ImageId.none()

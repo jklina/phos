@@ -240,7 +240,7 @@ void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees
 enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_HEIF = 4, SL_TIFF = 5, SL_FORMATS = 6,
        SL_PROOF_DRAWN = 16, SL_PROOF_DONE = 17, SL_PROOF_FAILED = 18,
        SL_PROOF_COLOR = 19 /* and the four after it */, SL_PROOF_MARK = 24, SL_PROOF_NO_MARK = 25 };
-enum { SL_MARK_GONE = 1, SL_MARK_LARGE = 2, SL_MARK_BROKEN = 3 };  // what is wrong with the picture of a watermark
+enum { SL_MARK_GONE = 1, SL_MARK_LARGE = 2, SL_MARK_BROKEN = 3, SL_MARK_BLANK = 4 };  // what is wrong with a watermark's picture, or nothing of it can be seen
 // quality: 0-1, not for PNG and TIFF. lossless: only for WebP and JPEG XL.
 typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_format;  // hdr 1: with what is brighter than white, in a JPEG
 

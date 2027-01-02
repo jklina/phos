@@ -198,6 +198,35 @@ test "where a mask acts is shown only in Edit and not by what isn't a mask" {
     assert s.mask_shown() == 0
 }
 
+test "choosing another mask during a drag gives the drag up, and ends picking a color" {
+    let s = mask_desk()
+    for x in [0.3f32, 0.7f32] {
+        mask_do(mut s, .Add { kind: .Radial })
+        pull(mut s, (x, 0.5), (x, 0.5))
+    }
+    let was = s.desk.edit.clone()
+    let see = s.stage().see
+    let (fx, fy) = (see.w * 0.7, see.h * 0.5)
+    for (kind, to) in [(ui.DragKind.Start, fx), (.Move, fx - 40.0), (.Move, fx - 60.0), (.End, fx - 60.0)] {
+        tell(mut s, .Edit { do: .Drag { kind, x: to, y: fy, from_x: fx, from_y: fy, w: see.w, h: see.h } })
+        if kind is .Move && s.mask_ix() == .Some(1) {
+            assert s.desk.edit != was
+            mask_do(mut s, .Nth { n: 1 })
+        }
+    }
+    assert s.desk.edit == was && s.mask_ix() == .Some(0) && s.desk.steps.len() == 3
+    // Esc while one is drawn leaves none.
+    mask_do(mut s, .Add { kind: .Linear })
+    for (kind, to) in [(ui.DragKind.Start, fx), (.Move, fx - 40.0)] { tell(mut s, .Edit { do: .Drag { kind, x: to, y: fy, from_x: fx, from_y: fy, w: see.w, h: see.h } }) }
+    assert s.desk.edit.masks.len() == 3
+    mask_do(mut s, .Back)
+    assert s.desk.edit == was && s.desk.masking.was is .None
+    tell(mut s, .Edit { do: .Spot { of: .Neutral } })
+    assert s.picking()
+    mask_do(mut s, .Nth { n: 2 })
+    assert !s.picking() && s.mask_ix() == .Some(1)
+}
+
 test "another photo starts with the whole photo, and pasting leaves its masks alone" {
     let s = mask_desk()
     mask_do(mut s, .Add { kind: .Radial })

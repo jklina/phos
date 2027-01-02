@@ -678,7 +678,8 @@ priv fn State.norm(s: State) -> f64 {
     let g = s.desk.edit.geometry(a.w, a.h, true)
     let base = g.w / g.h
     match s.desk.shape {
-        .Custom => s.desk.ratio[0] / s.desk.ratio[1] / base
+        // Longer than this it couldn't keep its shape.
+        .Custom => std.f64.clamp(s.desk.ratio[0] / s.desk.ratio[1], 0.1, 10.0) / base
         .Original if s.desk.across => 1.0 / (base * base)
         _ => s.desk.shape.norm(base)
     }
@@ -1267,10 +1268,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         .Ratio { ix, text } => {
             if !s.cropping() || ix > 1 { return }
             if side_of(text) is .Some(v) {
-                let to = s.desk.ratio
-                to[ix] = v
-                // Longer than this it couldn't keep its shape.
-                if to[0] / to[1] >= 0.1 && to[0] / to[1] <= 10.0 { s.desk.ratio = to }
+                s.desk.ratio[ix] = v
                 s.desk.edit.crop = s.desk.edit.crop.shaped(s.norm())
             }
             s.desk.ratio_typing = .Some((ix, text))

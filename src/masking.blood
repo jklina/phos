@@ -467,7 +467,7 @@ priv fn State.paint_to(mut s: State, i: u64, x: f32, y: f32, starts: bool) {
 
 fn State.drag_mask(mut s: State, grip: MaskGrip, kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32) {
     let .Some(was) = s.desk.masking.was.clone() else { return }
-    let .Some(i) = s.mask_ix() else { return }
+    let .Some(i) = s.desk.edit.mask(was.id) else { return }
     let .Some(f) = s.ground() else { return }
     let fresh = s.desk.masking.fresh
     if grip is .Paint {
@@ -494,7 +494,19 @@ fn State.drag_mask(mut s: State, grip: MaskGrip, kind: ui.DragKind, x: f32, y: f
     s.mask_commit(match grip { .Turn => "Turn", .Feather => "Feather ${number(s.desk.edit.masks[i].feather)}", .Wide | .High => "Size", _ => "Move" })
 }
 
+/// Gives up a drag that isn't over, such as when another mask is chosen by keyboard.
+priv fn State.drop_drag(mut s: State) {
+    let .Some(was) = s.desk.masking.was.take() else { return }
+    if s.desk.edit.mask(was.id) is .Some(i) {
+        if s.desk.masking.fresh { s.desk.edit.masks.retain { m => m.id != was.id } } else { s.desk.edit.masks[i] = was }
+    }
+    s.desk.masking.fresh = false
+    if s.desk.grab is .Mask { .. } { s.desk.grab = .None }
+}
+
 priv fn State.pick_mask(mut s: State, id: u32) {
+    s.drop_drag()
+    s.end_spot()
     s.desk.masking.at = id
     s.desk.masking.arm = .None
     s.desk.masking.over = 0
