@@ -146,6 +146,36 @@ fn choice(mut v: ui.View<Msg>, key: str, name: str, w: f32, options: [str], at: 
     }
 }
 
+/// One choice out of a few, side by side in `w` by `h`. What is chosen is raised; a line in `inks` under one says that it has been
+/// changed. VoiceOver reads `group` before each name.
+fn segments(mut v: ui.View<Msg>, key: str, group: str, names: [str], at: u64, inks: [Option<u32>], w: f32, h: f32, pick: u64 -> Msg) {
+    // Each as wide as its name needs, roughly, with the same room around it.
+    let room = w - 4.0 - (names.len() - 1).to_f32()
+    for n in names { room -= name_w(n) }
+    room /= names.len().to_f32()
+    v.row(key, ui.Box { gap: 1.0, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 8.0 }), ..fixed(w, h) }) { mut v =>
+        for i in 0..names.len() {
+            let on = i == at
+            let st = v.style(ui.Style { bg: .Some(if on { rgb(RAISE2) } else { ui.Color.clear() }), radius: 6.0, focus_for: v.scope_id().index(i) })
+            let ink: Option<u32> = if i < inks.len() { inks[i] } else { .None }
+            v.stack_ix(i, ui.Box { style: st, ..fixed(name_w(names[i]) + room, h - 4.0) }) { mut v =>
+                v.on_click(pick(i))
+                v.row("name", ui.Box { align: .Center, justify: .Center, ..ui.Box.fill() }) { mut v => words(mut v, names[i], 13.0, ui.FACE_REGULAR, if on { 0xffffff } else { MUTED }) }
+                if ink is .Some(c) { v.col("under", ui.Box { justify: .End, pad: ui.Insets.xy(8.0, 2.0), ..ui.Box.fill() }) { mut v => v.rect("line", ui.Box { w: .Fill, h: pt(2.0), style: v.style(ui.Style { bg: .Some(rgb(c)), radius: 1.0 }) }) } }
+            }
+            v.describe_label("$group: ${names[i]}")
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if ink is .Some(_) { "changed" } else { "" })
+        }
+    }
+}
+
+/// About how wide a short name is at 13 points.
+priv fn name_w(name: str) -> f32 {
+    let w: f32 = 0.0
+    for b in std.bytes.of_str(name) { w += if b == 'i' || b == 'l' || b == 't' || b == 'r' { 3.8 } else if b == 'M' || b == 'w' || b == 'm' { 11.0 } else { 7.5 } }
+    w
+}
+
 /// A bar that is `part`, 0 to 1, full.
 fn progress(mut v: ui.View<Msg>, w: f32, part: f32, label: str) {
     v.stack("bar", fixed(w, 6.0)) { mut v =>

@@ -188,7 +188,7 @@ test "what is measured lies where the photo shows it, and has nothing in it from
     let want = e.geometry(600, 400, false)
     for m in [e.before_mixer(), e.before_balance(MEASURE_EV)] {
         for (x, y) in [(0.0f64, 0.0f64), (0.3f64, 0.8f64), (1.0f64, 1.0f64)] { assert m.geometry(600, 400, false).to_photo(x, y) == want.to_photo(x, y) }
-        for ix in [VIBRANCE, SHADOW_AMOUNT, MIDTONE_AMOUNT, OVERALL_AMOUNT, BLOOM, HALATION, GRAIN] { assert m.p[ix] == 0.0 }
+        for ix in [VIBRANCE, SHADOW_AMOUNT, MIDTONE_AMOUNT, OVERALL_AMOUNT, SHADOW_LUM, OVERALL_LUM, BLOOM, HALATION, GRAIN] { assert m.p[ix] == 0.0 }
     }
     assert e.before_mixer().p[FADE] == e.p[FADE]
 }

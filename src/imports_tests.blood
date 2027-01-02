@@ -121,6 +121,12 @@ test "grading Lightroom lists but doesn't use changes nothing" {
     assert xmp_error(sheet_of(hues, "")) == "It doesn’t change anything."
 }
 
+test "the brightness of Lightroom's color grading comes along" {
+    let f = read_xmp(sheet_of("c:ColorGradeShadowLum=\"-20\" c:ColorGradeMidtoneLum=\"15\" c:ColorGradeHighlightLum=\"+30\" c:ColorGradeGlobalLum=\"-130\"", ""))?
+    assert f.edit.p[SHADOW_LUM] == -20.0 && f.edit.p[MIDTONE_LUM] == 15.0 && f.edit.p[HIGHLIGHT_LUM] == 30.0 && f.edit.p[OVERALL_LUM] == -100.0
+    assert f.left_out.is_empty() && f.edit.p[FADE] == 0.0 && f.edit.p[BLOOM] == 0.0 && f.edit.p[HALATION] == 0.0
+}
+
 test "a Lightroom curve is put in order, and one that is nearly straight is none" {
     let point = "<rdf:li>"
     let seq = "<c:ToneCurvePV2012><rdf:Seq>$point 255, 255</rdf:li>${point}64, 40</rdf:li>${point}65, 90</rdf:li>${point}0, 0</rdf:li>${point}bad</rdf:li></rdf:Seq></c:ToneCurvePV2012>"

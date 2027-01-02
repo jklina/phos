@@ -130,7 +130,8 @@
     "midHue": 190,
     "midAmt": 30,
     "allHue": 0,
-    "allAmt": 8
+    "allAmt": 8,
+    "allLum": -5
    },
    "curve": null,
    "red": [
@@ -157,9 +158,7 @@
      0.8
     ]
    ],
-   "left_out": [
-    "color grading brightness"
-   ]
+   "left_out": []
   },
   "bad-adobe-profile.xmp": {
    "error": "It is an Adobe profile, not a preset. Only presets can be imported."

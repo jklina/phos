@@ -181,7 +181,7 @@ try:
     m.bad("organize_album", "no Phos album", album="Nothing", remove=ids[:1])
 
     opts = json.loads(m.good("editing_options"))
-    ok("75 settings and presets", len(opts["settings_as_min_max_default"]) == 75 and opts["presets"], list(opts["presets"]))
+    ok("79 settings and presets", len(opts["settings_as_min_max_default"]) == 79 and opts["presets"], list(opts["presets"]))
     m.bad("edit_photos", "no setting called", ids=ids[:1], settings={"sparkle": 3})
     m.bad("edit_photos", "from -100 to 100", ids=ids[:1], settings={"contrast": 300})
     m.bad("edit_photos", "past the edge", ids=ids[:1], crop={"x": 0.5, "width": 0.8})
@@ -195,6 +195,9 @@ try:
     m.good("edit_photos", ids=ids[:1], perspective_vertical=40, perspective_horizontal=-10)
     e = json.loads(m.good("get_edits", id=ids[0]))
     ok("perspective is kept, and seen", e["perspective_vertical"] == 40 and e["perspective_horizontal"] == -10 and m.good("view_photos", ids=ids[:1], size=512)[0] != after, e)
+    m.good("edit_photos", ids=ids[:1], settings={"shadow_luminance": 40, "global_luminance": -20, "blue_brightness": 10})
+    e = json.loads(m.good("get_edits", id=ids[0]))
+    ok("grading's luminance is kept, and the mixer's old names work", e["settings"]["shadow_luminance"] == 40 and e["settings"]["global_luminance"] == -20 and e["settings"]["blue_luminance"] == 10, e)
     m.good("edit_photos", ids=ids[:2], reset=True, preset=next(iter(opts["presets"].values()))[0], preset_strength=60)
     m.good("edit_photos", ids=ids[1:2], settings={"fog": 50})
     t = time.time()

@@ -43,7 +43,7 @@ typedef struct {
 enum { PASS_ALL, PASS_BEFORE, PASS_AFTER, PASS_AFTER_GLOW };
 
 // Settings this file reads by number: edit.blood's order.
-enum { V_BLOOM = 73, V_HALATION = 74 };
+enum { V_BLOOM = 73, V_HALATION = 74, V_SHADOW_LUM = 75, V_OVERALL_LUM = 78 };
 
 // The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS;
 // the picture with what is clipped marked, for the window only.
@@ -66,6 +66,7 @@ struct Job {
     float mid_hue, mid_amt, all_hue, all_amt;
     float fade;
     float bloom, halation;
+    float sh_lum, mid_lum, hi_lum, all_lum;
     float look_amount;
     uint look;
     uint mended;
@@ -82,6 +83,8 @@ struct Job {
 
 // Whether there is perspective. Built in, not asked of j, so that pictures without it come out the same to the last bit.
 constant bool LEANS [[function_constant(0)]];
+// Whether grading changes brightness: the same, for the same reason.
+constant bool LIFTS [[function_constant(1)]];
 
 constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
 constexpr sampler smp(filter::linear, mip_filter::linear, address::clamp_to_edge);
@@ -267,7 +270,7 @@ static float2 ray_shadows(constant Job &j, texture2d<float> shape, float2 at, fl
 static float3 bent(float3 c) { return select(c, .8 + .2 * (1 - exp(-(c - .8) * 5)), c > .8); }
 static float3 unbent(float3 c) { return select(c, min(.8 - log(max(1 - (c - .8) * 5, 1e-3)) / 5, 1.8), c > .8); }
 
-// Steps 2 to 16 of develop. stops: how far above white it was, step 11b; g: how bright it was before toning.
+// Steps 2 to 16 of develop. stops: how far above white it was, step 11b; g: how bright it was before grading.
 static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> depth, texture2d<float> shape, texture2d<float> gain_map, constant float *curve,
                       float2 uv, float2 gx, float2 gy, float2 size, thread float &stops, thread float &g) {
     float2 px = 1 / size;
@@ -434,7 +437,15 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     g = lum(c);
     c = mix(float3(g), c, 1 + j.vibrance * (1 - s) * .9);
     c = mix(float3(g), c, 1 + j.saturation);
-    // 16. Toning
+    // 16. Grading. Brightness first: black and white stay, and no gray overtakes another whatever the four are.
+    if (LIFTS) {
+        float4 part = float4(1 - smoothstep(0., .65, g), smoothstep(0., .5, g) * (1 - smoothstep(.5, 1., g)), smoothstep(.35, 1., g), 1);
+        float4 lift = float4(j.sh_lum, j.mid_lum, j.hi_lum, j.all_lum) * float4(.8, .6, .8, .5) * part;
+        for (int i = 0; i < 4; i++) {
+            float3 q = clamp(c, 0., 1.);
+            c += lift[i] * q * (1 - q);
+        }
+    }
     c += (rgb(float3(j.sh_hue / 360, 1, 1)) - .5) * j.sh_amt * .32 * (1 - smoothstep(0., .65, g));
     c += (rgb(float3(j.hi_hue / 360, 1, 1)) - .5) * j.hi_amt * .26 * smoothstep(.35, 1., g);
     c += (rgb(float3(j.mid_hue / 360, 1, 1)) - .5) * j.mid_amt * .28 * smoothstep(0., .5, g) * (1 - smoothstep(.5, 1., g));
@@ -730,9 +741,10 @@ static id<MTLTexture> cube_texture(uint32_t n) {
     return [g_dev newTextureWithDescriptor:d];
 }
 
-static id<MTLComputePipelineState> develop_made(BOOL leans, NSError **e) {
+static id<MTLComputePipelineState> develop_made(BOOL leans, BOOL lifts, NSError **e) {
     MTLFunctionConstantValues *with = [MTLFunctionConstantValues new];
     [with setConstantValue:&leans type:MTLDataTypeBool atIndex:0];
+    [with setConstantValue:&lifts type:MTLDataTypeBool atIndex:1];
     id<MTLFunction> fn = [g_lib newFunctionWithName:@"develop" constantValues:with error:e];
     return fn ? [g_dev newComputePipelineStateWithFunction:fn error:e] : nil;
 }
@@ -747,7 +759,7 @@ static BOOL ready(void) {
         how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS)};
         id<MTLLibrary> lib = [g_dev newLibraryWithSource:SHADER options:how error:&e];
         g_lib = lib;
-        g_pso = develop_made(NO, &e);
+        g_pso = develop_made(NO, NO, &e);
         id<MTLFunction> small = [lib newFunctionWithName:@"shrink"];
         if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
         id<MTLFunction> lay = [lib newFunctionWithName:@"mend"];
@@ -1220,17 +1232,24 @@ static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->men
 
 static BOOL leans(const sl_recipe *r) { return r->lean[0] != 0 || r->lean[1] != 0; }
 
-// Made once a photo with perspective is drawn: few need it, and it takes a while.
+static BOOL lifts(const sl_recipe *r) {
+    for (int i = V_SHADOW_LUM; i <= V_OVERALL_LUM; i++) if (r->v[i] != 0) return YES;
+    return NO;
+}
+
+// Those for perspective and for grading's luminance are made once a photo with it is drawn: few need them, and it takes a while.
 static id<MTLComputePipelineState> develop_for(const sl_recipe *r) {
-    if (!leans(r)) return g_pso;
-    static dispatch_once_t once;
-    static id<MTLComputePipelineState> made;
-    dispatch_once(&once, ^{
+    BOOL lean = leans(r), lift = lifts(r);
+    if (!lean && !lift) return g_pso;
+    static dispatch_once_t once[4];
+    static id<MTLComputePipelineState> made[4];
+    int at = lean + 2 * lift;
+    dispatch_once(&once[at], ^{
         NSError *e = nil;
-        made = develop_made(YES, &e);
-        if (!made) fprintf(stderr, "image engine, perspective: %s\n", e.localizedDescription.UTF8String);
+        made[at] = develop_made(lean, lift, &e);
+        if (!made[at]) fprintf(stderr, "image engine, perspective or grading: %s\n", e.localizedDescription.UTF8String);
     });
-    return made ?: g_pso;
+    return made[at] ?: g_pso;
 }
 
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }

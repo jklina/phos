@@ -1,0 +1,274 @@
+/// Edit's Curve, Color mixer and Grading: one row of choices and one drawing each, and the marks on their closed headings.
+namespace phos
+
+/// The line of each of `CURVES`.
+priv const CURVE_INK: [u32; 4] = [0xffffff, 0xe05050, 0x4cc060, 0x6f8cff]
+/// A wheel whose color is off.
+priv const ZONE_OFF: u32 = 0x4a4a4a
+
+// ---- headings ----
+
+/// What a closed heading shows of its section: the curves, or a dot for each color or wheel. Nothing while nothing is changed.
+fn section_marks(e: Edit, mut v: ui.View<Msg>, section: u64) {
+    let all = e.changed_in(section)
+    if all.is_empty() { return }
+    let inks: Vec<u32> = if section == MIXER_SECTION { [MIX_COLORS[i] for i in all] } else { [zone_ink(e, i) for i in 0..ZONES.len()] }
+    v.row("marks", ui.Box { w: .Hug, h: pt(16.0), align: .Center, gap: 4.0 }) { mut v =>
+        if section == CURVE_SECTION {
+            v.canvas("curves", ui.Size { w: 24.0, h: 16.0 }) { mut g, _now => for i in all { curve_line(mut g, e.line(i), 24.0, 16.0, 16, ui.canvas.StrokeStyle { width: 1.5, ink: rgb(CURVE_INK[i]), caps: 1 }) } }
+        } else { for i in 0..inks.len() { v.rect("dot$i", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(inks[i])), corners: .Circle }), ..fixed(8.0, 8.0) }) } }
+    }
+    v.decorative()
+}
+
+/// A wheel's color, light gray when it only has luminance, and dark when it does nothing.
+priv fn zone_ink(e: Edit, zone: u64) -> u32 {
+    if e.p[zone_amount(zone)] != 0.0 { wheel_ink(e.p[zone_hue(zone)], 1.0) } else if e.p[zone_lum(zone)] != 0.0 { TEXT } else { ZONE_OFF }
+}
+
+// ---- graphs ----
+
+/// The square grid and the line that changes nothing.
+priv fn graph_grid(mut g: ui.canvas.Ctx, w: f32, h: f32, tall: f32, from: f32, to: f32) {
+    let thin = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x2c2c2c) }
+    for i in 1..4 {
+        g.line(at(w * i.to_f32() / 4.0, 0.0), at(w * i.to_f32() / 4.0, tall), thin)
+        g.line(at(0.0, h * i.to_f32() / 4.0), at(w, h * i.to_f32() / 4.0), thin)
+    }
+    g.line(at(0.0, from), at(w, to), ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x5a5a5a) })
+}
+
+priv fn curve_line(mut g: ui.canvas.Ctx, pts: [CurvePoint], w: f32, h: f32, parts: u64, ink: ui.canvas.StrokeStyle) {
+    let line = curve_table(pts, parts + 1)
+    for i in 0..parts { g.line(at(w * i.to_f32() / parts.to_f32(), h * (1.0 - line[i])), at(w * (i + 1).to_f32() / parts.to_f32(), h * (1.0 - line[i + 1])), ink) }
+}
+
+priv fn graph_point(mut g: ui.canvas.Ctx, mid: ui.canvas.Pt, color: u32, on: bool) {
+    if on { dot(mut g, mid, 9.5, ACCENT) }
+    dot(mut g, mid, 7.5, BG)
+    dot(mut g, mid, 5.5, color)
+}
+
+/// What the chosen point says, in the corner of a graph.
+priv fn graph_note(mut v: ui.View<Msg>, text: str) {
+    v.row("note", ui.Box { pad: ui.Insets { left: 8.0, top: 6.0, specified: true }, ..ui.Box.fill() }) { mut v => words(mut v, text, 12.0, ui.FACE_REGULAR, 0xc4c4c4) }
+    v.decorative()
+}
+
+// ---- curve ----
+
+fn curve(s: State, mut v: ui.View<Msg>, w: f32) {
+    let now = s.desk.channel
+    let bent = s.desk.edit.changed_in(CURVE_SECTION)
+    segments(mut v, "channels", "Curve", CURVES, now, [if bent.contains(i) { .Some(CURVE_INK[i]) } else { .None } for i in 0..CURVES.len()], w, 32.0) { i => act(.Channel { ix: i }) }
+    v.spacer("under", .Fill, pt(12.0))
+    let pts = s.line()
+    let chosen = s.desk.point
+    v.stack("curve", ui.Box { style: ring(mut v, v.scope_id().child("curve")), ..fixed(w, CURVE_H) }) { mut v =>
+        v.rect("back", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BG)), radius: 4.0 }), ..ui.Box.fill() })
+        v.canvas("line", ui.Size { w, h: CURVE_H }) { mut g, _now =>
+            graph_grid(mut g, w, CURVE_H, CURVE_H, CURVE_H, 0.0)
+            for i in bent { if i != now { curve_line(mut g, s.desk.edit.line(i), w, CURVE_H, 32, ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(CURVE_INK[i], 0.45) }) } }
+            curve_line(mut g, pts, w, CURVE_H, 64, ui.canvas.StrokeStyle { width: 2.0, ink: rgb(CURVE_INK[now]), caps: 1 })
+            for i in 0..pts.len() { graph_point(mut g, at(pts[i].x.to_f32() * w, (1.0 - pts[i].y.to_f32()) * CURVE_H), 0xffffff, chosen is .Some(c) && c == i) }
+        }
+        v.decorative()
+        graph_note(mut v, if chosen is .Some(c) && c < pts.len() { "In ${number(std.f64.round(pts[c].x * 100.0))}   Out ${number(std.f64.round(pts[c].y * 100.0))}" }
+            else if pts.len() > 2 { "Double-click a point to remove it" } else { "Click to add a point" })
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind { .Down { clicks, .. } if clicks == 2 => .Send(act(.CurveDrop { x: (ev.x / w).to_f64(), y: (1.0 - ev.y / CURVE_H).to_f64() })), _ => .Pass }
+    }
+    v.on_drag { ev => .Some(act(.Curve { kind: ev.kind, x: ((ev.x - ev.rect.x) / w).to_f64(), y: (1.0 - (ev.y - ev.rect.y) / CURVE_H).to_f64() })) }
+    if !s.cropping() {
+        v.on_key(.Space, ui.Mods {}, act(.PointNext))
+        v.on_key(.Enter, ui.Mods {}, act(.PointAdd))
+        for (key, dx, dy) in ARROWS { v.on_key(key, ui.Mods { shift: true }, act(.PointMove { dx: dx * 0.05, dy: dy * 0.05 })) }
+    }
+    let at_text = if chosen is .Some(c) && c < pts.len() { "point ${c + 1} of ${pts.len()}, ${percent(pts[c].x)} across, ${percent(pts[c].y)} up" } else { "${pts.len()} points" }
+    v.describe_image("${if now == 0 { "Tone curve" } else { curve_title(now) }}, $at_text. Space goes to the next point, Return adds one, the arrow keys move it, Delete removes it.")
+}
+
+/// Which way each arrow key goes: right and up.
+pub const ARROWS: [(ui.KeyIn, f64, f64); 4] = [(.Left, -1.0, 0.0), (.Right, 1.0, 0.0), (.Up, 0.0, 1.0), (.Down, 0.0, -1.0)]
+
+// ---- color mixer ----
+
+fn mixer(s: State, mut v: ui.View<Msg>, w: f32) {
+    let mix = s.desk.mix
+    let changed = s.desk.edit.changed_in(MIXER_SECTION)
+    v.row("chips", ui.Box { h: pt(32.0), justify: .SpaceBetween, align: .Center }) { mut v => for i in 0u64..8u64 { chip(mut v, i, i == mix, changed.contains(i)) } }
+    v.spacer("gap", .Fill, pt(8.0))
+    v.row("chosen", ui.Box { h: pt(32.0), align: .Center, gap: 8.0 }) { mut v =>
+        words(mut v, COLORS[mix], 13.0, ui.FACE_SEMIBOLD, TEXT)
+        v.space()
+        spot_button(s, mut v, "Pick a color from the photo", .Mixer)
+        segments(mut v, "as", "Show the mixer as", ["Sliders", "Curve"], if s.desk.mix_graph { 1 } else { 0 }, [], 116.0, 28.0) { i => act(.MixGraph { on: i == 1 }) }
+    }
+    v.spacer("under", .Fill, pt(8.0))
+    if s.desk.mix_graph { mixer_graph(s, mut v, w) } else { for part in 0..MIX_PARTS.len() { adjust(s, mut v, mix_setting(mix, part), w) } }
+}
+
+/// The same eight values as a line through a point for each color, straight in between, as the shader has it.
+priv fn mixer_graph(s: State, mut v: ui.View<Msg>, w: f32) {
+    let (mix, part) = (s.desk.mix, s.desk.mix_part)
+    let p = s.desk.edit.p.clone()
+    let used: Vec<Option<u32>> = [if part_used(s.desk.edit, k) { .Some(TEXT) } else { .None } for k in 0..MIX_PARTS.len()]
+    segments(mut v, "part", "Curve of", MIX_PARTS, part, used, w, 32.0) { i => act(.MixPart { ix: i }) }
+    v.spacer("over", .Fill, pt(10.0))
+    let ix = mix_setting(mix, part)
+    let value = p[ix]
+    // The last is red once more, where the circle ends.
+    let place: Vec<ui.canvas.Pt> = [at((CENTERS[i] / 360.0).to_f32() * w, (0.5 - p[mix_setting(i % 8, part)] / 200.0).to_f32() * MIX_H) for i in 0..CENTERS.len()]
+    v.stack("graph", ui.Box { style: ring(mut v, v.scope_id().child("graph")), ..fixed(w, MIX_H) }) { mut v =>
+        v.rect("back", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BG)), radius: 4.0 }), ..ui.Box.fill() })
+        v.row("hues", ui.Box { align: .End, ..ui.Box.fill() }) { mut v =>
+            let stops = stops_of(SHADOW_HUE)
+            for i in 0..stops.len() - 1 { v.rect("part$i", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(stops[i]), to: rgb(stops[i + 1]) }) }), ..fixed(w / (stops.len() - 1).to_f32(), 6.0) }) }
+        }
+        v.decorative()
+        v.canvas("line", ui.Size { w, h: MIX_H }) { mut g, _now =>
+            graph_grid(mut g, w, MIX_H, MIX_H - 6.0, MIX_H / 2.0, MIX_H / 2.0)
+            for i in 0u64..8u64 { g.line(place[i], place[i + 1], ui.canvas.StrokeStyle { width: 2.0, ink: rgb(0xffffff), caps: 1 }) }
+            for i in 0u64..8u64 { graph_point(mut g, place[i], MIX_COLORS[i], i == mix) }
+        }
+        v.decorative()
+        graph_note(mut v, "${COLORS[mix]}  ${number(value)}")
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind { .Down { clicks, .. } if clicks == 2 => .Send(act(.MixFlat { x: (ev.x / w).to_f64(), y: (1.0 - ev.y / MIX_H).to_f64() })), _ => .Pass }
+    }
+    v.on_drag { ev => .Some(act(.MixDrag { kind: ev.kind, x: ((ev.x - ev.rect.x) / w).to_f64(), y: (1.0 - (ev.y - ev.rect.y) / MIX_H).to_f64(), from_y: (1.0 - (ev.start_y - ev.rect.y) / MIX_H).to_f64() })) }
+    if !s.cropping() {
+        v.on_key(.Space, ui.Mods {}, act(.Mix { ix: (mix + 1) % 8 }))
+        v.on_key(.Right, ui.Mods {}, act(.Mix { ix: (mix + 1) % 8 }))
+        v.on_key(.Left, ui.Mods {}, act(.Mix { ix: (mix + 7) % 8 }))
+        for (shift, by) in [(false, 1.0f64), (true, 10.0f64)] {
+            v.on_key(.Up, ui.Mods { shift }, act(.Settle { ix, to: value + by }))
+            v.on_key(.Down, ui.Mods { shift }, act(.Settle { ix, to: value - by }))
+        }
+        v.on_key(.Delete, ui.Mods {}, act(.ResetOne { ix }))
+        v.on_key(.Backspace, ui.Mods {}, act(.ResetOne { ix }))
+    }
+    v.describe_image("${MIX_PARTS[part]} by color. ${COLORS[mix]} ${number(value)}. Left and right go to the next color, up and down change it, Delete sets it to 0.")
+}
+
+/// Whether any color has something of hue, saturation or luminance.
+priv fn part_used(e: Edit, part: u64) -> bool {
+    for i in 0..COLORS.len() { if e.p[mix_setting(i, part)] != 0.0 { return true } }
+    false
+}
+
+/// One color button; the chosen one has a white ring, and one that is changed a dot below.
+priv fn chip(mut v: ui.View<Msg>, i: u64, on: bool, changed: bool) {
+    let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 2.0, border: .Some(if on { rgb(0xffffff) } else { ui.Color.clear() }), corners: .Circle, focus_for: v.scope_id().index(i).child("hit") })
+    v.stack_ix(i, fixed(26.0, 32.0)) { mut v =>
+        v.col("hit", ui.Box { align: .Center, justify: .Center, style: ring, ..fixed(26.0, 26.0) }) { mut v =>
+            v.on_click(act(.Mix { ix: i }))
+            v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(MIX_COLORS[i])), corners: .Circle }), ..fixed(18.0, 18.0) })
+        }
+        v.describe_label(COLORS[i])
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if changed { "changed" } else { "" })
+        if changed {
+            v.col("changed", ui.Box { align: .Center, justify: .End, ..ui.Box.fill() }) { mut v => v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(TEXT)), corners: .Circle }), ..fixed(4.0, 4.0) }) }
+            v.decorative()
+        }
+    }
+}
+
+// ---- grading ----
+
+fn grading(s: State, mut v: ui.View<Msg>, w: f32) {
+    let e = s.desk.edit.clone()
+    let zone = s.desk.zone
+    let used = e.changed_in(GRADING_SECTION)
+    segments(mut v, "zones", "Grade", ZONES, zone, [if used.contains(i) { .Some(zone_ink(e, i)) } else { .None } for i in 0..ZONES.len()], w, 32.0) { i => act(.Zone { ix: i }) }
+    v.row("color", ui.Box { h: pt(WHEEL + 20.0), align: .Center, pad: ui.Insets { top: 8.0, specified: true } }) { mut v =>
+        wheel(s, e, mut v)
+        v.space()
+        v.col("numbers", ui.Box { w: pt(60.0), h: .Hug, gap: 12.0 }) { mut v =>
+            for (key, name, ix) in [("hue", "Color", zone_hue(zone)), ("amount", "Amount", zone_amount(zone))] {
+                v.col(key, ui.Box { h: .Hug, align: .End }) { mut v =>
+                    words(mut v, name, 13.0, ui.FACE_REGULAR, MUTED)
+                    number_box(s, mut v, ix, e.p[ix])
+                }
+            }
+        }
+    }
+    adjust(s, mut v, zone_lum(zone), w)
+}
+
+/// The chosen wheel: direction is the color, distance the amount. The other wheels' colors are small dots on it.
+priv fn wheel(s: State, e: Edit, mut v: ui.View<Msg>) {
+    let zone = s.desk.zone
+    let round = v.style(ui.Style { corners: .Circle, focus_for: v.scope_id().child("wheel") })
+    v.stack("wheel", ui.Box { style: round, ..fixed(WHEEL, WHEEL) }) { mut v =>
+        v.canvas("back", ui.Size { w: WHEEL, h: WHEEL }) { mut g, _now => wheel_back(mut g) }
+        v.decorative()
+        v.canvas("dots", ui.Size { w: WHEEL, h: WHEEL }) { mut g, _now =>
+            let mid = WHEEL / 2.0
+            dot(mut g, at(mid, mid), 2.5, 0x6a6a6a)
+            for i in 0..ZONES.len() {
+                if i == zone || e.p[zone_amount(i)] == 0.0 { continue }
+                let (x, y) = e.handle(i)
+                dot(mut g, at(mid + x.to_f32() * WHEEL_R, mid - y.to_f32() * WHEEL_R), 3.5, zone_ink(e, i))
+            }
+            let (x, y) = e.handle(zone)
+            let to = at(mid + x.to_f32() * WHEEL_R, mid - y.to_f32() * WHEEL_R)
+            dot(mut g, to, 8.0, BG)
+            dot(mut g, to, 7.0, 0xf2f2f2)
+            dot(mut g, to, 4.5, wheel_ink(e.p[zone_hue(zone)], (e.p[zone_amount(zone)] / 100.0).to_f32()))
+        }
+        v.decorative()
+    }
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind { .Down { clicks, .. } if clicks == 2 => .Send(act(.WheelReset)), _ => .Pass }
+    }
+    v.on_drag { ev => .Some(act(.Wheel { kind: ev.kind, x: ((ev.x - ev.rect.x - WHEEL / 2.0) / WHEEL_R).to_f64(), y: ((WHEEL / 2.0 - ev.y + ev.rect.y) / WHEEL_R).to_f64() })) }
+    if !s.cropping() {
+        for (key, right, up) in ARROWS {
+            v.on_key(key, ui.Mods {}, act(.WheelTurn { hue: right * 2.0, amount: up }))
+            v.on_key(key, ui.Mods { shift: true }, act(.WheelTurn { hue: right * 10.0, amount: up * 5.0 }))
+        }
+        v.on_key(.Delete, ui.Mods {}, act(.WheelReset))
+        v.on_key(.Backspace, ui.Mods {}, act(.WheelReset))
+    }
+    v.describe_image("${ZONES[zone]} color wheel. Color ${number(e.p[zone_hue(zone)])}, amount ${number(e.p[zone_amount(zone)])}. Left and right change the color, up and down the amount, Delete takes it off.")
+}
+
+/// The colors around the wheel, from red at the top, clockwise.
+priv const WHEEL_INKS: [u32; 7] = [0xd65a5a, 0xcfc04c, 0x58b868, 0x50b0be, 0x5b70d8, 0xc05cc0, 0xd65a5a]
+
+/// A hue as the wheel shows it, `much` of it (0-1) over gray.
+priv fn wheel_ink(hue: f64, much: f32) -> u32 {
+    let at = std.f64.clamp(hue, 0.0, 360.0) / 60.0
+    let i = std.num.min(at.to_u64(), 5)
+    blend(0x8a8a8a, blend(WHEEL_INKS[i], WHEEL_INKS[i + 1], (at - i.to_f64()).to_f32()), much)
+}
+
+priv fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let from = (a >> shift & 255).to_f32()
+        let to = (b >> shift & 255).to_f32()
+        out |= std.f32.round(from + (to - from) * std.f32.clamp(t, 0.0, 1.0)).to_u32() << shift
+    }
+    out
+}
+
+/// A ring of colors around a dark middle that lets them through toward the edge.
+priv fn wheel_back(mut g: ui.canvas.Ctx) {
+    let mid = at(WHEEL / 2.0, WHEEL / 2.0)
+    let n: u64 = 72
+    let step = 6.2832 / n.to_f32()
+    for i in 0..n {
+        // Canvas angles start at the right, hues at the top.
+        let from = i.to_f32() * step - 1.5708
+        let a = blend(wheel_ink(i.to_f64() * 360.0 / n.to_f64(), 1.0), PANEL, 0.66)
+        let b = blend(wheel_ink((i + 1).to_f64() * 360.0 / n.to_f64(), 1.0), PANEL, 0.66)
+        let r = WHEEL_R + 0.5
+        g.tri(mid, at(mid.x + r * std.f32.cos(from), mid.y + r * std.f32.sin(from)), at(mid.x + r * std.f32.cos(from + step), mid.y + r * std.f32.sin(from + step)), rgb(0x242424), rgb(a), rgb(b), SHARP)
+        // A little too long, so that no gap shows.
+        g.arc(mid, (WHEEL_R + WHEEL / 2.0) / 2.0, from, from + step * 1.3, ui.canvas.StrokeStyle { width: WHEEL / 2.0 - WHEEL_R, ink: rgb(wheel_ink((i.to_f64() + 0.5) * 360.0 / n.to_f64(), 1.0)) })
+    }
+}

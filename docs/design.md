@@ -29,6 +29,8 @@ Use the accent for nothing else. Pressed toggles (Pick, Compare) are `raise-2` w
 - Histogram: `#b23a3a`, `#3a9a3a`, `#3a5cc4`, added together where they overlap.
 - Clipping: shadows `#407aff`, highlights `#ff4030`, on the photo and in the histogram's corners: triangles in 22 × 22, outlined in `#707070` while nothing is clipped.
 - Mixer buttons: `#e25454 #e58a3c #dcc63f #55b95a #45bcc0 #4f7fe6 #8f62dc #d256b8`.
+- Curves: white, red `#e05050`, green `#4cc060`, blue `#6f8cff`, 2 wide; those not chosen 1.5 at 45%. Grid `#2c2c2c`, straight line `#5a5a5a`.
+- Grading wheel, clockwise from the top: `#d65a5a #cfc04c #58b868 #50b0be #5b70d8 #c05cc0`.
 - Slider tracks: Temperature `#4f86d8 → #8a8a8a → #e0b040`. Tint `#54a854 → #8a8a8a → #c45ec0`. Hue `#e05050 #d8c840 #4cc060 #44b8c8 #5068e0 #c850c8 #e05050`.
 
 ## Type
@@ -71,6 +73,10 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 - **Button:** 32 high, 12 side padding, `raise`. One accent button per area at most. Large (44 high) on Connect only.
 - **Eclipse:** on Connect, behind the tiles, which are `#242424` where it is dark. The icon’s ring, 82% of the shorter side across. Its light goes around clockwise in 24 seconds, 30 pictures a second; it stands still with Reduce Motion.
 - **Slider:** label left, value right in a 52-wide field, track below. Track 3 high in `#5e5e5e`, filled `#e4e4e4` from zero to the value. Handle 14 across, `#f2f2f2`.
+- **Sections of the Edit panel:** opening one closes the others, and it scrolls into view. Closed, Curve, Color mixer and Grading show what they changed at the right of their heading: the curves in 24 × 16, a dot of 8 for each color, four dots for the wheels.
+- **Choices in a section:** a segmented control of 32 (28 beside other things) across the panel. A line of 2 under a name says it has changes.
+- **Graph:** as wide as the panel, 232 high for curves and 150 for the mixer, points 11 across in a dark ring, the chosen one in a light one. What the chosen point is at is written in the top left, 12 `#c4c4c4`.
+- **Color wheel:** 168 across with a ring of 7, handle 14, the other wheels' colors as dots of 7. Direction is the color, distance the amount; both as numbers at the right. Each section fits the smallest window without scrolling.
 - **Selected photo:** 3-point accent outline outside the photo. Among several, only the active one has the warm and cool edges.
 - **Check button:** 24 circle, 6 from the top left. Shown on hover, and on every selected photo when several are selected. Always shown in the Presets filmstrip.
 - **RAW badge:** 32 × 16, 6 from the top right, `RAW` at 10 semibold on 85% of the background color. Not on photos too narrow for stars.
@@ -81,4 +87,4 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 
 ## Pictures
 
-`00-connect` · `01-permission` (an old mockup; macOS draws this one) · `02-denied` · `03-importing` · `04-library` · `05-library-multi` · `06-library-empty` · `07-edit` · `08-edit-curve-compare` · `09-edit-look-toning` · `10-edit-crop` · `11-presets` · `12-export` · `13-shortcuts`
+`00-connect` · `01-permission` (an old mockup; macOS draws this one) · `02-denied` · `03-importing` · `04-library` · `05-library-multi` · `06-library-empty` · `07-edit` · `08-edit-curve-compare` · `09-edit-look` · `10-edit-crop` · `11-presets` · `12-export` · `13-shortcuts` · `14-edit-mixer` · `15-edit-grading`

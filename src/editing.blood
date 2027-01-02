@@ -34,6 +34,10 @@ pub enum Grab {
     /// The lamp or the rays' light, by its Across setting, and where it was.
     Lamp { ix: u64, x: f32, y: f32 }
     Point { ix: u64, moved: bool }
+    /// A point of the mixer's graph: its setting, and what that was.
+    Mixer { ix: u64, was: f64 }
+    /// A wheel's handle, and how far beside the pointer it is.
+    Wheel { zone: u64, dx: f64, dy: f64 }
     Brush
 }
 
@@ -80,10 +84,15 @@ pub struct Desk {
     pub across: bool = false
     pub grab: Grab = .None
 
-    /// Which sections are open: Light, Color, Look, Curve, Color mixer, Toning, Depth light, Fog, Lamp, Light rays, Detail and effects, History.
-    pub folds: [bool; 12] = [true, true, false, false, false, false, false, false, false, false, false, false]
+    /// Which section is open: Light, Color, Look, Curve, Color mixer, Grading, Depth light, Fog, Lamp, Light rays, Detail and effects, History.
+    pub folds: [bool; 12] = [true, false, false, false, false, false, false, false, false, false, false, false]
     /// The mixer's chosen color.
     pub mix: u64 = 5
+    /// It is shown as a graph, and of what: its place in `MIX_PARTS`.
+    pub mix_graph: bool = false
+    pub mix_part: u64 = 1
+    /// The chosen wheel, by its place in `ZONES`.
+    pub zone: u64 = 0
     /// The setting being typed, and the text so far.
     pub typing: Option<u64> = .None
     pub typed: str = ""
@@ -138,6 +147,16 @@ pub enum EditMsg {
     Typed
     Fold { ix: u64 }
     Mix { ix: u64 }
+    /// The mixer as a graph or as sliders, what the graph shows, and a drag and a double-click on it, 0-1 from the bottom left.
+    MixGraph { on: bool }
+    MixPart { ix: u64 }
+    MixDrag { kind: ui.DragKind, x: f64, y: f64, from_y: f64 }
+    MixFlat { x: f64, y: f64 }
+    /// Chooses a wheel. A drag on it, from its middle to the right and up, 1 being the full amount; by keyboard; and its reset.
+    Zone { ix: u64 }
+    Wheel { kind: ui.DragKind, x: f64, y: f64 }
+    WheelTurn { hue: f64, amount: f64 }
+    WheelReset
     Undo
     Redo
     Jump { at: u64 }
@@ -192,6 +211,9 @@ pub enum EditMsg {
     LookAmount { to: f64, last: bool }
     /// Starts and stops choosing a spot on the photo.
     Spot { of: Spot }
+    /// By keyboard: moves the mark, and chooses what is under it.
+    SpotMove { dx: f32, dy: f32 }
+    SpotTake
     /// Marks what is clipped, or stops.
     Marks
     Copy
@@ -244,7 +266,7 @@ priv fn State.has_step(s: State, at: u64, later: bool) -> bool {
 
 /// Records the open photo's edit as a new step when it changed. While cropping, everything waits
 /// for Done and becomes one step.
-priv fn State.commit(mut s: State, label: str) {
+fn State.commit(mut s: State, label: str) {
     if s.cropping() || s.desk.key == 0 { return }
     let edit = s.desk.edit.clone()
     let _ = s.record([s.desk.key], label, [edit])
@@ -583,16 +605,28 @@ fn State.end_typing(mut s: State) {
 }
 
 /// Records a finished change of one setting, named like "Contrast +20".
-priv fn State.settle(mut s: State, ix: u64) {
+fn State.settle(mut s: State, ix: u64) {
     let v = s.desk.edit.p[ix]
     let plus = if v > 0.0 && setting_min(ix) < 0.0 { "+" } else { "" }
     s.commit("${setting_title(ix)} $plus${number(v)}")
 }
 
-priv fn State.slide(mut s: State, ix: u64, to: f64) {
+fn State.slide(mut s: State, ix: u64, to: f64) {
     s.desk.original = false
     s.desk.point = .None
     s.desk.edit.set(ix, to)
+}
+
+fn State.reset_one(mut s: State, ix: u64) {
+    if ix >= RAYS_X && ix <= RAYS_PLACED {
+        if s.desk.edit.p[RAYS_PLACED] == 0.0 { return }
+        s.slide(RAYS_PLACED, 0.0)
+        s.commit("Rays from the photo’s light")
+        return
+    }
+    if s.desk.edit.p[ix] == setting_default(ix) { return }
+    s.slide(ix, setting_default(ix))
+    s.commit("Reset ${std.text.lower(setting_title(ix))}")
 }
 
 /// Sets both, as one step.
@@ -993,11 +1027,12 @@ pub fn State.line(s: State) -> Vec<CurvePoint> { s.desk.edit.line(s.desk.channel
 
 priv fn State.near_point(s: State, x: f64, y: f64) -> Option<u64> {
     let best: Option<u64> = .None
-    let least: f64 = 0.05
+    let least = POINT_NEAR.to_f64()
+    let wide = (s.panel_w() - 32.0).to_f64()
     let c = s.line()
     for i in 0..c.len() {
         let p = c[i]
-        let d = std.f64.hypot(p.x - x, p.y - y)
+        let d = std.f64.hypot((p.x - x) * wide, (p.y - y) * CURVE_H.to_f64())
         if d < least { least = d
             best = .Some(i) }
     }
@@ -1177,17 +1212,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.slide(ix, to)
             s.settle(ix)
         }
-        .ResetOne { ix } => {
-            if ix >= RAYS_X && ix <= RAYS_PLACED {
-                if s.desk.edit.p[RAYS_PLACED] == 0.0 { return }
-                s.slide(RAYS_PLACED, 0.0)
-                s.commit("Rays from the photo’s light")
-                return
-            }
-            if s.desk.edit.p[ix] == setting_default(ix) { return }
-            s.slide(ix, setting_default(ix))
-            s.commit("Reset ${std.text.lower(setting_title(ix))}")
-        }
+        .ResetOne { ix } => s.reset_one(ix)
         .Type { ix, text } => {
             if s.desk.typing is .Some(was) && was != ix { s.end_typing() }
             s.desk.typing = .Some(ix)
@@ -1196,8 +1221,16 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             s.desk.typed = move text
         }
         .Typed => {}
-        .Fold { ix } => s.desk.folds[ix] = !s.desk.folds[ix]
+        .Fold { ix } => s.fold(ix)
         .Mix { ix } => s.desk.mix = std.num.min(ix, 7)
+        .MixGraph { on } => s.desk.mix_graph = on
+        .MixPart { ix } => s.desk.mix_part = std.num.min(ix, MIX_PARTS.len() - 1)
+        .MixDrag { kind, x, y, from_y } => s.drag_mixer(kind, x, y, from_y)
+        .MixFlat { x, y } => s.flatten_mixer(x, y)
+        .Zone { ix } => s.desk.zone = std.num.min(ix, ZONES.len() - 1)
+        .Wheel { kind, x, y } => s.drag_wheel(kind, x, y)
+        .WheelTurn { hue, amount } => s.turn_wheel(hue, amount)
+        .WheelReset => s.reset_wheel()
         .Undo => if s.can_undo() { s.jump(s.step_at() - 1) }
         .Redo => if s.can_redo() { s.jump(s.step_at() + 1) }
         .Jump { at } => s.jump(at)
@@ -1329,6 +1362,8 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             if last { s.commit("${l.name} ${number(std.f64.round(to))}%") }
         }
         .Spot { of } => s.start_spot(of)
+        .SpotMove { dx, dy } => s.move_spot(dx, dy)
+        .SpotTake => if s.picking() && s.desk.hover is .Some((x, y)) { s.click_spot(x, y, x, y) }
         .Marks => s.desk.marks = !s.desk.marks
         .Copy => s.copy_edits(mut cmds)
         .Paste => if !s.cropping() { s.paste_edits(mut cmds) }
