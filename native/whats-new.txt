@@ -1,1 +1,1 @@
-Put photos on 19 films, from Portra 400 to Tri-X 400, under Look in Edit. RAW photos are edited from the RAW file, so ones you edited before can look a little different. Photos with HDR glow in Edit, and JPEG files keep it.
+Change only part of a photo with masks: a line, an oval, a brush, or by distance, color or brightness. Color grading has wheels, curves work per color, and Crop corrects perspective. Exports can have a frame and a watermark, also as HEIF or TIFF.
