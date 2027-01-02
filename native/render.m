@@ -44,7 +44,7 @@ typedef struct {
 enum { PASS_ALL, PASS_BEFORE, PASS_AFTER, PASS_AFTER_GLOW };
 
 // Settings this file reads by number: edit.blood's order.
-enum { V_BLOOM = 73, V_HALATION = 74 };
+enum { V_BLOOM = 73, V_HALATION = 74, V_SHADOW_LUM = 75, V_OVERALL_LUM = 78 };
 
 // The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS;
 // the picture with what is clipped marked, for the window only; the same with what is outside the shown mask in gray; that mask
@@ -76,6 +76,7 @@ struct Job {
     float mid_hue, mid_amt, all_hue, all_amt;
     float fade;
     float bloom, halation;
+    float sh_lum, mid_lum, hi_lum, all_lum;
     float look_amount;
     uint look;
     uint mended;
@@ -95,6 +96,8 @@ struct Job {
 
 // Whether there is perspective. Built in, not asked of j, so that pictures without it come out the same to the last bit.
 constant bool LEANS [[function_constant(0)]];
+// Whether grading changes brightness: the same, for the same reason.
+constant bool LIFTS [[function_constant(1)]];
 
 constant float C[8] = {0, 30, 60, 120, 180, 220, 270, 315};
 constexpr sampler smp(filter::linear, mip_filter::linear, address::clamp_to_edge);
@@ -326,7 +329,7 @@ static float3 softened(texture2d<float> img, float2 uv, float lod) { return clam
 #define OWN(x) j.x
 #endif
 
-// Steps 2 to 16 of develop. stops: how far above white it was, step 11b; g: how bright it was before toning.
+// Steps 2 to 16 of develop. stops: how far above white it was, step 11b; g: how bright it was before grading.
 static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> depth, texture2d<float> shape, texture2d<float> gain_map, constant float *curve,
                       float2 uv, float2 gx, float2 gy, float2 size, thread float &stops, thread float &g) {
     float2 px = 1 / size;
@@ -511,7 +514,15 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     g = lum(c);
     c = mix(float3(g), c, 1 + j.vibrance * (1 - s) * .9);
     c = mix(float3(g), c, 1 + OWN(saturation));
-    // 16. Toning
+    // 16. Grading. Brightness first: black and white stay, and no gray overtakes another whatever the four are.
+    if (LIFTS) {
+        float4 part = float4(1 - smoothstep(0., .65, g), smoothstep(0., .5, g) * (1 - smoothstep(.5, 1., g)), smoothstep(.35, 1., g), 1);
+        float4 lift = float4(j.sh_lum, j.mid_lum, j.hi_lum, j.all_lum) * float4(.8, .6, .8, .5) * part;
+        for (int i = 0; i < 4; i++) {
+            float3 q = clamp(c, 0., 1.);
+            c += lift[i] * q * (1 - q);
+        }
+    }
     c += (rgb(float3(j.sh_hue / 360, 1, 1)) - .5) * j.sh_amt * .32 * (1 - smoothstep(0., .65, g));
     c += (rgb(float3(j.hi_hue / 360, 1, 1)) - .5) * j.hi_amt * .26 * smoothstep(.35, 1., g);
     c += (rgb(float3(j.mid_hue / 360, 1, 1)) - .5) * j.mid_amt * .28 * smoothstep(0., .5, g) * (1 - smoothstep(.5, 1., g));
@@ -829,9 +840,10 @@ static id<MTLLibrary> shader_made(BOOL masks, NSError **e) {
     return [g_dev newLibraryWithSource:SHADER options:how error:e];
 }
 
-static id<MTLComputePipelineState> develop_made(id<MTLLibrary> lib, BOOL leans, NSError **e) {
+static id<MTLComputePipelineState> develop_made(id<MTLLibrary> lib, BOOL leans, BOOL lifts, NSError **e) {
     MTLFunctionConstantValues *with = [MTLFunctionConstantValues new];
     [with setConstantValue:&leans type:MTLDataTypeBool atIndex:0];
+    [with setConstantValue:&lifts type:MTLDataTypeBool atIndex:1];
     id<MTLFunction> fn = [lib newFunctionWithName:@"develop" constantValues:with error:e];
     return fn ? [g_dev newComputePipelineStateWithFunction:fn error:e] : nil;
 }
@@ -844,7 +856,7 @@ static BOOL ready(void) {
         NSError *e = nil;
         id<MTLLibrary> lib = shader_made(NO, &e);
         g_lib = lib;
-        g_pso = develop_made(lib, NO, &e);
+        g_pso = develop_made(lib, NO, NO, &e);
         id<MTLFunction> small = [lib newFunctionWithName:@"shrink"];
         if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
         id<MTLFunction> lay = [lib newFunctionWithName:@"mend"];
@@ -1324,6 +1336,11 @@ static id<MTLTexture> picture_of(SLPhoto *p, const sl_recipe *r) { return r->men
 
 static BOOL leans(const sl_recipe *r) { return r->lean[0] != 0 || r->lean[1] != 0; }
 
+static BOOL lifts(const sl_recipe *r) {
+    for (int i = V_SHADOW_LUM; i <= V_OVERALL_LUM; i++) if (r->v[i] != 0) return YES;
+    return NO;
+}
+
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
 // What a part is drawn from. glow: the light that spreads over the picture, near, farther and far, made for the first part;
@@ -1341,19 +1358,19 @@ static id<MTLLibrary> masks_lib(void) {
     return lib;
 }
 
-// Made once a photo with perspective or masks is drawn: few need it, and it takes a while.
+// Those for perspective, grading's luminance and masks are made once a photo with it is drawn: few need them, and it takes a while.
 static id<MTLComputePipelineState> develop_for(const drawing *d) {
-    BOOL masks = d->r->mask_n || d->made >= MADE_SHOWN, lean = leans(d->r);
-    int which = masks * 2 + lean;
-    if (!which) return g_pso;
-    static dispatch_once_t once[4];
-    static id<MTLComputePipelineState> made[4];
-    dispatch_once(&once[which], ^{
+    BOOL lean = leans(d->r), lift = lifts(d->r), masks = d->r->mask_n || d->made >= MADE_SHOWN;
+    int at = lean + 2 * lift + 4 * masks;
+    if (!at) return g_pso;
+    static dispatch_once_t once[8];
+    static id<MTLComputePipelineState> made[8];
+    dispatch_once(&once[at], ^{
         NSError *e = nil;
-        made[which] = develop_made(masks ? masks_lib() : g_lib, lean, &e);
-        if (!made[which]) fprintf(stderr, "image engine, perspective %d, masks %d: %s\n", lean, masks, e.localizedDescription.UTF8String);
+        made[at] = develop_made(masks ? masks_lib() : g_lib, lean, lift, &e);
+        if (!made[at]) fprintf(stderr, "image engine, perspective, grading or masks: %s\n", e.localizedDescription.UTF8String);
     });
-    return made[which] ?: g_pso;
+    return made[at] ?: g_pso;
 }
 
 // One pass of develop. before and film: what the passes before made, for PASS_AFTER, and where the part starts in those.

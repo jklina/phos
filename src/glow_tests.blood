@@ -93,7 +93,7 @@ test "an export is what Edit shows, with color curves, toning, fade, glow and pe
         assert wait_for(run).total == 1
         let e = Edit { vertical: 60.0, horizontal: -40.0, angle: 3.0, crop: Crop { x: 0.1, y: 0.05, w: 0.8, h: 0.9 }, ..glowing(50.0, 50.0) }
         e.tints[0] = [CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 1.0 }]
-        for ix in [FADE, MIDTONE_AMOUNT, OVERALL_AMOUNT] { e.set(ix, 40.0) }
+        for ix in [FADE, MIDTONE_AMOUNT, OVERALL_AMOUNT, SHADOW_LUM, HIGHLIGHT_LUM] { e.set(ix, 40.0) }
         let (w, h) = (1920u32, 1440u32)
         let image = Native.image_put(lamps(600, 400), 600, 400)
         let want = whole_of(image, e, w, h)

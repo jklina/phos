@@ -95,6 +95,7 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 | `SplitToningHighlightHue`, `…HighlightSaturation` | `hiHue`, `hiAmt` | |
 | `ColorGradeMidtoneHue`, `…MidtoneSat` | `midHue`, `midAmt` | |
 | `ColorGradeGlobalHue`, `…GlobalSat` | `allHue`, `allAmt` | |
+| `ColorGradeShadowLum`, `…MidtoneLum`, `…HighlightLum`, `…GlobalLum` | `shLum`, `midLum`, `hiLum`, `allLum` | the same parts and direction; how strong is ours |
 | `HueAdjustmentRed` … `Magenta` | `m0h` … `m7h` | |
 | `SaturationAdjustmentRed` … | `m0s` … | |
 | `LuminanceAdjustmentRed` … | `m0l` … | |
@@ -113,7 +114,6 @@ Becomes a preset in "Imported presets". Name: `crs:Name` (first `rdf:li`), or th
 | `Temperature` | fixed white balance |
 | `Texture` not 0 | texture |
 | `ParametricShadows`, `Darks`, `Lights`, `Highlights` | curve region sliders |
-| `ColorGrade…Lum` | color grading brightness |
 | elements ending in `Corrections` with content | masks |
 | `Look` or `RGBTable` | the Adobe profile |
 | `LensProfileEnable` is 1 | lens correction |

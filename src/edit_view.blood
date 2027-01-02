@@ -50,11 +50,11 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     }
     if s.picking() && s.menu is .None { v.key(.Escape, ui.Mods {}, act(.Spot { of: s.desk.spot })) }
     mask_keys(s, mut v)
-    if s.desk.point is .Some(_) {
-        v.key(.Left, ui.Mods {}, act(.PointMove { dx: -0.02, dy: 0.0 }))
-        v.key(.Right, ui.Mods {}, act(.PointMove { dx: 0.02, dy: 0.0 }))
-        v.key(.Up, ui.Mods {}, act(.PointMove { dx: 0.0, dy: 0.02 }))
-        v.key(.Down, ui.Mods {}, act(.PointMove { dx: 0.0, dy: -0.02 }))
+    if s.picking() {
+        if s.menu is .None { v.key(.Enter, ui.Mods {}, act(.SpotTake)) }
+        for (key, dx, dy) in ARROWS { v.key(key, ui.Mods {}, act(.SpotMove { dx: (dx * 0.01).to_f32(), dy: (-dy * 0.01).to_f32() })) }
+    } else if s.desk.point is .Some(_) {
+        for (key, dx, dy) in ARROWS { v.key(key, ui.Mods {}, act(.PointMove { dx: dx * 0.01, dy: dy * 0.01 })) }
         v.key(.Backspace, ui.Mods {}, act(.PointDrop))
         v.key(.Delete, ui.Mods {}, act(.PointDrop))
         v.key(.Escape, ui.Mods {}, .Escape)
@@ -68,11 +68,14 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Right, far, act(.Pan { dx: 80.0, dy: 0.0 }))
         v.key(.Up, far, act(.Pan { dx: 0.0, dy: -80.0 }))
         v.key(.Down, far, act(.Pan { dx: 0.0, dy: 80.0 }))
+    } else if s.picking() {
+        for (key, dx, dy) in ARROWS { v.key(key, ui.Mods { shift: true }, act(.SpotMove { dx: (dx * 0.05).to_f32(), dy: (-dy * 0.05).to_f32() })) }
     }
     v.key(.Char { ch: 'r' }, ui.Mods {}, act(.Crop))
     v.key(.Char { ch: 'q' }, ui.Mods {}, act(.Mend))
     v.key(.Char { ch: 92 }, ui.Mods {}, act(.Original))
     v.key(.Char { ch: 'w' }, ui.Mods {}, act(.Spot { of: .Neutral }))
+    v.key(.Char { ch: 'i' }, ui.Mods {}, act(.Spot { of: .Mixer }))
     v.key(.Char { ch: 'j' }, ui.Mods {}, act(.Marks))
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, act(.Undo))
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, act(.Redo))
@@ -152,7 +155,7 @@ priv fn stage_text(s: State) -> str {
     "$name, crop ${percent(c.w)} wide and ${percent(c.h)} high, ${percent(c.x)} from the left and ${percent(c.y)} from the top"
 }
 
-priv fn percent(x: f64) -> str { "${std.f64.round(x * 100.0).to_u64()}%" }
+fn percent(x: f64) -> str { "${std.f64.round(x * 100.0).to_u64()}%" }
 
 fn tag(mut v: ui.View<Msg>, key: str, text: str) {
     let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(DIM, 0.8)), radius: 4.0 })
@@ -536,11 +539,13 @@ priv fn clip_button(s: State, mut v: ui.View<Msg>, key: str, name: str, part: f3
 }
 
 /// Starts choosing a spot on the photo, and stops.
-priv fn spot_button(s: State, mut v: ui.View<Msg>, label: str, of: Spot) {
-    button(mut v, "spot", label, ButtonLook { symbol: "eyedropper", h: 24.0, side: 8.0, lit: s.desk.spot == of, off: s.cropping() || s.desk.image == 0 }, act(.Spot { of }))
+fn spot_button(s: State, mut v: ui.View<Msg>, label: str, of: Spot) {
+    button(mut v, "spot", label, ButtonLook { symbol: "eyedropper", h: if of is .Mixer { 28.0 } else { 24.0 }, bare: of is .Mixer, side: 8.0, lit: s.desk.spot == of, off: s.cropping() || s.desk.image == 0 }, act(.Spot { of }))
+    // Started from here by keyboard, Return is for the photo.
+    if s.picking() { v.on_key(.Enter, ui.Mods {}, act(.SpotTake)) }
 }
 
-const SECTIONS: [str; 12] = ["Light", "Color", "Look", "Curve", "Color mixer", "Toning", "Depth light", "Fog", "Lamp", "Light rays", "Detail and effects", "History"]
+const SECTIONS: [str; 12] = ["Light", "Color", "Look", "Curve", "Color mixer", "Grading", "Depth light", "Fog", "Lamp", "Light rays", "Detail and effects", "History"]
 
 priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
     masks_top(s, mut v, w)
@@ -550,13 +555,15 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
     }
     for i in 0..SECTIONS.len() {
         let open = s.desk.folds[i]
-        v.row(SECTIONS[i], ui.Box { h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: ring(mut v, v.scope_id().child(SECTIONS[i])) }) { mut v =>
+        v.row(SECTIONS[i], ui.Box { h: pt(40.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0), style: ring(mut v, v.scope_id().child(SECTIONS[i])) }) { mut v =>
             v.on_click(act(.Fold { ix: i }))
             words(mut v, SECTIONS[i], 13.0, ui.FACE_SEMIBOLD, TEXT)
             v.space()
+            if !open { section_marks(s.desk.edit, mut v, i) }
             glyph(mut v, "fold", if open { "chevron.down" } else { "chevron.right" }, 16.0, 11.0, TEXT)
         }
-        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        v.describe_label(SECTIONS[i])
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, s.desk.edit.changed_text(i))
         if open {
             v.col("in$i", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0, specified: true } }) { mut v =>
                 match i {
@@ -574,9 +581,9 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                         for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }
                     }
                     2 => look(s, mut v, w)
-                    3 => curve(s, mut v, w)
-                    4 => mixer(s, mut v, w)
-                    5 => for ix in [SHADOW_HUE, SHADOW_AMOUNT, MIDTONE_HUE, MIDTONE_AMOUNT, HIGHLIGHT_HUE, HIGHLIGHT_AMOUNT, OVERALL_HUE, OVERALL_AMOUNT] { adjust(s, mut v, ix, w) }
+                    CURVE_SECTION => curve(s, mut v, w)
+                    MIXER_SECTION => mixer(s, mut v, w)
+                    GRADING_SECTION => grading(s, mut v, w)
                     6 => {
                         for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
                         depth_mask(s, mut v)
@@ -597,7 +604,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
 }
 
 /// One setting: its name, a number that can be typed, and a slider.
-priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
+fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
     let value = s.desk.edit.p[ix]
     let label = setting_label(ix)
     v.col("set$ix", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
@@ -608,20 +615,25 @@ priv fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
             }
             v.on_click(act(.ResetOne { ix }))  // Return, Space and VoiceOver; a single click is taken above
             v.describe_label("Reset ${std.text.lower(setting_title(ix))}")
-            let typing = s.desk.typing is .Some(t) && t == ix
-            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0, focus_for: v.scope_id().child("value")
-                color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 3.0), text_align: .Some(.Right), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-            v.field("value", "${setting_title(ix)} value", if typing { s.desk.typed } else { number(value) }, ui.FieldSpec { w: pt(52.0), h: pt(24.0), style: st }) { move text => act(.Type { ix, text }) }
-            v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
-                match ev.kind {
-                    .Key { key, .. } if key is .Enter => .Send(act(.Typed))
-                    .Blur => .Send(act(.Typed))
-                    _ => .Pass
-                }
-            }
+            number_box(s, mut v, ix, value)
         }
         let t = Track { min: setting_min(ix).to_f32(), max: setting_max(ix).to_f32(), step: if ix == EXPOSURE { 0.05 } else { 1.0 }, w, zero: 0.0, stops: stops_of(ix) }
         slider(mut v, "slider", setting_title(ix), value.to_f32(), t) { x, last => if last { act(.Settle { ix, to: x.to_f64() }) } else { act(.Slide { ix, to: x.to_f64() }) } }
+    }
+}
+
+/// The number of a setting, which can be typed.
+fn number_box(s: State, mut v: ui.View<Msg>, ix: u64, value: f64) {
+    let typing = s.desk.typing is .Some(t) && t == ix
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0, focus_for: v.scope_id().child("value")
+        color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 3.0), text_align: .Some(.Right), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.field("value", "${setting_title(ix)} value", if typing { s.desk.typed } else { number(value) }, ui.FieldSpec { w: pt(52.0), h: pt(24.0), style: st }) { move text => act(.Type { ix, text }) }
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
+        match ev.kind {
+            .Key { key, .. } if key is .Enter => .Send(act(.Typed))
+            .Blur => .Send(act(.Typed))
+            _ => .Pass
+        }
     }
 }
 
@@ -674,83 +686,9 @@ priv fn look(s: State, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-/// The line of each of `CURVES`.
-priv const CURVE_INK: [u32; 4] = [0xffffff, 0xe05050, 0x4cc060, 0x6f8cff]
-
-priv fn curve(s: State, mut v: ui.View<Msg>, w: f32) {
-    v.row("channels", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-        for i in 0..CURVES.len() { button(mut v, CURVES[i], CURVES[i], ButtonLook { h: 28.0, fill: true, lit: i == s.desk.channel }, act(.Channel { ix: i })) }
-    }
-    v.spacer("under", .Fill, pt(12.0))
-    let pts = s.line()
-    let line = curve_table(pts.view_of(), 65)
-    let chosen = s.desk.point
-    v.stack("curve", ui.Box { style: ring(mut v, v.scope_id().child("curve")), ..fixed(w, w) }) { mut v =>
-        v.rect("back", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BG)), radius: 4.0 }), ..ui.Box.fill() })
-        v.canvas("line", ui.Size { w, h: w }) { mut g, _now =>
-            let grid = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x3a3a3a) }
-            for i in 1..4 {
-                let x = w * i.to_f32() / 4.0
-                g.line(at(x, 0.0), at(x, w), grid)
-                g.line(at(0.0, x), at(w, x), grid)
-            }
-            g.line(at(0.0, w), at(w, 0.0), ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x555555) })
-            let ink = ui.canvas.StrokeStyle { width: 2.0, ink: rgb(CURVE_INK[s.desk.channel]), caps: 1 }
-            for i in 0..64u64 {
-                g.line(at(w * i.to_f32() / 64.0, w * (1.0 - line[i])), at(w * (i + 1).to_f32() / 64.0, w * (1.0 - line[i + 1])), ink)
-            }
-            for i in 0..pts.len() {
-                let on = chosen is .Some(c) && c == i
-                let mid = at(pts[i].x.to_f32() * w, (1.0 - pts[i].y.to_f32()) * w)
-                dot(mut g, mid, if on { 8.0 } else { 7.0 }, if on { ACCENT } else { BG })
-                dot(mut g, mid, 5.5, 0xffffff)
-            }
-        }
-        v.decorative()
-    }
-    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
-        match ev.kind { .Down { clicks, .. } if clicks == 2 => .Send(act(.CurveDrop { x: (ev.x / w).to_f64(), y: (1.0 - ev.y / w).to_f64() })), _ => .Pass }
-    }
-    v.on_drag { ev => .Some(act(.Curve { kind: ev.kind, x: ((ev.x - ev.rect.x) / w).to_f64(), y: (1.0 - (ev.y - ev.rect.y) / w).to_f64() })) }
-    if !s.cropping() {
-        v.on_key(.Space, ui.Mods {}, act(.PointNext))
-        v.on_key(.Enter, ui.Mods {}, act(.PointAdd))
-    }
-    let at_text = if chosen is .Some(c) && c < pts.len() { "point ${c + 1} of ${pts.len()}, ${percent(pts[c].x)} across, ${percent(pts[c].y)} up" } else { "${pts.len()} points" }
-    v.describe_image("${if s.desk.channel == 0 { "Tone curve" } else { curve_title(s.desk.channel) }}, $at_text. Space goes to the next point, Return adds one, the arrow keys move it.")
-    v.spacer("gap", .Fill, pt(8.0))
-    v.text("hint", "Click to add a point. Double-click a point to remove it.", v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
-}
-
 /// A filled circle: a ring as wide as it is.
 fn dot(mut g: ui.canvas.Ctx, mid: ui.canvas.Pt, r: f32, color: u32) {
     g.arc(mid, r / 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: r, ink: rgb(color) })
-}
-
-priv fn mixer(s: State, mut v: ui.View<Msg>, w: f32) {
-    v.row("chips", ui.Box { h: pt(32.0), justify: .SpaceBetween, align: .Center }) { mut v =>
-        for i in 0u64..8u64 {
-            chip(mut v, i, i == s.desk.mix)
-        }
-    }
-    v.spacer("gap", .Fill, pt(12.0))
-    v.row("chosen", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
-        words(mut v, COLORS[s.desk.mix], 13.0, ui.FACE_SEMIBOLD, TEXT)
-        v.space()
-        spot_button(s, mut v, "Pick from photo", .Mixer)
-    }
-    for part in 0u64..3u64 { adjust(s, mut v, MIXER + s.desk.mix * 3 + part, w) }
-}
-
-/// One color button; the chosen one has a white ring.
-priv fn chip(mut v: ui.View<Msg>, i: u64, on: bool) {
-    let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 2.0, border: .Some(if on { rgb(0xffffff) } else { ui.Color.clear() }), corners: .Circle, focus_for: v.scope_id().index(i) })
-    v.col_ix(i, ui.Box { align: .Center, justify: .Center, style: ring, ..fixed(26.0, 26.0) }) { mut v =>
-        v.on_click(act(.Mix { ix: i }))
-        v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(MIX_COLORS[i])), corners: .Circle }), ..fixed(18.0, 18.0) })
-    }
-    v.describe_label(COLORS[i])
-    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
 priv fn history(s: State, mut v: ui.View<Msg>) {

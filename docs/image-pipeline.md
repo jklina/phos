@@ -34,6 +34,7 @@ A RAW file comes in with values up to about 1.2, where other photos end at 1. St
 | `bloom` `halation` | 0 to 100 | 0 |
 | `shAmt` `hiAmt` `midAmt` `allAmt` | 0 to 100 | 0 |
 | `shHue`, `hiHue`, `midHue`, `allHue` | 0 to 360 | 220, 45, 30, 45 |
+| `shLum` `midLum` `hiLum` `allLum` | −100 to 100 | 0 |
 | `m0h` `m0s` `m0l` … `m7l` | −100 to 100 | 0 |
 
 Mixer colors 0–7: Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta.
@@ -60,9 +61,11 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 12. **Contrast.** Positive: `mix(c, c²(3−2c), contrast)`. Negative: `mix(c, .5 + .55(c−.5), −contrast)`
 13. **Curves.** First `curve`, the same for R, G and B, then `red`, `green` and `blue`, each for its color only. Each is a monotone cubic through the points, flat beyond the ends. Slopes are harmonic means of neighboring segments, 0 where the direction changes. See `curve_table` in `src/edit.blood`; `Edit.curves` puts the two together, so the shader gets one table of 1024 steps for each color.
     - **Fade** comes right after it. It is not in the mockup: `c += fade · (.16(1−c)² − .05c²)`, which lifts black to .16 and lowers white to .95.
-14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S.
+14. **Color mixer**, in HSV. Centers at 0, 30, 60, 120, 180, 220, 270 and 315°. Each color's weight falls evenly to 0 at the next center, going around the circle. Add up weighted h, s, l; `gate = ss(.04, .25, S)`. Hue + `h·gate/12` of a turn; S × `(1 + s·gate)`, clipped; after converting back, `c *= 1 + .55·l·gate·S` with the original S. In Edit, the graph shows the same eight values, with straight lines between them because the weights fall evenly.
 15. **Vibrance, saturation.** With `g = lum(c)` and `s` the HSV saturation, both taken once here: `c = mix(g, c, 1 + .9·vibrance·(1−s))`, then `c = mix(g, c, 1 + saturation)`
-16. **Toning**, using the same `g`. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. Then, not in the mockup, midtones: `c += (color(midHue) − .5) · .28·midAmt · ss(0, .5, g)·(1 − ss(.5, 1, g))`, and everything: `c += (color(allHue) − .5) · .24·allAmt`. `color` is the fully saturated hue.
+16. **Grading**, using the same `g`. First, not in the mockup, brightness: for shadows, midtones, highlights and everything, one after the other, `q = clip(c)`, `c += k·lum·w·q·(1 − q)`, with `k` .8, .6, .8 and .5, and for `w` the same parts as for the colors below, 1 for everything. `q·(1 − q)` is 0 at black and white, so those stay. With these `k`, whatever the four are, the slope from one gray to the next stays above 0.1: no gray overtakes a brighter one, and gradients stay smooth. At 100 each changes the grays in its middle by 25 to 38 of 255. With all four at 0 the step isn't in the shader at all (`LIFTS`), so older edits give the same pixels.
+
+    Then the colors. Shadows: `c += (color(shHue) − .5) · .32·shAmt · (1 − ss(0, .65, g))`. Highlights: `c += (color(hiHue) − .5) · .26·hiAmt · ss(.35, 1, g)`. Then, not in the mockup, midtones: `c += (color(midHue) − .5) · .28·midAmt · ss(0, .5, g)·(1 − ss(.5, 1, g))`, and everything: `c += (color(allHue) − .5) · .24·allAmt`. `color` is the fully saturated hue.
     - **Bloom and halation** come between this step and the next. See "Glow" below.
 17. **Look.** A film is in `film.md`. A LUT: Clip, scale from the LUT's input range to 0–1, look up with trilinear interpolation, sample cell centers `(q·(n−1) + .5)/n`, then `mix(c, result, amount)`.
 18. **Vignette**, relative to the cropped picture: `d = 1.4142·distance from center` (corners are 1), `v = ss(.3, 1.05, d)`. Negative: `c *= 1 + .85·vignette·v`. Positive: `mix(c, white, .7·vignette·v)`.

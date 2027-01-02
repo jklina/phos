@@ -119,7 +119,8 @@ fn stage_repair(mut s: State, scene: str) {
 /// "editspotnone" had one on something gray, "editspotclip" marks what is clipped.
 fn stage_spot(mut s: State, scene: str) {
     let see = s.stage().see
-    s.desk.folds = [false, true, false, false, true, false, false, false, false, false, false, true]
+    s.desk.folds = [false; 12]
+    s.desk.folds[if scene == "editspotclip" { 0 } else if scene == "editspotmix" || scene == "editspotnone" { MIXER_SECTION } else { 1 }] = true
     if scene == "editspotclip" {
         step(mut s, .Settle { ix: EXPOSURE, to: 1.2 })
         step(mut s, .Settle { ix: WHITES, to: 100.0 })
@@ -140,7 +141,7 @@ fn stage_spot(mut s: State, scene: str) {
 /// it acts, and "editmasks" has four and the whole photo chosen.
 fn stage_masks(mut s: State, scene: str) {
     let see = s.stage().see
-    s.desk.folds = [true, true, false, false, false, false, false, false, false, false, false, false]
+    s.desk.folds = [true, false, false, false, false, false, false, false, false, false, false, false]
     if scene == "editmaskmenu" {
         s.menu = .Mask
         return
@@ -173,13 +174,38 @@ priv fn mask_drag(mut s: State, from_x: f32, from_y: f32, x: f32, y: f32) {
     for kind in [ui.DragKind.Move, .End] { step(mut s, .Drag { kind, x, y, from_x, from_y, w: 1.0, h: 1.0 }) }
 }
 
+/// Curves, mixer and grading in use: "editcurve", "editmixer" with its sliders, "editmixergraph", "editgrading", and
+/// "editmarks" with the three sections closed.
+fn stage_color(mut s: State, scene: str) {
+    for (channel, x, y, to) in [(0u64, 0.25f64, 0.25f64, 0.19f64), (0, 0.75, 0.75, 0.8), (3, 0.3, 0.3, 0.37)] {
+        step(mut s, .Channel { ix: channel })
+        step(mut s, .Curve { kind: .Start, x, y })
+        step(mut s, .Curve { kind: .Move, x, y: to })
+        step(mut s, .Curve { kind: .End, x, y: to })
+    }
+    for (color, part, to) in [(0u64, 1u64, 18.0f64), (1, 1, 30.0), (3, 1, -45.0), (5, 1, 24.0), (5, 2, -20.0), (6, 0, 12.0)] { step(mut s, .Settle { ix: mix_setting(color, part), to }) }
+    for (zone, hue, amount, lum) in [(0u64, 212.0f64, 34.0f64, -8.0f64), (2, 42.0, 26.0, 10.0)] {
+        step(mut s, .Settle { ix: zone_hue(zone), to: hue })
+        step(mut s, .Settle { ix: zone_amount(zone), to: amount })
+        step(mut s, .Settle { ix: zone_lum(zone), to: lum })
+    }
+    s.desk.folds = [false; 12]
+    if scene == "editmarks" { return }
+    s.desk.folds[if scene == "editcurve" { CURVE_SECTION } else if scene == "editgrading" { GRADING_SECTION } else { MIXER_SECTION }] = true
+    s.desk.mix_graph = scene == "editmixergraph"
+    if scene == "editcurve" {
+        s.desk.point = .Some(1)
+        step(mut s, .Compare)
+    }
+}
+
 /// The lake photo in Edit, as in `docs/screens` 07 to 10, and with everything in use.
 priv fn stage_edit(mut s: State, scene: str) {
     s.only(s.shown[16])
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     on(mut s, .Go { to: .Edit }, mut cmds)
     if scene == "edit" || scene == "editagain" || scene.starts_with("editspot") || scene.starts_with("editmask") {
-        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, false, true] }
+        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, false, false] }
         return
     }
     if scene == "editcropshape" {
@@ -190,7 +216,7 @@ priv fn stage_edit(mut s: State, scene: str) {
         return
     }
     if scene == "editcrop" {
-        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false, false]
+        s.desk.folds = [false, false, true, false, false, false, false, false, false, false, false, false]
         step(mut s, .Crop)
         step(mut s, .Shape { ix: 3 })
         step(mut s, .Angle { to: 4.0 })
@@ -218,20 +244,19 @@ priv fn stage_edit(mut s: State, scene: str) {
         return
     }
     if scene == "editlook" || scene == "editlut" || scene.starts_with("editfilm") {
-        s.desk.folds = [false, false, true, false, false, true, false, false, false, false, false, false]
+        s.desk.folds = [false, false, true, false, false, false, false, false, false, false, false, false]
         for (name, film) in [("editfilm", "film-portra-400"), ("editfilmslide", "film-velvia-100"), ("editfilmsilver", "film-tri-x-400")] {
             if scene == name && stock_of(film) is .Some(i) { step(mut s, .PickLook { ix: i + 1 }) }
         }
         if scene == "editlut" { s.take_files(["fixtures/luts/channel-rotate-33.cube"]) }
         return
     }
-    if scene == "editcurve" {
-        s.desk.folds = [false, false, false, true, true, false, false, false, false, false, false, false]
-        step(mut s, .Compare)
+    if scene == "editcurve" || scene.starts_with("editmixer") || scene.starts_with("editgrading") || scene == "editmarks" {
+        stage_color(mut s, scene)
         return
     }
     if scene == "edittones" {
-        s.desk.folds = [false, false, false, true, false, true, false, false, false, false, false, false]
+        s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]
         step(mut s, .Settle { ix: FADE, to: 60.0 })
         step(mut s, .Settle { ix: MIDTONE_AMOUNT, to: 40.0 })
         step(mut s, .Settle { ix: OVERALL_AMOUNT, to: 20.0 })
@@ -304,7 +329,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     step(mut s, .Undo)
     step(mut s, .Redo)
     step(mut s, .Compare)
-    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, true]
+    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]
     if scene == "editzoom" {
         step(mut s, .Zoom { to: 2.0 })
         step(mut s, .Pan { dx: 120.0, dy: -300.0 })

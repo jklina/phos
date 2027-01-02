@@ -9,7 +9,7 @@ pub const GROUPS: [Group; 10] = [.Light, .Color, .Look, .Curve, .Mixer, .Toning,
 
 pub fn Group.title(g: Group) -> str {
     match g {
-        .Light => "Light", .Color => "Color", .Look => "Look or film", .Curve => "Curve", .Mixer => "Color mixer", .Toning => "Toning"
+        .Light => "Light", .Color => "Color", .Look => "Look or film", .Curve => "Curve", .Mixer => "Color mixer", .Toning => "Grading"
         .Depth => "Depth effects", .Detail => "Detail and effects", .Shape => "Crop and straighten", .Masks => "Masks"
     }
 }
@@ -30,7 +30,7 @@ pub fn setting_group(ix: u64) -> Option<Group> {
     if ix <= BLACKS || ix == HDR || ix == FADE { return .Some(.Light) }
     if ix >= TEMP && ix <= SATURATION { return .Some(.Color) }
     if (ix >= CLARITY && ix <= GRAIN) || ix == BLOOM || ix == HALATION { return .Some(.Detail) }
-    if (ix >= SHADOW_HUE && ix <= HIGHLIGHT_AMOUNT) || (ix >= MIDTONE_HUE && ix <= OVERALL_AMOUNT) { return .Some(.Toning) }
+    if (ix >= SHADOW_HUE && ix <= HIGHLIGHT_AMOUNT) || (ix >= MIDTONE_HUE && ix <= OVERALL_AMOUNT) || (ix >= SHADOW_LUM && ix <= OVERALL_LUM) { return .Some(.Toning) }
     if ix >= MIXER && ix < NEAR_LIGHT { return .Some(.Mixer) }
     if ix >= NEAR_LIGHT && ix <= RAYS_SHADOWS { return .Some(.Depth) }
     .None

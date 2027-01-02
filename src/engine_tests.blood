@@ -374,6 +374,39 @@ test "the curves of red, green and blue change only their color, after the curve
     }
 }
 
+test "grading's luminance keeps black, white and the order of grays, whatever the four are" {
+    provide { Native } {
+        for a in [-100.0f64, 0.0, 100.0] { for b in [-100.0f64, 0.0, 100.0] { for c in [-100.0f64, 0.0, 100.0] { for d in [-100.0f64, 0.0, 100.0] {
+            let e = Edit.new()
+            for (ix, to) in [(SHADOW_LUM, a), (MIDTONE_LUM, b), (HIGHLIGHT_LUM, c), (OVERALL_LUM, d)] { e.set(ix, to) }
+            assert one_color(e, [0, 0, 0]) == [0u8, 0, 0] && one_color(e, [255, 255, 255]) == [255u8, 255, 255]
+            let last: u8 = 0
+            for i in 0u64..=17u64 {
+                let v = (i * 15).to_u8()
+                let got = one_color(e, [v, v, v])[0]
+                assert got >= last
+                last = got
+            }
+        } } } }
+    }
+}
+
+/// How much brighter gray `v` gets with setting `ix` at 100.
+priv fn lifted(ix: u64, v: u8) -> f64 needs { Native } {
+    let e = Edit.new()
+    e.set(ix, 100.0)
+    one_color(e, [v, v, v])[0].to_f64() - v.to_f64()
+}
+
+test "each luminance works on its own part of the grays" {
+    provide { Native } {
+        assert lifted(SHADOW_LUM, 50) > 15.0 && lifted(SHADOW_LUM, 200) == 0.0
+        assert lifted(MIDTONE_LUM, 128) > 30.0 && lifted(MIDTONE_LUM, 128) > 2.0 * lifted(MIDTONE_LUM, 40)
+        assert lifted(HIGHLIGHT_LUM, 205) > 15.0 && lifted(HIGHLIGHT_LUM, 50) == 0.0
+        assert lifted(OVERALL_LUM, 50) > 10.0 && lifted(OVERALL_LUM, 128) > 25.0 && lifted(OVERALL_LUM, 205) > 10.0
+    }
+}
+
 test "midtone toning leaves black and white alone, and the overall color is in all of them" {
     provide { Native } {
         let e = Edit.new()

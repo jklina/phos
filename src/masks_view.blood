@@ -29,9 +29,9 @@ fn mask_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Backspace, ui.Mods {}, do(.Drop))
     v.key(.Delete, ui.Mods {}, do(.Drop))
     if !s.mask_held() { return }
-    for (key, dx, dy) in [(ui.KeyIn.Left, -0.01f64, 0.0f64), (ui.KeyIn.Right, 0.01f64, 0.0f64), (ui.KeyIn.Up, 0.0f64, -0.01f64), (ui.KeyIn.Down, 0.0f64, 0.01f64)] {
-        v.key(key, ui.Mods {}, do(.Nudge { dx, dy }))
-        v.key(key, ui.Mods { shift: true }, do(.Nudge { dx: dx * 5.0, dy: dy * 5.0 }))
+    for (key, dx, dy) in ARROWS {
+        v.key(key, ui.Mods {}, do(.Nudge { dx: dx * 0.01, dy: -dy * 0.01 }))
+        v.key(key, ui.Mods { shift: true }, do(.Nudge { dx: dx * 0.05, dy: -dy * 0.05 }))
     }
 }
 
@@ -175,8 +175,8 @@ fn mask_panel(s: State, mut v: ui.View<Msg>, m: Mask, w: f32) {
         mask_button(mut v, "drop", "trash", "Delete", false, false, .Drop)
     }
     thin_rule(mut v, "rule-mask")
-    mask_fold(mut v, "Where", !s.desk.masking.shut, do(.Fold))
-    if !s.desk.masking.shut {
+    mask_fold(mut v, "Where", s.desk.masking.folds[0], do(.Fold { ix: 0 }))
+    if s.desk.masking.folds[0] {
         v.col("where", section()) { mut v =>
             if m.kind is .Light { span(s, mut v, m, "Brightness", .Low, .High, w) }
             if m.kind is .Depth { span(s, mut v, m, "Distance", .Near, .Far, w) }
@@ -186,9 +186,9 @@ fn mask_panel(s: State, mut v: ui.View<Msg>, m: Mask, w: f32) {
         }
     }
     thin_rule(mut v, "rule-where")
-    for (at, title, from, to) in [(0u64, "Light", 0u64, 4u64), (1u64, "Color", 4u64, 6u64)] {
-        mask_fold(mut v, title, s.desk.folds[at], act(.Fold { ix: at }))
-        if s.desk.folds[at] { v.col("in$at", section()) { mut v => for ix in from..to { dial(s, mut v, m, .Set { ix }, w) } } }
+    for (at, title, from, to) in [(1u64, "Light", 0u64, 4u64), (2u64, "Color", 4u64, 6u64)] {
+        mask_fold(mut v, title, s.desk.masking.folds[at], do(.Fold { ix: at }))
+        if s.desk.masking.folds[at] { v.col("in$at", section()) { mut v => for ix in from..to { dial(s, mut v, m, .Set { ix }, w) } } }
         thin_rule(mut v, "rule$at")
     }
     v.col("rest", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 12.0, specified: true } }) { mut v => hint(mut v, "Curve, looks, fog and the rest work on the whole photo.") }
@@ -339,7 +339,7 @@ priv fn add_mark(mut out: Vec<Stroke>, a: (f32, f32), b: (f32, f32), w: f32, h: 
         let long = std.f64.max(std.f64.hypot(bx - ax, by - ay), 0.001)
         let steps = if dashed { std.f64.ceil(long / DASH).to_u64() } else { 1 }
         for i in 0..steps {
-            let (from, to) = if dashed { (i.to_f64() * DASH / long, std.f64.min((i.to_f64() + DASH_PART) * DASH / long, 1.0)) } else { (0.0, 1.0) }
+            let (from, to): (f64, f64) = if dashed { (i.to_f64() * DASH / long, std.f64.min((i.to_f64() + DASH_PART) * DASH / long, 1.0)) } else { (0.0, 1.0) }
             out.push(Stroke { ax: (ax + (bx - ax) * from).to_f32(), ay: (ay + (by - ay) * from).to_f32(), bx: (ax + (bx - ax) * to).to_f32(), by: (ay + (by - ay) * to).to_f32() })
         }
     }

@@ -157,7 +157,7 @@ typedef struct {
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
     float lean[2];       // perspective: all that divided by 1 + lean[0] * x + lean[1] * y
-    float v[75];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float v[79];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
     uint32_t mended;     // 1: with the patches of sl_image_mend

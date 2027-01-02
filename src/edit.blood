@@ -23,7 +23,7 @@ pub const SHADOW_HUE: u64 = 16
 pub const SHADOW_AMOUNT: u64 = 17
 pub const HIGHLIGHT_HUE: u64 = 18
 pub const HIGHLIGHT_AMOUNT: u64 = 19
-/// The mixer follows: hue, saturation and brightness for each of eight colors.
+/// The mixer follows: hue, saturation and luminance for each of eight colors.
 pub const MIXER: u64 = 20
 /// Depth light: brightness and warmth for what is near and far, and where one becomes the other.
 pub const NEAR_LIGHT: u64 = 44
@@ -56,7 +56,7 @@ pub const RAYS_PLACED: u64 = 65
 pub const RAYS_SHADOWS: u64 = 66
 /// How much of what is brighter than white shows, on screens and in files that can have it.
 pub const HDR: u64 = 67
-/// More toning: a color for what is neither dark nor bright, and one for everything.
+/// More grading: a color for what is neither dark nor bright, and one for everything.
 pub const MIDTONE_HUE: u64 = 68
 pub const MIDTONE_AMOUNT: u64 = 69
 pub const OVERALL_HUE: u64 = 70
@@ -66,7 +66,12 @@ pub const FADE: u64 = 72
 /// Light that bright parts spread around them, and the red one that comes back from behind a film.
 pub const BLOOM: u64 = 73
 pub const HALATION: u64 = 74
-pub const SETTINGS: u64 = 75
+/// Grading's luminance: how bright the shadows, the midtones, the highlights and everything are.
+pub const SHADOW_LUM: u64 = 75
+pub const MIDTONE_LUM: u64 = 76
+pub const HIGHLIGHT_LUM: u64 = 77
+pub const OVERALL_LUM: u64 = 78
+pub const SETTINGS: u64 = 79
 
 pub const CURVE_STEPS: u64 = 1024
 
@@ -83,6 +88,7 @@ pub fn setting_key(ix: u64) -> str {
         60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows", 67 => "hdr"
         68 => "midHue", 69 => "midAmt", 70 => "allHue", 71 => "allAmt", 72 => "fade"
         73 => "bloom", 74 => "halation"
+        75 => "shLum", 76 => "midLum", 77 => "hiLum", 78 => "allLum"
         _ => {
             let color = (ix - MIXER) / 3
             let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
@@ -116,6 +122,7 @@ pub fn setting_default(ix: u64) -> f64 {
 pub fn setting_min(ix: u64) -> f64 {
     if ix == EXPOSURE { return -4.0 }
     if ix == RAYS_X || ix == RAYS_Y { return -50.0 }
+    if ix >= SHADOW_LUM && ix <= OVERALL_LUM { return -100.0 }
     if ix == SHARPEN || ix == NOISE || (ix >= GRAIN && ix < MIXER) || (ix >= REACH && ix != LAMP_WARMTH && ix != RAYS_WARMTH) { 0.0 } else { -100.0 }
 }
 
@@ -462,16 +469,17 @@ pub fn setting_label(ix: u64) -> str {
         50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
         58 => "Low clouds", 59 => "Cloud height"
         60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows", 67 => "HDR"
-        68 => "Midtone color", 69 => "Midtone amount", 70 => "Overall color", 71 => "Overall amount", 72 => "Fade"
+        68 => "Midtone color", 69 => "Midtone amount", 70 => "Global color", 71 => "Global amount", 72 => "Fade"
         73 => "Bloom", 74 => "Halation"
-        _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Brightness" }
+        75 => "Shadow luminance", 76 => "Midtone luminance", 77 => "Highlight luminance", 78 => "Global luminance"
+        _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Luminance" }
     }
 }
 
 /// What a setting is called in History, such as "Blue saturation".
 pub fn setting_title(ix: u64) -> str {
     if ix < MIXER || ix >= NEAR_LIGHT { return setting_label(ix) }
-    let part = match (ix - MIXER) % 3 { 0 => "hue", 1 => "saturation", _ => "brightness" }
+    let part = match (ix - MIXER) % 3 { 0 => "hue", 1 => "saturation", _ => "luminance" }
     "${COLORS[(ix - MIXER) / 3]} $part"
 }
 

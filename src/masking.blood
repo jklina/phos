@@ -10,8 +10,8 @@ pub struct Masking {
     pub over: u32 = 0
     /// Shows on the photo where the chosen one acts.
     pub show: bool = false
-    /// Folds away where it acts.
-    pub shut: bool = false
+    /// Which parts of its panel are open: where it acts, light, color.
+    pub folds: [bool; 3] = [true, true, true]
     /// The kind the next drag on the photo makes.
     pub arm: Option<MaskKind> = .None
     /// The name or the number being typed.
@@ -43,7 +43,7 @@ pub enum MaskMsg {
     Nth { n: u64 }
     Over { id: u32 }
     Out { id: u32 }
-    Fold
+    Fold { ix: u64 }
     Show
     Invert
     Hide
@@ -469,7 +469,7 @@ pub fn State.on_mask(mut s: State, move m: MaskMsg, mut cmds: ui.Cmds<Msg>) {
         .Over { id } => s.desk.masking.over = id
         // The next tile may have been entered before this one was left.
         .Out { id } => if s.desk.masking.over == id { s.desk.masking.over = 0 }
-        .Fold => s.desk.masking.shut = !s.desk.masking.shut
+        .Fold { ix } => if ix < 3 { s.desk.masking.folds[ix] = !s.desk.masking.folds[ix] }
         .Back => if !(s.desk.masking.arm is .None) { s.disarm() } else { s.pick_mask(0) }
         _ => {
             let .Some(i) = s.mask_ix() else { return }

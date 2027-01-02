@@ -23,7 +23,7 @@ fn State.start_spot(mut s: State, of: Spot) {
     s.end_spot()
     if stop || s.cropping() || s.desk.image == 0 || !(s.screen is .Edit) { return }
     s.end_mend()
-    s.disarm()
+    s.end_masks()  // what it finds is for the whole photo
     s.menu = .None
     s.desk.original = false
     s.desk.point = .None
@@ -42,6 +42,14 @@ fn State.click_spot(mut s: State, x: f32, y: f32, from_x: f32, from_y: f32) {
     if std.f32.hypot(x - from_x, y - from_y) > SPOT_SLIP { return }
     let st = s.stage()
     s.todo.push(.Measure { of: s.desk.spot, x: ((from_x + st.see.x) / st.w).to_f64(), y: ((from_y + st.see.y) / st.h).to_f64() })
+}
+
+/// Moves the mark by keyboard, by a part of what is seen of the photo; it starts in the middle.
+fn State.move_spot(mut s: State, dx: f32, dy: f32) {
+    if !s.picking() { return }
+    let see = s.stage().see
+    let (x, y) = s.desk.hover ?? (see.w / 2.0 - dx * see.w, see.h / 2.0 - dy * see.h)
+    s.desk.hover = .Some((std.f32.clamp(x + dx * see.w, 0.0, see.w), std.f32.clamp(y + dy * see.h, 0.0, see.h)))
 }
 
 /// What is said on the photo while choosing.
@@ -66,7 +74,7 @@ pub fn State.spot_part(s: State, x: f64, y: f64) -> (u32, u32, Tile) {
 /// The edit without what comes after step 12 but the curves and Fade: the picture as the color mixer gets it.
 pub fn Edit.before_mixer(e: Edit) -> Edit {
     let out = Edit { look: .None, ..e.clone() }
-    for ix in [VIBRANCE, SATURATION, VIGNETTE, GRAIN, SHADOW_AMOUNT, HIGHLIGHT_AMOUNT, MIDTONE_AMOUNT, OVERALL_AMOUNT, BLOOM, HALATION] { out.p[ix] = 0.0 }
+    for ix in [VIBRANCE, SATURATION, VIGNETTE, GRAIN, SHADOW_AMOUNT, HIGHLIGHT_AMOUNT, MIDTONE_AMOUNT, OVERALL_AMOUNT, SHADOW_LUM, MIDTONE_LUM, HIGHLIGHT_LUM, OVERALL_LUM, BLOOM, HALATION] { out.p[ix] = 0.0 }
     for ix in MIXER..NEAR_LIGHT { out.p[ix] = 0.0 }
     for i in 0..out.masks.len() { for k in 0..MASK_SETS.len() { if MASK_SETS[k] == SATURATION { out.masks[i].set[k] = 0.0 } } }
     out
@@ -104,7 +112,7 @@ priv fn hue_of(c: [f64; 3]) -> (f64, f64, f64) {
 }
 
 /// Where the mixer's colors are, as in the shader (`C`), and the first once more.
-priv const CENTERS: [f64; 9] = [0.0, 30.0, 60.0, 120.0, 180.0, 220.0, 270.0, 315.0, 360.0]
+pub const CENTERS: [f64; 9] = [0.0, 30.0, 60.0, 120.0, 180.0, 220.0, 270.0, 315.0, 360.0]
 
 /// The mixer color that changes this one most, or none for a gray, or a black whose color can't be seen. In linear light.
 pub fn mixer_for(light: [f64; 3]) -> Option<u64> {
@@ -157,6 +165,7 @@ pub fn State.spot_found(mut s: State, of: Spot, px: [u8], ev: f64) {
         }
         s.desk.mix = ix
         s.end_spot()
+        if !s.desk.folds[MIXER_SECTION] { s.fold(MIXER_SECTION) }
         return
     }
     let gain = std.f64.pow(2.0, -ev)
