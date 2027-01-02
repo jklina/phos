@@ -14,11 +14,12 @@ An edit is a small record. The photo itself is never changed.
   "angle": 0, "rot": 0, "flip": false, "vertical": 0, "horizontal": 0,
   "preset": "Golden Hour", "strength": 100,
   "look": { "id": "…", "name": "teal", "amount": 100 },
-  "repairs": [{ "patch": 7, "x": 0.2, "y": 0.4, "w": 0.1, "h": 0.1 }]
+  "repairs": [{ "patch": 7, "x": 0.2, "y": 0.4, "w": 0.1, "h": 0.1 }],
+  "masks": [{ "id": 1, "kind": "linear", "name": "Sky", "y": 0.3, "set": { "exposure": -0.8 } }]
 }
 ```
 
-`red`, `green` and `blue` are curves like `curve`, for one color each, and are left out while straight. `crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `vertical` and `horizontal` are perspective, −100 to 100, and left out when both are 0. `look` can be null, and `repairs` is left out when there are none; `patch` is a number in the database's `patch` table, the rest is where it lies on the photo before turning and cropping. Store a version number with each saved edit so formulas can change later without altering old photos.
+`red`, `green` and `blue` are curves like `curve`, for one color each, and are left out while straight. `crop` is a fraction of the straightened photo. `rot` counts quarter turns, 0–3. `vertical` and `horizontal` are perspective, −100 to 100, and left out when both are 0. `look` can be null, and `repairs` is left out when there are none; `patch` is a number in the database's `patch` table, the rest is where it lies on the photo before turning and cropping. `masks` is left out when there are none; see "Masks" below. Store a version number with each saved edit so formulas can change later without altering old photos.
 
 A RAW file comes in with values up to about 1.2, where other photos end at 1. Step 11 bends .8 to 1.2 into .8 to 1 for those, so what is brighter than white is still there for the steps before it.
 
@@ -79,6 +80,27 @@ Below, settings are divided by 100, except `exposure` and the hues. `c` is the c
 - **Gray spot.** Drawn with only noise reduction, sharpening, clarity, dehaze, fog and low clouds, 1.5 stops darker so that RAW values above 1 aren't bent, then once more at a brightness that uses the 8 bits. With that `R, G, B`: `t = (B − R) / (.38R + .42B)`, `K = R(1 + .38t)`, `u = (G(1 + .03t) − K) / (.1K + .2G)`, which makes all three equal in step 7. Both are clipped to −1 to 1 and rounded to whole numbers; where `t` was clipped, `K` is the middle of red and blue. Depth light, toning and looks can still color it afterward. Burnt-out and nearly black spots are turned down.
 
 **Clipped** means 255 in at least one color, or 0 in all three, in the finished picture. The histogram's corners fill from 0.05% of the picture on. The marks are drawn by `develop` only when `sl_render_surface` asks for them, which draws for the window; thumbnails, exports and pictures for AI apps come from other functions that can't.
+
+## Masks
+
+Up to 8 parts of the photo with exposure, contrast, highlights, shadows, temperature and saturation of their own. Not in the mockup. `src/masks.blood`, and the blocks `#if MASKS` in `native/render.m`.
+
+**Where they come in.** At each pixel a mask's values, times how much it acts there, are added to the sliders of the whole photo, and the sums go into the steps those sliders have: 7 and 8 (exposure, temperature), 9 (shadows, highlights), 12 (contrast), 15 (saturation). So a mask's slider does what the one for the whole photo does, masks add up where they lie over each other whatever their order, a darker sky gets back what a RAW file has above white, and curves, mixer, grading, film, glow, vignette and grain fall on the result as on one picture. Done after the finished picture instead, highlights would be lost and a film would be edited over. The sums are held to ±8 for exposure, ±1 for contrast, ±2 for highlights, shadows and temperature, and −1 to 2 for saturation. Step 11 goes by the sum for exposure too.
+
+**How much it acts,** 0–1, comes from the photo before step 2, with repairs, and never from what the sliders make of it, so a mask stays as it is while they move. Places are on the photo before turning and cropping, lengths in parts of its long edge. With `f` for feather:
+
+- `linear`: `1 − ss(−f, f, q)`, where `q` is how far the place is below the middle line, after turning by `angle`.
+- `radial`: `1 − ss(1 − f, 1, |(p/w, q/h)|)`.
+- `brightness`: `band(lum, low, high, .02 + .3f)`. `band(v, lo, hi, s) = ss(lo − s, lo + .3s, v) · (1 − ss(hi − .3s, hi + s, v))`; an end at 0 or 1 is left out.
+- `color`: `o = |C/(lum(C) + .08) − K/(lum(K) + .08)|` for the photo's color `C` and the chosen one `K`, which leaves brightness mostly out of it; then `1 − ss(.45·reach, .45·reach + .04 + .3f, o)`.
+- `depth`: `band(away, near, far, .01 + .35f)`, with `away` 0 for the nearest and 1 for the farthest. The other kinds can have `near` and `far` too, with a softness of .2, and are multiplied by that.
+- `inverted`: `1 −` all of that.
+
+Color and brightness are read from a copy no larger than about 1,300 pixels, so grain and noise don't show in the mask and a thumbnail has the same one as an export. A mask that takes a depth map does nothing until the map is there, also inverted.
+
+**Without masks nothing changes.** The shader is compiled once more for photos with masks, when the first is drawn. The one for the others has none of this in it: even code that never runs changed the last bit of some pixels.
+
+What Edit shows while you look at a mask is gray outside it: `mix(.38·lum(c) + .05, c, how much it acts)`. Only the window gets that.
 
 ## Repairs
 
@@ -175,4 +197,4 @@ A preset has settings and a curve, a look, or both. Applying one at strength `s`
 - **With a look:** it replaces the photo's look, at `amount × s`.
 - **With only a look:** existing settings and curve stay. The look sits on top.
 - **Without a look:** an existing look stays.
-- **Crop, straighten, perspective, rotate, flip and repairs never change.**
+- **Crop, straighten, perspective, rotate, flip, repairs and masks never change.**

@@ -127,7 +127,7 @@ pub fn State.mask_held(s: State) -> bool { s.can_mask() && s.desk.masking.arm is
 pub fn State.mask_text(s: State) -> str {
     if !s.can_mask() { return "" }
     if s.desk.masking.arm is .Some(k) { return if k is .Linear { "Drag from where it should be full to where it should end. Return puts it in the middle." } else { "Drag outward from the center. Return puts it in the middle." } }
-    if s.desk.masking.show && s.mask_takes() && !(s.mask_kind() is .Some(.Depth) && s.desk.masking.depth == DEPTH_NONE) { return "Click the photo to take hold of something else" }
+    if s.desk.masking.show && s.mask_takes() && (s.desk.masking.depth == DEPTH_READY || !(s.mask_kind() is .Some(.Depth))) { return "Click the photo to take hold of something else" }
     ""
 }
 

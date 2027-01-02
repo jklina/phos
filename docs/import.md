@@ -61,7 +61,7 @@ A preset of the user's, saved with Export in a preset's menu or in the Presets m
 
 | Left out | Named as |
 |---|---|
-| Settings or parts of the edit this version doesn't know | glow, masks and 2 more, which this version of Phos doesn't know |
+| Settings or parts of the edit this version doesn't know | glow, layers and 2 more, which this version of Phos doesn't know |
 | A look with no table, or a film in the app that this version doesn't have | the look "Teal", which isn't in the file |
 | An imported film that isn't here | the film "Matinee", which has to be imported separately |
 

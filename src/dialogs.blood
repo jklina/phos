@@ -29,7 +29,7 @@ fn dialog(s: State, mut v: ui.View<Msg>) {
                     .Export => if s.out.running { exporting(s, mut v) } else { export_as(s, mut v) }
                     .Exported => exported(s, mut v)
                     .Albums => add_to_album(s, mut v)
-                    .Keys => shortcuts(mut v)
+                    .Keys => shortcuts(s, mut v)
                     .Title => rename_photo(s, mut v)
                     .Tags => tag_photos(s, mut v)
                     .NamePerson => ask_name(s, mut v, "Name this person", "Name", "Save", .PersonName)
@@ -386,7 +386,7 @@ priv fn updates(s: State, mut v: ui.View<Msg>) {
     v.key(.Enter, ui.Mods {}, if act is .Some(x) { .Update { do: x } } else { .Ask { dialog: .None } })
 }
 
-priv fn shortcuts(mut v: ui.View<Msg>) {
+priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     title(mut v, "Keyboard shortcuts")
     let rows: [(str, str); 26] = [
         ("G / E / D", "Library, Edit, Presets")
@@ -416,7 +416,8 @@ priv fn shortcuts(mut v: ui.View<Msg>) {
         ("Esc", "Select only the active photo")
         ("⌘Q", "Quit")
     ]
-    v.col("rows", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+    // What doesn't fit a small window scrolls: 23 a row, and 170 for what is around them.
+    v.scroll("list", ui.Box { w: .Fill, h: pt(std.f32.min(rows.len().to_f32() * 23.0, s.win.h - 170.0)), gap: 6.0 }) { mut v =>
         for i in 0..rows.len() {
             v.row_ix(i, ui.Box { h: pt(17.0) }) { mut v =>
                 v.col("k", ui.Box { w: pt(141.0) }) { mut v => words(mut v, rows[i].0, 13.0, ui.FACE_SEMIBOLD, TEXT) }

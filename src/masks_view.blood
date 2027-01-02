@@ -37,12 +37,15 @@ fn mask_keys(s: State, mut v: ui.View<Msg>) {
 
 // ---- what to change ----
 
+/// How high the top of the panel is without any masks, with the line under it.
+pub const WHAT_H: f32 = 49.0
+
 /// What the sliders below act on: the whole photo or one of its masks, and the button that adds one.
 fn masks_top(s: State, mut v: ui.View<Msg>, w: f32) {
     let off = s.cropping() || s.desk.image == 0
     let open = s.menu is .Mask && !off
-    v.col("what", ui.Box { h: pt(48.0), align: .End, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        v.row("head", ui.Box { h: pt(48.0), align: .Center }) { mut v =>
+    v.col("what", ui.Box { h: pt(WHAT_H - 1.0), align: .End, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.row("head", ui.Box { h: pt(WHAT_H - 1.0), align: .Center }) { mut v =>
             words(mut v, "What to change", 13.0, ui.FACE_SEMIBOLD, TEXT)
             v.describe_heading()
             v.space()
@@ -156,7 +159,7 @@ priv fn mask_tile(s: State, mut v: ui.View<Msg>, i: u64, tw: f32) {
 fn depth_mask(s: State, mut v: ui.View<Msg>) {
     hint(mut v, "Brightness and warmth by distance. To change anything else by distance, add a depth mask.")
     v.spacer("under", .Fill, pt(10.0))
-    v.row("add", ui.Box { h: .Hug }) { mut v => button(mut v, "button", "Add a depth mask", ButtonLook { fill: true, off: s.cropping() || s.desk.image == 0 }, do(.Add { kind: .Depth })) }
+    v.row("add", ui.Box { h: .Hug }) { mut v => button(mut v, "button", "Add a depth mask", ButtonLook { fill: true, off: s.cropping() }, do(.Add { kind: .Depth })) }
 }
 
 // ---- one mask ----
@@ -327,26 +330,29 @@ pub fn line_within(ax: f64, ay: f64, bx: f64, by: f64, w: f64, h: f64) -> Option
 }
 
 /// A line to draw on the photo, in points.
+@derive(Copy)
 priv struct Stroke { ax: f32, ay: f32, bx: f32, by: f32 }
 
-/// From one dash to the next, and how much of that is line.
+/// How long a dash and the gap after it are, how much of that is line, and the most of them on one line: a drawing can have
+/// 256 strokes, and each of these is two.
 priv const DASH: f64 = 12.0
 priv const DASH_PART: f64 = 0.6
+priv const DASHES_MOST: f64 = 50.0
 
 /// Adds a line between two places on the screen, as far as it is in view.
 priv fn add_mark(mut out: Vec<Stroke>, a: (f32, f32), b: (f32, f32), w: f32, h: f32, dashed: bool) {
-    if line_within(a.0.to_f64(), a.1.to_f64(), b.0.to_f64(), b.1.to_f64(), w.to_f64(), h.to_f64()) is .Some((ax, ay, bx, by)) { 
-        let long = std.f64.max(std.f64.hypot(bx - ax, by - ay), 0.001)
-        let steps = if dashed { std.f64.ceil(long / DASH).to_u64() } else { 1 }
-        for i in 0..steps {
-            let (from, to): (f64, f64) = if dashed { (i.to_f64() * DASH / long, std.f64.min((i.to_f64() + DASH_PART) * DASH / long, 1.0)) } else { (0.0, 1.0) }
+    if line_within(a.0.to_f64(), a.1.to_f64(), b.0.to_f64(), b.1.to_f64(), w.to_f64(), h.to_f64()) is .Some((ax, ay, bx, by)) {
+        let steps = if dashed { std.f64.clamp(std.f64.round(std.f64.hypot(bx - ax, by - ay) / DASH), 1.0, DASHES_MOST) } else { 1.0 }
+        let long = if dashed { DASH_PART } else { 1.0 }
+        for i in 0..steps.to_u64() {
+            let (from, to) = (i.to_f64() / steps, (i.to_f64() + long) / steps)
             out.push(Stroke { ax: (ax + (bx - ax) * from).to_f32(), ay: (ay + (by - ay) * from).to_f32(), bx: (ax + (bx - ax) * to).to_f32(), by: (ay + (by - ay) * to).to_f32() })
         }
     }
 }
 
-/// The steps an oval is drawn in.
-priv const OVAL_STEPS: u64 = 72
+/// The steps an oval is drawn in. With the inner one that makes 180 strokes.
+priv const OVAL_STEPS: u64 = 60
 
 /// The lines of a mask: where a linear one is half and where its edge begins and ends, or a radial one's edge and where it starts to fade.
 priv fn mask_lines(f: Ground, m: Mask, w: f32, h: f32) -> Vec<Stroke> {

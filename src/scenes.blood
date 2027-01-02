@@ -471,6 +471,7 @@ fn scene_wait(scene: str) -> u64 { if (SLOW.any { x => scene.starts_with(x) }) {
 /// Whether a model, or the files in the export dialog, are done.
 fn scene_ready(s: State, scene: str) -> bool {
     if scene == "editrepairstep" { return s.desk.steps_done > 0 }
+    if scene.starts_with("editmask") { return s.desk.masking.depth == DEPTH_READY && (s.mask_ix() is .None || !s.desk.masking.spread.is_empty()) }
     if s.dialog is .Export && !s.out.running { return s.out.proof.done || s.out.proof.failed != 0 }
     s.desk.fixing == 0
 }
