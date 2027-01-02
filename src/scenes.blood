@@ -116,7 +116,7 @@ fn stage_repair(mut s: State, scene: str) {
 }
 
 /// Once the photo is there: "editspot" waits for a click for white balance, "editspotgray" and "editspotmix" had one,
-/// "editspotnone" had one on something gray, "editspotauto" pressed Auto, "editspotclip" marks what is clipped.
+/// "editspotnone" had one on something gray, "editspotclip" marks what is clipped.
 fn stage_spot(mut s: State, scene: str) {
     let see = s.stage().see
     s.desk.folds = [false, true, false, false, true, false, false, false, false, false, false, true]
@@ -126,10 +126,6 @@ fn stage_spot(mut s: State, scene: str) {
         step(mut s, .Settle { ix: BLACKS, to: -100.0 })
         step(mut s, .Settle { ix: CONTRAST, to: 60.0 })
         step(mut s, .Marks)
-        return
-    }
-    if scene == "editspotauto" {
-        step(mut s, .AutoBalance)
         return
     }
     step(mut s, .Spot { of: if scene == "editspotmix" || scene == "editspotnone" { .Mixer } else { .Neutral } })

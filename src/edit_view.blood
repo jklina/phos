@@ -560,8 +560,6 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                         v.row("balance", ui.Box { h: pt(32.0), align: .Center, gap: 6.0 }) { mut v =>
                             words(mut v, "White balance", 13.0, ui.FACE_REGULAR, TEXT)
                             v.space()
-                            button(mut v, "auto", "Auto", ButtonLook { h: 24.0, side: 8.0, off: s.cropping() || s.desk.image == 0 }, act(.AutoBalance))
-                            v.describe_label("Auto white balance")
                             spot_button(s, mut v, "Pick gray", .Neutral)
                         }
                         for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }

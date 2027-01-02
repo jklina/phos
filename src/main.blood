@@ -1007,13 +1007,6 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 }
                 s.spot_found(of, l.measured(mut d, s, edit, w, h, part), ev)
             }
-            .Balance => {
-                // All of the photo: what was cropped away was in the same light.
-                let edit = Edit { crop: Crop {}, angle: 0.0, ..s.desk.edit.before_balance(MEASURE_EV) }
-                let a = s.asset(s.desk.key) ?? Asset {}
-                let (w, h) = edit.geometry(a.w, a.h, false).fit(300)
-                s.auto_found(l.measured(mut d, s, edit, w, h, Tile { w, h }))
-            }
             _ => d.save(mut s, t.clone())
         }
     }

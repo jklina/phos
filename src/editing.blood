@@ -192,7 +192,6 @@ pub enum EditMsg {
     LookAmount { to: f64, last: bool }
     /// Starts and stops choosing a spot on the photo.
     Spot { of: Spot }
-    AutoBalance
     /// Marks what is clipped, or stops.
     Marks
     Copy
@@ -1330,12 +1329,6 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             if last { s.commit("${l.name} ${number(std.f64.round(to))}%") }
         }
         .Spot { of } => s.start_spot(of)
-        .AutoBalance => {
-            if s.cropping() || s.desk.image == 0 { return }
-            s.end_spot()
-            s.desk.original = false
-            s.todo.push(.Balance)
-        }
         .Marks => s.desk.marks = !s.desk.marks
         .Copy => s.copy_edits(mut cmds)
         .Paste => if !s.cropping() { s.paste_edits(mut cmds) }

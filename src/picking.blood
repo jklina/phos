@@ -1,5 +1,5 @@
 /// Clicking a spot on the photo in Edit: to choose the mixer color that changes it, or to make it gray with
-/// Temperature and Tint. Also white balance from the whole photo, and what is clipped.
+/// Temperature and Tint. Also what is clipped.
 namespace phos
 
 /// What a click on the photo is for.
@@ -134,34 +134,6 @@ pub fn balanced(light: [f64; 3], temp: f64, tint: f64) -> [f64; 3] {
     [light[0] * (1.0 + 0.38 * t) * (1.0 + 0.1 * u), light[1] * (1.0 + 0.03 * t - 0.2 * u), light[2] * (1.0 - 0.42 * t) * (1.0 + 0.1 * u)]
 }
 
-/// Temperature and Tint guessed from a whole picture measured at `MEASURE_EV`: what is bright in it, but not burnt
-/// out, is taken to be nearly white (a mean to the 14th power). None when it is all black or burnt out.
-///
-/// A photo of a sunset or a red wall has no white, so a strong color counts for less. 14, .85 and 4 were chosen on the stock
-/// photos with and without colors added, see `docs/image-pipeline.md`.
-pub fn auto_balance(px: [u8]) -> Option<(f64, f64)> {
-    let k = std.f64.pow(2.0, -MEASURE_EV)
-    let sum: [f64; 3] = [0.0; 3]
-    let n: u64 = 0
-    for i in 0..px.len() / 4 {
-        let c: [f64; 3] = [light_of(px[i * 4]) * k, light_of(px[i * 4 + 1]) * k, light_of(px[i * 4 + 2]) * k]
-        let hi = std.f64.max(c[0], std.f64.max(c[1], c[2]))
-        if hi > 0.93 || hi < 0.003 { continue }
-        for j in 0u64..3 { sum[j] += std.f64.pow(c[j], 14.0) }
-        n += 1
-    }
-    if n * 100 < px.len() / 4 { return .None }
-    for j in 0u64..3 { sum[j] = std.f64.max(std.f64.pow(sum[j] / n.to_f64(), 1.0 / 14.0), 0.0001) }
-    // How far red and blue are from green, as logarithms.
-    let red = std.f64.ln(sum[0] / sum[1])
-    let blue = std.f64.ln(sum[2] / sum[1])
-    let trust = 0.85 / (1.0 + 4.0 * (red * red + blue * blue))
-    // Daylight and lamps differ from warm to cool, hardly from green to pink: that is more often the scene, as in a sunset.
-    let warm = (red - blue) / 2.0 * trust
-    let pink = (red + blue) / 2.0 * trust * 0.6
-    .Some(balance_for([std.f64.exp(pink + warm), 1.0, std.f64.exp(pink - warm)]))
-}
-
 // ---- what came of it ----
 
 /// How much brighter a dark spot is measured a second time: small numbers are rough in 8 bits.
@@ -201,15 +173,6 @@ pub fn State.spot_found(mut s: State, of: Spot, px: [u8], ev: f64) {
     let far = std.f64.max(now[0], std.f64.max(now[1], now[2])) / std.f64.max(std.f64.min(now[0], std.f64.min(now[1], now[2])), 0.0000001)
     if far > 1.05 { s.to_say = "As gray as Temperature and Tint can make it" }
     s.set_balance(temp, tint, "White balance from a spot")
-}
-
-pub fn State.auto_found(mut s: State, px: [u8]) {
-    let .Some((temp, tint)) = auto_balance(px) else {
-        s.to_say = "The photo is too dark or too bright for Auto"
-        return
-    }
-    if s.desk.edit.p[TEMP] == temp && s.desk.edit.p[TINT] == tint { s.to_say = "White balance is already as Auto has it" }
-    s.set_balance(temp, tint, "Auto white balance")
 }
 
 // ---- clipping ----

@@ -132,25 +132,6 @@ test "white balance stays in its range and comes as close as it can" {
     assert balance_for([0.3, 0.3, 0.3]) == (0.0, 0.0)
 }
 
-/// Light of this color at many strengths, as `Balance` measures it.
-priv fn lit_by(r: f64, g: f64, b: f64) -> Vec<u8> {
-    let k = std.f64.pow(2.0, MEASURE_EV)
-    let out: Vec<u8> = []
-    for i in 1..40 {
-        for x in [r, g, b] { out.push(std.f64.round(255.0 * std.f64.pow(x * k * i.to_f64() / 45.0, 1.0 / 2.2)).to_u8()) }
-        out.push(255)
-    }
-    out
-}
-
-test "Auto leaves a gray picture alone, takes back part of a cast, and gives up on black and white" {
-    assert auto_balance(lit_by(0.9, 0.9, 0.9)) == .Some((0.0, 0.0))
-    let .Some((cool, _)) = auto_balance(lit_by(1.0, 0.9, 0.75)) else { assert false; return }
-    let .Some((warm, _)) = auto_balance(lit_by(0.75, 0.9, 1.0)) else { assert false; return }
-    assert cool < -10.0 && warm > 10.0
-    assert auto_balance([0u8; 400]) is .None && auto_balance([255u8; 400]) is .None
-}
-
 test "clipped counts blacks, and whites with any color at its end" {
     let (dark, light) = clipped([0u8, 0, 0, 255, 0, 0, 9, 255, 255, 40, 40, 255, 254, 254, 254, 255])
     assert dark == 0.25 && light == 0.25
