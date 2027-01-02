@@ -29,7 +29,7 @@ priv fn asked(mut s: State) -> Vec<(u32, Vec<f32>)> {
 
 test "brushing asks for a repair, which is one step, undone and removed like any other" {
     let s = mender()
-    assert s.desk.mending && !s.comparing()
+    assert s.mending() && !s.comparing()
     brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
     let got = asked(mut s)
     assert got.len() == 1 && s.desk.fixing == got[0].0 && !s.desk.line.is_empty() && s.desk.steps.len() == 1
@@ -66,7 +66,7 @@ test "answers that are late or empty change nothing" {
     s.only(4)
     s.follow()
     s.repaired(late, [0.1, 0.1, 0.1, 0.1], [1])
-    assert !s.desk.mending && s.desk.edit.is_plain()
+    assert !s.mending() && s.desk.edit.is_plain()
 }
 
 test "a cancelled line, one beside the photo, and a rough picture ask for nothing" {
@@ -78,7 +78,7 @@ test "a cancelled line, one beside the photo, and a rough picture ask for nothin
     assert asked(mut s).is_empty() && s.desk.line.is_empty()
     s.desk.rough = false
     edit(mut s, .Crop)
-    assert !s.desk.mending && s.cropping()
+    assert !s.mending() && s.cropping()
 }
 
 test "the brush lands on the same place of a cropped, turned and zoomed photo" {
@@ -329,7 +329,7 @@ test "Cancel gives up a repair and keeps what was there" {
     let ask = s.desk.fixing
     s.todo.clear()
     edit(mut s, .MendStop)
-    assert stops(s) == 1 && s.desk.fixing == 0 && s.desk.line.is_empty() && s.desk.mending && !s.desk.mend_failed
+    assert stops(s) == 1 && s.desk.fixing == 0 && s.desk.line.is_empty() && s.mending() && !s.desk.mend_failed
     // Its answer comes anyway, as a failure or not.
     s.repaired(ask, [0.0, 0.0, 0.0, 0.0], [])
     s.repaired(ask, [0.2, 0.45, 0.35, 0.1], [2])
@@ -337,7 +337,15 @@ test "Cancel gives up a repair and keeps what was there" {
     // Closing the tool lets go of the model too.
     s.todo.clear()
     edit(mut s, .Mend)
-    assert stops(s) == 1 && !s.desk.mending && s.desk.again.is_empty()
+    assert stops(s) == 1 && !s.mending() && s.desk.again.is_empty()
+    // A repair that failed isn't spoken of when the tool is opened again.
+    edit(mut s, .Mend)
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    s.repaired(s.desk.fixing, [0.0, 0.0, 0.0, 0.0], [])
+    assert s.desk.mend_failed
+    edit(mut s, .Mend)
+    edit(mut s, .Mend)
+    assert s.mending() && !s.desk.mend_failed
 }
 
 test "Quick uses the small model, which is all there is without the large one" {

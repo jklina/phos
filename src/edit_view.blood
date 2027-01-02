@@ -9,7 +9,7 @@ fn edit_screen(s: State, mut v: ui.View<Msg>) {
     v.row("edit", ui.Box.fill()) { mut v =>
         v.col("left", ui.Box { w: pt(s.film_w()), h: .Fill }) { mut v =>
             stage_view(s, mut v)
-            if s.cropping() { crop_tools(s, mut v) } else if s.desk.mending { mend_tools(s, mut v) } else { tools(s, mut v) }
+            if s.cropping() { crop_tools(s, mut v) } else if s.mending() { mend_tools(s, mut v) } else { tools(s, mut v) }
             film(s, mut v)
         }
         panel(s, mut v)
@@ -36,7 +36,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
     }
     // ⌘+ is in the menu; this is the same key without Shift.
     if s.menu_msg(11) is .Some(m) { v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, m.clone()) }
-    if s.desk.mending {
+    if s.mending() {
         v.key(.Enter, ui.Mods {}, act(.Mend))
         v.key(.Escape, ui.Mods {}, act(if s.desk.fixing != 0 { .MendStop } else { .Mend }))
         v.key(.Char { ch: 't' }, ui.Mods {}, act(.MendAgain))
@@ -48,7 +48,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, act(.Redo))
         return
     }
-    if s.picking() && s.menu is .None { v.key(.Escape, ui.Mods {}, act(.Spot { of: s.desk.spot })) }
+    if s.spot() is .Some(of) && s.menu is .None { v.key(.Escape, ui.Mods {}, act(.Spot { of })) }
     mask_keys(s, mut v)
     if s.picking() {
         if s.menu is .None { v.key(.Enter, ui.Mods {}, act(.SpotTake)) }
@@ -97,7 +97,7 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
                 v.on_drag { ev => .Some(act(.Drag { kind: ev.kind, x: ev.x - ev.rect.x, y: ev.y - ev.rect.y, from_x: ev.start_x - ev.rect.x, from_y: ev.start_y - ev.rect.y, w: ev.rect.w, h: ev.rect.h })) }
                 // Zoomed in, the photo fills its place, so nothing next to it needs the wheel.
                 let mask = ui.InputMask.of(.Wheel)
-                let points = s.desk.mending || s.picking() || s.mask_paints()
+                let points = s.mending() || s.picking() || s.mask_paints()
                 if points { mask = mask.with(.Move).with(.Leave) }
                 v.on_input_masked(mask) { move ev =>
                     match ev.kind {
@@ -120,13 +120,13 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
                 v.describe_label("Shown at $n% of actual size")
             }
         }
-        let busy = s.desk.mending && s.desk.fixing != 0
+        let busy = s.mending() && s.desk.fixing != 0
         let news = if s.desk.percent is .Some(n) { cloud_text(n) }
             else if s.desk.failed && s.desk.image != 0 && !busy { "The original couldn’t be downloaded. This is a smaller version." }
             else if busy { mending_text(s) }
             else if s.picking() { s.spot_text() }
-            else if s.desk.mending && s.desk.mend_failed { "That couldn’t be repaired. Try again." }
-            else if s.desk.mending && s.desk.rough && !s.desk.failed { "Opening the full photo…" }
+            else if s.mending() && s.desk.mend_failed { "That couldn’t be repaired. Try again." }
+            else if s.mending() && s.desk.rough && !s.desk.failed { "Opening the full photo…" }
             else if !s.mask_text().is_empty() { s.mask_text() }
             else if s.desk.depth == DEPTH_FIRST { "Measuring depth. This can take a few seconds." }
             else if s.desk.depth == DEPTH_NONE { "Depth light, fog, lamp, light rays and distance in masks don’t work on this photo." } else { "" }
@@ -134,8 +134,8 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             v.row("loading", ui.Box { justify: .Center, align: .End, gap: 8.0, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", news)
                 if busy { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.MendStop)) }
-                if s.picking() && news == s.spot_text() { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.Spot { of: s.desk.spot })) }
-                if !(s.desk.masking.arm is .None) && news == s.mask_text() { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.Mask { do: .Back })) }
+                if s.spot() is .Some(of) && news == s.spot_text() { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.Spot { of })) }
+                if s.drawing() is .Some(_) && news == s.mask_text() { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.Mask { do: .Back })) }
             }
         }
     }
@@ -180,7 +180,7 @@ priv fn photo_view(s: State, mut v: ui.View<Msg>, st: Stage) {
         }
     }
     if s.cropping() { crop_box(s.desk.edit.crop, mut v, w, h) }
-    if s.desk.mending { brush_marks(s, mut v, st) }
+    if s.mending() { brush_marks(s, mut v, st) }
     if (s.picking() || s.mask_paints()) && s.desk.hover is .Some((x, y)) { pointer_ring(mut v, w, h, x, y, if s.picking() { 14.0 } else { s.desk.brush }) }
     mask_marks(s, mut v, w, h)
     for ix in [LAMP_X, RAYS_X] {
@@ -494,7 +494,7 @@ priv fn panel(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.scroll("sections", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v => if s.desk.mending { repairs(s, mut v, w - 32.0) } else { sections(s, mut v, w - 32.0) } }
+        v.scroll("sections", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v => if s.mending() { repairs(s, mut v, w - 32.0) } else { sections(s, mut v, w - 32.0) } }
         v.rect("edge", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(0x111111)) }) })
         v.col("ends", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
             let busy = s.cropping()
@@ -530,7 +530,7 @@ priv fn clip_button(s: State, mut v: ui.View<Msg>, key: str, name: str, part: f3
 
 /// Starts choosing a spot on the photo, and stops.
 fn spot_button(s: State, mut v: ui.View<Msg>, label: str, of: Spot) {
-    button(mut v, "spot", label, ButtonLook { symbol: "eyedropper", h: if of is .Mixer { 28.0 } else { 24.0 }, bare: of is .Mixer, side: 8.0, lit: s.desk.spot == of, off: s.cropping() || s.desk.image == 0 }, act(.Spot { of }))
+    button(mut v, "spot", label, ButtonLook { symbol: "eyedropper", h: if of is .Mixer { 28.0 } else { 24.0 }, bare: of is .Mixer, side: 8.0, lit: s.spot() == .Some(of), off: s.cropping() || s.desk.image == 0 }, act(.Spot { of }))
     // Started from here by keyboard, Return is for the photo.
     if s.picking() { v.on_key(.Enter, ui.Mods {}, act(.SpotTake)) }
 }

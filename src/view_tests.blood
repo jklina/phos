@@ -26,6 +26,13 @@ priv fn Rig.click(mut r: Rig, x: f32, y: f32) {
 
 priv fn Rig.key(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) { r.send(.Key { key, mods }) }
 
+/// What is left of `s` after a key.
+fn pressed(move s: State, key: ui.KeyIn) -> State {
+    let r = Rig.new(move s)
+    r.key(key, ui.Mods {})
+    move r.s
+}
+
 priv fn photos_of(n: u32) -> State {
     let s = State { access: .Allowed }
     s.set_library([Asset { key: i + 1, w: 1000, h: 1000, favorite: i % 2 } for i in 0u32..n], [])
@@ -260,7 +267,7 @@ test "the zoom keys work in Edit and while repairing" {
     assert r.s.desk.zoom == ZOOM_STEP && r.s.zoomed()
     r.key(.Char { ch: 'q' }, ui.Mods {})
     r.key(.Char { ch: '=' }, ui.Mods { cmd: true })
-    assert r.s.desk.mending && r.s.desk.zoom == ZOOM_STEP * ZOOM_STEP
+    assert r.s.mending() && r.s.desk.zoom == ZOOM_STEP * ZOOM_STEP
 }
 
 test "W chooses a spot by clicking the photo, Esc and the button end it, and J marks clipping" {
@@ -269,7 +276,7 @@ test "W chooses a spot by clicking the photo, Esc and the button end it, and J m
     let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
     r.show()
     r.key(.Char { ch: 'w' }, ui.Mods {})
-    assert r.s.desk.spot is .Neutral
+    assert r.s.spot() is .Some(.Neutral)
     let key = r.s.desk.key
     r.key(.Escape, ui.Mods {})
     assert !r.s.picking() && r.s.desk.key == key
@@ -339,7 +346,7 @@ test "a mask by key and mouse: drawn on the photo, shown, inverted, hidden and d
     r.key(.Char { ch: 'm' }, ui.Mods {})
     // D is Presets otherwise, and O nothing.
     r.key(.Char { ch: 'o' }, ui.Mods {})
-    assert r.s.menu is .None && r.s.desk.masking.arm is .Some(.Radial)
+    assert r.s.menu is .None && r.s.drawing() is .Some(.Radial)
     r.send(.Down { x, y })
     r.send(.Move { x: x + 60.0, y: y + 50.0 })
     r.send(.Up { x: x + 60.0, y: y + 50.0 })

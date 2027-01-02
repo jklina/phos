@@ -17,7 +17,7 @@ fn mask_keys(s: State, mut v: ui.View<Msg>) {
     }
     if !(s.menu is .None) { return }
     for n in 0..=s.desk.edit.masks.len() { v.key(.Char { ch: 49 + n.to_u32() }, ui.Mods { opt: true }, do(.Nth { n })) }
-    if !(s.desk.masking.arm is .None) {
+    if s.drawing() is .Some(_) {
         v.key(.Enter, ui.Mods {}, do(.Middle))
         v.key(.Escape, ui.Mods {}, do(.Back))
     }

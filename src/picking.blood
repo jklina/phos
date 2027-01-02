@@ -4,7 +4,7 @@ namespace phos
 
 /// What a click on the photo is for.
 @derive(Copy, Eq, Show)
-pub enum Spot { None, Mixer, Neutral }
+pub enum Spot { Mixer, Neutral }
 
 /// How far a click may slip, in points. What goes farther is a drag.
 const SPOT_SLIP: f32 = 4.0
@@ -15,31 +15,29 @@ pub const MEASURE_EV: f64 = -1.5
 
 // ---- the mode ----
 
-pub fn State.picking(s: State) -> bool { !(s.desk.spot is .None) && s.screen is .Edit }
+/// What a click on the photo is to choose.
+pub fn State.spot(s: State) -> Option<Spot> { if s.desk.tool is .Spot { of, .. } { .Some(of) } else { .None } }
+
+pub fn State.picking(s: State) -> bool { s.spot() is .Some(_) && s.screen is .Edit }
 
 /// Starts choosing a spot, or stops when that is what it was doing.
 fn State.start_spot(mut s: State, of: Spot) {
-    let stop = s.desk.spot == of
-    s.end_spot()
-    if stop || s.cropping() || s.desk.image == 0 || !(s.screen is .Edit) { return }
-    s.lay_down()
+    if s.spot() == .Some(of) {
+        s.lay_down()
+        return
+    }
+    if s.cropping() || s.desk.image == 0 || !(s.screen is .Edit) { return }
+    s.take_up(.Spot { of, note: "" })
     s.end_masks()  // what it finds is for the whole photo
     s.menu = .None
-    s.desk.spot = of
-}
-
-fn State.end_spot(mut s: State) {
-    if s.desk.spot is .None { return }
-    s.desk.spot = .None
-    s.desk.spot_note = ""
-    s.desk.hover = .None
 }
 
 /// The end of a drag while choosing: one that stayed where it began is the click.
 fn State.click_spot(mut s: State, to_x: f32, to_y: f32, from_x: f32, from_y: f32) {
     if std.f32.hypot(to_x - from_x, to_y - from_y) > SPOT_SLIP { return }
+    let .Some(of) = s.spot() else { return }
     let (x, y) = s.stage().place(from_x, from_y)
-    s.todo.push(.Measure { of: s.desk.spot, x, y })
+    s.todo.push(.Measure { of, x, y })
 }
 
 /// Moves the mark by keyboard, by a part of what is seen of the photo; it starts in the middle.
@@ -52,8 +50,9 @@ fn State.move_spot(mut s: State, dx: f32, dy: f32) {
 
 /// What is said on the photo while choosing.
 pub fn State.spot_text(s: State) -> str {
-    if !s.desk.spot_note.is_empty() { return s.desk.spot_note.clone() }
-    match s.desk.spot { .Mixer => "Click a color on the photo", .Neutral => "Click something that should be gray", .None => "" }
+    let .Spot { of, note } = s.desk.tool else { return "" }
+    if !note.is_empty() { return note.clone() }
+    match of { .Mixer => "Click a color on the photo", .Neutral => "Click something that should be gray" }
 }
 
 /// The size of the whole picture on screen and the small square of it around `(x, y)`, 0-1, in pixels.
@@ -153,30 +152,30 @@ pub fn closer_ev(px: [u8]) -> f64 {
 
 /// The color at the spot, from pixels as `Measure` asked for, `ev` stops brighter than they are.
 pub fn State.spot_found(mut s: State, of: Spot, px: [u8], ev: f64) {
-    if px.is_empty() || s.desk.spot != of { return }
+    if px.is_empty() || s.spot() != .Some(of) { return }
     let light = mean_light(px)
     if of is .Mixer {
         let .Some(ix) = mixer_for(light) else {
-            s.desk.spot_note = "That spot is gray. Click one with more color"
+            s.desk.tool = .Spot { of, note: "That spot is gray. Click one with more color" }
             return
         }
         s.desk.mix = ix
-        s.end_spot()
+        s.lay_down()
         if !s.desk.folds[MIXER_SECTION] { s.fold(MIXER_SECTION) }
         return
     }
     let gain = std.f64.pow(2.0, -ev)
     let hi = std.f64.max(light[0], std.f64.max(light[1], light[2])) * gain
     if hi < 0.0005 {
-        s.desk.spot_note = "That spot is too dark to tell. Click a brighter one"
+        s.desk.tool = .Spot { of, note: "That spot is too dark to tell. Click a brighter one" }
         return
     }
     if hi > 0.96 {
-        s.desk.spot_note = "That spot is burnt out. Click a darker one"
+        s.desk.tool = .Spot { of, note: "That spot is burnt out. Click a darker one" }
         return
     }
     let (temp, tint) = balance_for(light)
-    s.end_spot()
+    s.lay_down()
     let now = balanced(light, temp, tint)
     let far = std.f64.max(now[0], std.f64.max(now[1], now[2])) / std.f64.max(std.f64.min(now[0], std.f64.min(now[1], now[2])), 0.0000001)
     if far > 1.05 { s.to_say = "As gray as Temperature and Tint can make it" }

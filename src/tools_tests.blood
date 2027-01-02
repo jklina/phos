@@ -1,0 +1,291 @@
+/// What each tool of Edit does when another is taken up, or something else happens.
+namespace phos
+
+/// Everything a tool can be in the middle of: a crop that was turned, a line being brushed, a repair being made, a
+/// spot that wouldn't do, a mask to be drawn.
+priv const IN_USE: [str; 6] = ["none", "crop", "brushing", "repairing", "spot", "draw"]
+
+/// A photo with two masks, the brush one chosen, a step to undo and one to redo, and the tool in use.
+priv fn with_tool(name: str) -> State {
+    let s = mask_desk()
+    s.fill_there = true
+    mask_do(mut s, .Add { kind: .Radial })
+    mask_do(mut s, .Middle)
+    mask_do(mut s, .Add { kind: .Brush })
+    edit(mut s, .Settle { ix: CONTRAST, to: 30.0 })
+    edit(mut s, .Undo)
+    s.desk.folds[8] = true
+    let see = s.stage().see
+    let (x, y) = (see.w / 2.0, see.h / 2.0)
+    match name {
+        "crop" => {
+            edit(mut s, .Crop)
+            edit(mut s, .Turn)
+        }
+        "brushing" | "repairing" => {
+            edit(mut s, .Mend)
+            for kind in [ui.DragKind.Start, .Move, .End] {
+                if !(kind is .End) || name == "repairing" { edit(mut s, .Drag { kind, x, y, from_x: x, from_y: y, w: see.w, h: see.h }) }
+            }
+        }
+        "spot" => {
+            edit(mut s, .Spot { of: .Neutral })
+            s.spot_found(.Neutral, [0u8, 0, 0, 255], 4.0)
+        }
+        "draw" => mask_do(mut s, .Add { kind: .Linear })
+        _ => {}
+    }
+    s
+}
+
+/// The tool in use. More than one would show as such.
+priv fn tool_of(s: State) -> str {
+    let out = ""
+    if s.cropping() { out = "$out crop" }
+    if s.mending() { out = "$out mend" }
+    if s.spot() is .Some(of) { out = "$out ${if of is .Mixer { "spot-mixer" } else { "spot-gray" }}" }
+    if s.drawing() is .Some(k) { out = "$out draw-${std.text.lower(k.title())}" }
+    if out.is_empty() { " none" } else { out }
+}
+
+/// What is left afterward, in words: all that taking up or putting away a tool may change.
+priv fn left_of(s: State) -> str {
+    let d = s.desk
+    let out = "${std.text.trim(tool_of(s))}"
+    match s.screen { .Library => { out = "$out, library" }, .Presets => { out = "$out, presets" }, .Edit => {} }
+    for (on, word) in [(d.hover is .Some(_), "hover"), (s.spot_text().contains("dark"), "note"), (d.original, "original"), (d.point is .Some(_), "point"), (d.masking.show, "show"), (!(s.menu is .None), "menu"),
+        (!d.line.is_empty(), "line"), (d.fixing != 0, "fixing"), (!d.again.is_empty(), "again"), (!(d.grab is .None), "grab"), (d.edit.rot != 0, "turned"), (d.compare, "compare")] { if on { out = "$out, $word" } }
+    if d.masking.at != 0 { out = "$out, mask ${d.masking.at}" }
+    for t in s.todo {
+        match t { .StopRepair => { out = "$out, stop" }, .WarmRepair => { out = "$out, warm" }, .SaveEdits { rows } => { for r in rows { out = "$out, ${if r.label.is_empty() { "back" } else { r.label }} ${r.at}" } }, _ => {} }
+    }
+    out
+}
+
+/// What is done, and after it what is left of each tool in use. Found with the tools as separate fields, and kept as it was.
+priv const AFTER: [str; 150] = [
+    "none | Crop | crop, show, menu, mask 2",
+    "none | Mend | mend, hover, show, mask 2, warm",
+    "none | Spot gray | spot-gray",
+    "none | Spot mixer | spot-mixer",
+    "none | Add linear | draw-linear, show, mask 2",
+    "none | Add radial | draw-radial, show, mask 2",
+    "none | Add brush | none, show, mask 3, Add brush mask 3",
+    "none | Add color | none, show, mask 3",
+    "none | Middle | none, hover, original, point, show, menu, mask 2",
+    "none | Mask 1 | none, hover, original, show, mask 1",
+    "none | Whole photo | none, hover, original",
+    "none | Mask back | none, hover, original",
+    "none | Crop done | none, hover, original, point, show, menu, mask 2",
+    "none | Original | none, hover, point, show, menu, mask 2",
+    "none | Compare | none, hover, point, show, menu, compare, mask 2",
+    "none | Slide | none, hover, show, menu, mask 2, Fade 10 3",
+    "none | Undo | none, hover, original, show, menu, mask 2, back 1",
+    "none | Redo | none, hover, original, show, menu, mask 2, back 3",
+    "none | Reset | none, hover, original, show, menu, mask 2, Reset 3",
+    "none | Next photo | none, menu",
+    "none | Library | none, library",
+    "none | Presets | none, presets, original, point",
+    "none | Quit | none, hover, original, point, show, menu, mask 2",
+    "none | Esc | none, hover, original",
+    "none | Return | none, hover, original, point, show, mask 2",
+    "crop | Crop | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Mend | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Spot gray | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Spot mixer | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Add linear | crop, hover, original, point, show, turned, mask 2",
+    "crop | Add radial | crop, hover, original, point, show, turned, mask 2",
+    "crop | Add brush | crop, hover, original, point, show, turned, mask 2",
+    "crop | Add color | crop, hover, original, point, show, turned, mask 2",
+    "crop | Middle | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Mask 1 | crop, hover, original, show, turned, mask 1",
+    "crop | Whole photo | crop, hover, original, turned",
+    "crop | Mask back | crop, hover, original, turned",
+    "crop | Crop done | none, hover, original, point, show, turned, mask 2, Crop 3",
+    "crop | Original | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Compare | crop, hover, point, show, menu, turned, compare, mask 2",
+    "crop | Slide | crop, hover, show, menu, turned, mask 2",
+    "crop | Undo | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Redo | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Reset | crop, hover, original, point, show, menu, turned, mask 2",
+    "crop | Next photo | none, Crop 3",
+    "crop | Library | none, library, Crop 3",
+    "crop | Presets | none, presets, original, point, turned, Crop 3",
+    "crop | Quit | none, hover, original, point, show, turned, mask 2, Crop 3",
+    "crop | Esc | none, hover, original, point, show, mask 2",
+    "crop | Return | none, hover, original, point, show, turned, mask 2, Crop 3",
+    "brushing | Crop | crop, show, menu, mask 2, stop",
+    "brushing | Mend | none, original, point, show, menu, mask 2, stop",
+    "brushing | Spot gray | spot-gray, stop",
+    "brushing | Spot mixer | spot-mixer, stop",
+    "brushing | Add linear | draw-linear, show, mask 2, stop",
+    "brushing | Add radial | draw-radial, show, mask 2, stop",
+    "brushing | Add brush | none, show, mask 3, stop, Add brush mask 3",
+    "brushing | Add color | none, show, mask 3, stop",
+    "brushing | Middle | mend, hover, original, point, show, menu, line, grab, mask 2",
+    "brushing | Mask 1 | mend, hover, original, show, line, grab, mask 1",
+    "brushing | Whole photo | mend, hover, original, line, grab",
+    "brushing | Mask back | mend, hover, original, line, grab",
+    "brushing | Crop done | mend, hover, original, point, show, menu, line, grab, mask 2",
+    "brushing | Original | mend, hover, point, show, menu, line, grab, mask 2",
+    "brushing | Compare | mend, hover, point, show, menu, line, grab, compare, mask 2",
+    "brushing | Slide | mend, hover, show, menu, line, grab, mask 2, Fade 10 3",
+    "brushing | Undo | mend, hover, original, show, menu, line, grab, mask 2, back 1",
+    "brushing | Redo | mend, hover, original, show, menu, line, grab, mask 2, back 3",
+    "brushing | Reset | mend, hover, original, show, menu, line, grab, mask 2, Reset 3",
+    "brushing | Next photo | none, menu, stop",
+    "brushing | Library | none, library, stop",
+    "brushing | Presets | none, presets, original, point, stop",
+    "brushing | Quit | mend, hover, original, point, show, menu, line, grab, mask 2",
+    "brushing | Esc | none, original, point, show, mask 2, stop",
+    "brushing | Return | none, original, point, show, mask 2, stop",
+    "repairing | Crop | crop, show, menu, mask 2, stop",
+    "repairing | Mend | none, original, point, show, menu, mask 2, stop",
+    "repairing | Spot gray | spot-gray, stop",
+    "repairing | Spot mixer | spot-mixer, stop",
+    "repairing | Add linear | draw-linear, show, mask 2, stop",
+    "repairing | Add radial | draw-radial, show, mask 2, stop",
+    "repairing | Add brush | none, show, mask 3, stop, Add brush mask 3",
+    "repairing | Add color | none, show, mask 3, stop",
+    "repairing | Middle | mend, hover, original, point, show, menu, line, fixing, again, mask 2",
+    "repairing | Mask 1 | mend, hover, original, show, line, fixing, again, mask 1",
+    "repairing | Whole photo | mend, hover, original, line, fixing, again",
+    "repairing | Mask back | mend, hover, original, line, fixing, again",
+    "repairing | Crop done | mend, hover, original, point, show, menu, line, fixing, again, mask 2",
+    "repairing | Original | mend, hover, point, show, menu, line, fixing, again, mask 2",
+    "repairing | Compare | mend, hover, point, show, menu, line, fixing, again, compare, mask 2",
+    "repairing | Slide | mend, hover, show, menu, line, fixing, again, mask 2, Fade 10 3",
+    "repairing | Undo | mend, hover, original, point, show, menu, line, fixing, again, mask 2",
+    "repairing | Redo | mend, hover, original, point, show, menu, line, fixing, again, mask 2",
+    "repairing | Reset | mend, hover, original, show, menu, line, fixing, again, mask 2, Reset 3",
+    "repairing | Next photo | none, menu, stop",
+    "repairing | Library | none, library, stop",
+    "repairing | Presets | none, presets, original, point, stop",
+    "repairing | Quit | mend, hover, original, point, show, menu, line, fixing, again, mask 2",
+    "repairing | Esc | mend, hover, original, point, show, again, mask 2, stop",
+    "repairing | Return | none, original, point, show, mask 2, stop",
+    "spot | Crop | crop, menu",
+    "spot | Mend | mend, warm",
+    "spot | Spot gray | none, original, point, menu",
+    "spot | Spot mixer | spot-mixer",
+    "spot | Add linear | draw-linear",
+    "spot | Add radial | draw-radial",
+    "spot | Add brush | none, show, mask 3, Add brush mask 3",
+    "spot | Add color | none, show, mask 3",
+    "spot | Middle | spot-gray, hover, note, original, point, menu",
+    "spot | Mask 1 | none, original, mask 1",
+    "spot | Whole photo | none, original",
+    "spot | Mask back | none, original",
+    "spot | Crop done | spot-gray, hover, note, original, point, menu",
+    "spot | Original | none, point, menu",
+    "spot | Compare | spot-gray, hover, note, point, menu, compare",
+    "spot | Slide | spot-gray, hover, note, menu, Fade 10 3",
+    "spot | Undo | spot-gray, hover, note, original, menu, back 1",
+    "spot | Redo | spot-gray, hover, note, original, menu, back 3",
+    "spot | Reset | spot-gray, hover, note, original, menu, Reset 3",
+    "spot | Next photo | none, menu",
+    "spot | Library | none, library",
+    "spot | Presets | none, presets, original, point",
+    "spot | Quit | spot-gray, hover, note, original, point, menu",
+    "spot | Esc | none, original, point",
+    "spot | Return | spot-gray, hover, note, original, point",
+    "draw | Crop | crop, show, menu, mask 2",
+    "draw | Mend | mend, hover, show, mask 2, warm",
+    "draw | Spot gray | spot-gray",
+    "draw | Spot mixer | spot-mixer",
+    "draw | Add linear | draw-linear, show, mask 2",
+    "draw | Add radial | draw-radial, show, mask 2",
+    "draw | Add brush | none, show, mask 3, Add brush mask 3",
+    "draw | Add color | none, show, mask 3",
+    "draw | Middle | none, hover, original, point, show, menu, mask 3, Add linear mask 3",
+    "draw | Mask 1 | none, hover, original, show, mask 1",
+    "draw | Whole photo | none, hover, original",
+    "draw | Mask back | none, hover, original, point, show, menu, mask 2",
+    "draw | Crop done | draw-linear, hover, original, point, show, menu, mask 2",
+    "draw | Original | draw-linear, hover, point, show, menu, mask 2",
+    "draw | Compare | draw-linear, hover, point, show, menu, compare, mask 2",
+    "draw | Slide | draw-linear, hover, show, menu, mask 2, Fade 10 3",
+    "draw | Undo | draw-linear, hover, original, show, menu, mask 2, back 1",
+    "draw | Redo | draw-linear, hover, original, show, menu, mask 2, back 3",
+    "draw | Reset | draw-linear, hover, original, show, menu, mask 2, Reset 3",
+    "draw | Next photo | none, menu",
+    "draw | Library | none, library",
+    "draw | Presets | none, presets, original, point",
+    "draw | Quit | draw-linear, hover, original, point, show, menu, mask 2",
+    "draw | Esc | none, hover, original, point, show, mask 2",
+    "draw | Return | none, hover, original, point, show, mask 3, Add linear mask 3",
+]
+
+priv fn happen(mut s: State, what: str) {
+    match what {
+        "Crop" => edit(mut s, .Crop)
+        "Mend" => edit(mut s, .Mend)
+        "Spot gray" => edit(mut s, .Spot { of: .Neutral })
+        "Spot mixer" => edit(mut s, .Spot { of: .Mixer })
+        "Add linear" => mask_do(mut s, .Add { kind: .Linear })
+        "Add radial" => mask_do(mut s, .Add { kind: .Radial })
+        "Add brush" => mask_do(mut s, .Add { kind: .Brush })
+        "Add color" => mask_do(mut s, .Add { kind: .Color })
+        "Middle" => mask_do(mut s, .Middle)
+        "Mask 1" => mask_do(mut s, .Nth { n: 1 })
+        "Whole photo" => mask_do(mut s, .Nth { n: 0 })
+        "Mask back" => mask_do(mut s, .Back)
+        "Crop done" => edit(mut s, .CropEnd { keep: true })
+        "Original" => edit(mut s, .Original)
+        "Compare" => edit(mut s, .Compare)
+        "Slide" => edit(mut s, .Settle { ix: FADE, to: 10.0 })
+        "Undo" => edit(mut s, .Undo)
+        "Redo" => edit(mut s, .Redo)
+        "Reset" => edit(mut s, .Reset)
+        "Next photo" => tell(mut s, .Move { way: .Right, extend: false })
+        "Library" => tell(mut s, .Go { to: .Library })
+        "Presets" => tell(mut s, .Go { to: .Presets })
+        "Quit" => s.wrap_up()
+        _ => { assert false }
+    }
+}
+
+test "every tool and what ends it" {
+    for row in AFTER {
+        let parts = std.text.split(row, " | ")
+        let s = with_tool(parts[0])
+        s.desk.hover = .Some((9.0, 9.0))
+        s.desk.point = .Some(1)
+        s.desk.original = true
+        s.todo.clear()
+        let key: Option<ui.KeyIn> = match parts[1] { "Esc" => .Some(.Escape), "Return" => .Some(.Enter), _ => .None }
+        if key is .Some(k) { s = pressed(move s, k) } else {
+            s.menu = .Look
+            happen(mut s, parts[1])
+        }
+        assert "${parts[0]} | ${parts[1]} | ${left_of(s)}" == row
+    }
+}
+
+test "what each tool lets the screen do" {
+    let got: Vec<str> = []
+    for name in IN_USE {
+        let s = with_tool(name)
+        s.desk.marks = true
+        s.desk.compare = true
+        let out = ""
+        for show in [false, true] {
+            s.desk.masking.show = show
+            for (on, word) in [(s.cropping(), "cropping"), (s.picking(), "picking"), (s.hands_free(), "free"), (s.comparing(), "comparing"), (s.marking(), "marking"), (s.mask_shown() != 0, "mask"), (s.can_undo(), "undo"), (s.shown_percent() is .Some(_), "percent"), (s.can_brush(), "brush"), (!s.mask_text().is_empty(), "text")] { if on { out = "$out $word" } }
+            s.desk.compare = false
+            if s.mask_paints() { out = "$out paints" }
+            out = "$out /"
+        }
+        s.desk.masking.at = 0
+        if s.lamp_spot(LAMP_X) is .Some(_) { out = "$out lamp" }
+        got.push("$name |$out")
+    }
+    assert got == [
+        "none | free comparing marking undo percent paints / free mask undo percent text paints / lamp",
+        "crop | cropping / cropping /",
+        "brushing | undo percent brush / undo percent brush /",
+        "repairing | percent / percent /",
+        "spot | picking comparing undo percent / picking undo percent /",
+        "draw | free comparing marking undo percent text / free marking undo percent text /",
+    ]
+}

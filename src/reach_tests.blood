@@ -444,7 +444,7 @@ test "a wheel by keyboard" {
 test "I picks a color with the keyboard, and Return measures under the mark" {
     let k = section_keys(0)
     k.key(.Char { ch: 'i' }, ui.Mods {})
-    assert k.a.s.desk.spot is .Mixer
+    assert k.a.s.spot() is .Some(.Mixer)
     let photo = k.a.s.desk.key
     k.key(.Right, ui.Mods {})
     k.key(.Right, ui.Mods { shift: true })
