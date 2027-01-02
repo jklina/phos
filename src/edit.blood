@@ -75,60 +75,133 @@ pub const SETTINGS: u64 = 79
 
 pub const CURVE_STEPS: u64 = 1024
 
-/// The name a setting has in saved edits, presets and fixtures.
-pub fn setting_key(ix: u64) -> str {
-    match ix {
-        0 => "exposure", 1 => "contrast", 2 => "highlights", 3 => "shadows", 4 => "whites", 5 => "blacks"
-        6 => "temp", 7 => "tint", 8 => "vibrance", 9 => "saturation", 10 => "clarity", 11 => "dehaze"
-        12 => "sharpen", 13 => "noise", 14 => "vignette", 15 => "grain"
-        16 => "shHue", 17 => "shAmt", 18 => "hiHue", 19 => "hiAmt"
-        44 => "nearLight", 45 => "farLight", 46 => "nearWarm", 47 => "farWarm", 48 => "reach", 49 => "softness"
-        50 => "fog", 51 => "fogStart", 52 => "lamp", 53 => "lampWarm", 54 => "lampSpread", 55 => "lampDepth", 56 => "lampX", 57 => "lampY"
-        58 => "cloud", 59 => "cloudHeight"
-        60 => "rays", 61 => "raysWarm", 62 => "raysLength", 63 => "raysX", 64 => "raysY", 65 => "raysPlaced", 66 => "raysShadows", 67 => "hdr"
-        68 => "midHue", 69 => "midAmt", 70 => "allHue", 71 => "allAmt", 72 => "fade"
-        73 => "bloom", 74 => "halation"
-        75 => "shLum", 76 => "midLum", 77 => "hiLum", 78 => "allLum"
-        _ => {
-            let color = (ix - MIXER) / 3
-            let part = match (ix - MIXER) % 3 { 0 => "h", 1 => "s", _ => "l" }
-            "m$color$part"
-        }
+/// How much of something, a hue in degrees, or something else that says where or which.
+@derive(Copy, Eq, Show)
+pub enum SettingKind { Amount, Hue, Choice }
+
+/// What there is to know about a setting. Its formula is in native/render.m.
+pub struct Setting {
+    pub ix: u64
+    /// Its name in saved edits, presets and fixtures.
+    pub key: str
+    /// Its name on its slider, in History and for AI apps.
+    pub title: str
+    /// What it is pasted with. Light, Color and Detail also show their sliders by this.
+    pub group: Group
+    pub kind: SettingKind = .Amount
+    pub default: f64 = 0.0
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    /// Whether it works from the color mixer on, step 14: it is off when a color is picked for the mixer.
+    pub late: bool
+    /// Lightroom's name for it, where it has one.
+    pub lightroom: str = ""
+}
+
+/// Every setting but the mixer's, by number.
+priv const ROWS: Vec<Setting> = [
+    Setting { ix: EXPOSURE, key: "exposure", title: "Exposure", group: .Light, min: -4.0, max: 4.0, late: false, lightroom: "Exposure2012" }
+    Setting { ix: CONTRAST, key: "contrast", title: "Contrast", group: .Light, min: -100.0, late: false, lightroom: "Contrast2012" }
+    Setting { ix: HIGHLIGHTS, key: "highlights", title: "Highlights", group: .Light, min: -100.0, late: false, lightroom: "Highlights2012" }
+    Setting { ix: SHADOWS, key: "shadows", title: "Shadows", group: .Light, min: -100.0, late: false, lightroom: "Shadows2012" }
+    Setting { ix: WHITES, key: "whites", title: "Whites", group: .Light, min: -100.0, late: false, lightroom: "Whites2012" }
+    Setting { ix: BLACKS, key: "blacks", title: "Blacks", group: .Light, min: -100.0, late: false, lightroom: "Blacks2012" }
+    Setting { ix: TEMP, key: "temp", title: "Temperature", group: .Color, min: -100.0, late: false, lightroom: "IncrementalTemperature" }
+    Setting { ix: TINT, key: "tint", title: "Tint", group: .Color, min: -100.0, late: false, lightroom: "IncrementalTint" }
+    Setting { ix: VIBRANCE, key: "vibrance", title: "Vibrance", group: .Color, min: -100.0, late: true, lightroom: "Vibrance" }
+    Setting { ix: SATURATION, key: "saturation", title: "Saturation", group: .Color, min: -100.0, late: true, lightroom: "Saturation" }
+    Setting { ix: CLARITY, key: "clarity", title: "Clarity", group: .Detail, min: -100.0, late: false, lightroom: "Clarity2012" }
+    Setting { ix: DEHAZE, key: "dehaze", title: "Dehaze", group: .Detail, min: -100.0, late: false, lightroom: "Dehaze" }
+    Setting { ix: SHARPEN, key: "sharpen", title: "Sharpening", group: .Detail, late: false, lightroom: "Sharpness" }
+    Setting { ix: NOISE, key: "noise", title: "Noise reduction", group: .Detail, late: false, lightroom: "LuminanceSmoothing" }
+    Setting { ix: VIGNETTE, key: "vignette", title: "Vignette", group: .Detail, min: -100.0, late: true, lightroom: "PostCropVignetteAmount" }
+    Setting { ix: GRAIN, key: "grain", title: "Grain", group: .Detail, late: true, lightroom: "GrainAmount" }
+    Setting { ix: SHADOW_HUE, key: "shHue", title: "Shadow color", group: .Toning, kind: .Hue, default: 220.0, max: 360.0, late: true, lightroom: "SplitToningShadowHue" }
+    Setting { ix: SHADOW_AMOUNT, key: "shAmt", title: "Shadow amount", group: .Toning, late: true, lightroom: "SplitToningShadowSaturation" }
+    Setting { ix: HIGHLIGHT_HUE, key: "hiHue", title: "Highlight color", group: .Toning, kind: .Hue, default: 45.0, max: 360.0, late: true, lightroom: "SplitToningHighlightHue" }
+    Setting { ix: HIGHLIGHT_AMOUNT, key: "hiAmt", title: "Highlight amount", group: .Toning, late: true, lightroom: "SplitToningHighlightSaturation" }
+    Setting { ix: NEAR_LIGHT, key: "nearLight", title: "Near brightness", group: .Depth, min: -100.0, late: false }
+    Setting { ix: FAR_LIGHT, key: "farLight", title: "Far brightness", group: .Depth, min: -100.0, late: false }
+    Setting { ix: NEAR_WARMTH, key: "nearWarm", title: "Near warmth", group: .Depth, min: -100.0, late: false }
+    Setting { ix: FAR_WARMTH, key: "farWarm", title: "Far warmth", group: .Depth, min: -100.0, late: false }
+    Setting { ix: REACH, key: "reach", title: "Reach", group: .Depth, kind: .Choice, default: 50.0, late: false }
+    Setting { ix: SOFTNESS, key: "softness", title: "Softness", group: .Depth, kind: .Choice, default: 50.0, late: false }
+    Setting { ix: FOG, key: "fog", title: "Fog", group: .Depth, late: false }
+    Setting { ix: FOG_START, key: "fogStart", title: "Fog start", group: .Depth, kind: .Choice, default: 20.0, late: false }
+    Setting { ix: LAMP, key: "lamp", title: "Lamp brightness", group: .Depth, late: false }
+    Setting { ix: LAMP_WARMTH, key: "lampWarm", title: "Lamp warmth", group: .Depth, kind: .Choice, default: 40.0, min: -100.0, late: false }
+    Setting { ix: LAMP_SPREAD, key: "lampSpread", title: "Lamp spread", group: .Depth, kind: .Choice, default: 50.0, late: false }
+    Setting { ix: LAMP_DEPTH, key: "lampDepth", title: "Lamp depth", group: .Depth, kind: .Choice, default: 70.0, late: false }
+    Setting { ix: LAMP_X, key: "lampX", title: "Lamp across", group: .Depth, kind: .Choice, default: 50.0, late: false }
+    Setting { ix: LAMP_Y, key: "lampY", title: "Lamp down", group: .Depth, kind: .Choice, default: 35.0, late: false }
+    Setting { ix: CLOUD, key: "cloud", title: "Low clouds", group: .Depth, late: false }
+    Setting { ix: CLOUD_HEIGHT, key: "cloudHeight", title: "Cloud height", group: .Depth, kind: .Choice, default: 50.0, late: false }
+    Setting { ix: RAYS, key: "rays", title: "Light rays", group: .Depth, late: false }
+    Setting { ix: RAYS_WARMTH, key: "raysWarm", title: "Rays warmth", group: .Depth, kind: .Choice, min: -100.0, late: false }
+    Setting { ix: RAYS_LENGTH, key: "raysLength", title: "Rays length", group: .Depth, kind: .Choice, default: 50.0, late: false }
+    Setting { ix: RAYS_X, key: "raysX", title: "Rays across", group: .Depth, kind: .Choice, default: 50.0, min: -50.0, max: 150.0, late: false }
+    Setting { ix: RAYS_Y, key: "raysY", title: "Rays down", group: .Depth, kind: .Choice, default: 10.0, min: -50.0, max: 150.0, late: false }
+    Setting { ix: RAYS_PLACED, key: "raysPlaced", title: "Rays placed", group: .Depth, kind: .Choice, max: 1.0, late: false }
+    Setting { ix: RAYS_SHADOWS, key: "raysShadows", title: "Rays shadows", group: .Depth, kind: .Choice, late: false }
+    Setting { ix: HDR, key: "hdr", title: "HDR", group: .Light, kind: .Choice, default: 100.0, late: false }
+    Setting { ix: MIDTONE_HUE, key: "midHue", title: "Midtone color", group: .Toning, kind: .Hue, default: 30.0, max: 360.0, late: true, lightroom: "ColorGradeMidtoneHue" }
+    Setting { ix: MIDTONE_AMOUNT, key: "midAmt", title: "Midtone amount", group: .Toning, late: true, lightroom: "ColorGradeMidtoneSat" }
+    Setting { ix: OVERALL_HUE, key: "allHue", title: "Global color", group: .Toning, kind: .Hue, default: 45.0, max: 360.0, late: true, lightroom: "ColorGradeGlobalHue" }
+    Setting { ix: OVERALL_AMOUNT, key: "allAmt", title: "Global amount", group: .Toning, late: true, lightroom: "ColorGradeGlobalSat" }
+    Setting { ix: FADE, key: "fade", title: "Fade", group: .Light, late: false }
+    Setting { ix: BLOOM, key: "bloom", title: "Bloom", group: .Detail, late: true }
+    Setting { ix: HALATION, key: "halation", title: "Halation", group: .Detail, late: true }
+    Setting { ix: SHADOW_LUM, key: "shLum", title: "Shadow luminance", group: .Toning, min: -100.0, late: true, lightroom: "ColorGradeShadowLum" }
+    Setting { ix: MIDTONE_LUM, key: "midLum", title: "Midtone luminance", group: .Toning, min: -100.0, late: true, lightroom: "ColorGradeMidtoneLum" }
+    Setting { ix: HIGHLIGHT_LUM, key: "hiLum", title: "Highlight luminance", group: .Toning, min: -100.0, late: true, lightroom: "ColorGradeHighlightLum" }
+    Setting { ix: OVERALL_LUM, key: "allLum", title: "Global luminance", group: .Toning, min: -100.0, late: true, lightroom: "ColorGradeGlobalLum" }
+]
+
+/// A new setting takes a constant above and a row in `ROWS`; without one, or out of place, nothing builds. One of Depth
+/// also takes a slider in `sections`.
+pub const SETTING_TABLE: Vec<Setting> = all_settings()
+
+priv fn all_settings() -> Vec<Setting> {
+    let out: Vec<Setting> = []
+    for row in ROWS {
+        if out.len() == MIXER { for c in 0..COLORS.len() { for part in 0..MIX_PARTS.len() { out.push(mixer_row(c, part)) } } }
+        assert row.ix == out.len()
+        out.push(row.clone())
+    }
+    assert out.len() == SETTINGS
+    out
+}
+
+priv fn mixer_row(color: u64, part: u64) -> Setting {
+    let name = std.text.lower(MIX_PARTS[part])
+    Setting {
+        ix: mix_setting(color, part), key: "m$color${name[0..1]}", title: "${COLORS[color]} $name", group: .Mixer, min: -100.0, late: true
+        lightroom: "${MIX_PARTS[part]}Adjustment${COLORS[color]}"
     }
 }
 
-pub fn setting_named(key: str) -> Option<u64> {
-    for ix in 0..SETTINGS {
-        if setting_key(ix) == key { return .Some(ix) }
-    }
-    .None
-}
+pub fn setting_key(ix: u64) -> str { SETTING_TABLE[ix].key.clone() }
 
-pub fn is_hue(ix: u64) -> bool { ix == SHADOW_HUE || ix == HIGHLIGHT_HUE || ix == MIDTONE_HUE || ix == OVERALL_HUE }
+pub fn setting_named(key: str) -> Option<u64> { SETTING_TABLE.find_index { s => s.key == key } }
+
+pub fn is_hue(ix: u64) -> bool { SETTING_TABLE[ix].kind is .Hue }
 
 /// Settings that say where or which, not how much: a preset's strength leaves them alone.
-pub fn is_choice(ix: u64) -> bool { is_hue(ix) || ix == REACH || ix == SOFTNESS || ix == FOG_START || (ix > LAMP && ix <= HDR && ix != CLOUD && ix != RAYS) }
+pub fn is_choice(ix: u64) -> bool { !(SETTING_TABLE[ix].kind is .Amount) }
 
-pub fn setting_default(ix: u64) -> f64 {
-    match ix {
-        48 | 49 | 54 | 56 | 59 | 62 | 63 => return 50.0  // Reach, Softness, Spread, Across, Cloud height, Rays length, Rays across
-        51 => return 20.0, 53 => return 40.0, 55 => return 70.0, 57 => return 35.0, 64 => return 10.0, 67 => return 100.0
-        68 => return 30.0, 70 => return 45.0
-        _ => {}
-    }
-    if ix == SHADOW_HUE { 220.0 } else if ix == HIGHLIGHT_HUE { 45.0 } else { 0.0 }
-}
+pub fn is_late(ix: u64) -> bool { SETTING_TABLE[ix].late }
 
-pub fn setting_min(ix: u64) -> f64 {
-    if ix == EXPOSURE { return -4.0 }
-    if ix == RAYS_X || ix == RAYS_Y { return -50.0 }
-    if ix >= SHADOW_LUM && ix <= OVERALL_LUM { return -100.0 }
-    if ix == SHARPEN || ix == NOISE || (ix >= GRAIN && ix < MIXER) || (ix >= REACH && ix != LAMP_WARMTH && ix != RAYS_WARMTH) { 0.0 } else { -100.0 }
-}
+pub fn setting_group(ix: u64) -> Group { SETTING_TABLE[ix].group }
 
-pub fn setting_max(ix: u64) -> f64 {
-    if ix == EXPOSURE { 4.0 } else if is_hue(ix) { 360.0 } else if ix == RAYS_X || ix == RAYS_Y { 150.0 } else if ix == RAYS_PLACED { 1.0 } else { 100.0 }
-}
+pub fn setting_default(ix: u64) -> f64 { SETTING_TABLE[ix].default }
+pub fn setting_min(ix: u64) -> f64 { SETTING_TABLE[ix].min }
+pub fn setting_max(ix: u64) -> f64 { SETTING_TABLE[ix].max }
+
+/// What a setting is called in History, such as "Blue saturation".
+pub fn setting_title(ix: u64) -> str { SETTING_TABLE[ix].title.clone() }
+
+/// The same on its slider, where the mixer's three don't say the color.
+pub fn setting_label(ix: u64) -> str { if ix >= MIXER && ix < NEAR_LIGHT { MIX_PARTS[(ix - MIXER) % 3].clone() } else { setting_title(ix) } }
 
 @derive(Copy, Eq, Show)
 pub struct CurvePoint { pub x: f64, pub y: f64 }
@@ -457,31 +530,6 @@ pub fn develop(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile) 
 // ---- names ----
 
 pub const COLORS: [str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"]
-
-/// What a setting is called on its slider. The mixer's three are the same for every color.
-pub fn setting_label(ix: u64) -> str {
-    match ix {
-        0 => "Exposure", 1 => "Contrast", 2 => "Highlights", 3 => "Shadows", 4 => "Whites", 5 => "Blacks"
-        6 => "Temperature", 7 => "Tint", 8 => "Vibrance", 9 => "Saturation", 10 => "Clarity", 11 => "Dehaze"
-        12 => "Sharpening", 13 => "Noise reduction", 14 => "Vignette", 15 => "Grain"
-        16 => "Shadow color", 17 => "Shadow amount", 18 => "Highlight color", 19 => "Highlight amount"
-        44 => "Near brightness", 45 => "Far brightness", 46 => "Near warmth", 47 => "Far warmth", 48 => "Reach", 49 => "Softness"
-        50 => "Fog", 51 => "Fog start", 52 => "Lamp brightness", 53 => "Lamp warmth", 54 => "Lamp spread", 55 => "Lamp depth", 56 => "Lamp across", 57 => "Lamp down"
-        58 => "Low clouds", 59 => "Cloud height"
-        60 => "Light rays", 61 => "Rays warmth", 62 => "Rays length", 63 => "Rays across", 64 => "Rays down", 65 => "Rays placed", 66 => "Rays shadows", 67 => "HDR"
-        68 => "Midtone color", 69 => "Midtone amount", 70 => "Global color", 71 => "Global amount", 72 => "Fade"
-        73 => "Bloom", 74 => "Halation"
-        75 => "Shadow luminance", 76 => "Midtone luminance", 77 => "Highlight luminance", 78 => "Global luminance"
-        _ => match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Luminance" }
-    }
-}
-
-/// What a setting is called in History, such as "Blue saturation".
-pub fn setting_title(ix: u64) -> str {
-    if ix < MIXER || ix >= NEAR_LIGHT { return setting_label(ix) }
-    let part = match (ix - MIXER) % 3 { 0 => "hue", 1 => "saturation", _ => "luminance" }
-    "${COLORS[(ix - MIXER) / 3]} $part"
-}
 
 /// At most two decimals, without trailing zeros: "20", "-0.5", "0.15".
 pub fn number(v: f64) -> str {
