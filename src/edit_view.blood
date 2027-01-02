@@ -558,8 +558,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
             v.col("in$i", section()) { mut v =>
                 match i {
                     0 => {
-                        for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
-                        adjust(s, mut v, FADE, w)
+                        adjust_all(s, mut v, .Light, w)
                         if s.desk.hdr { adjust(s, mut v, HDR, w) }
                     }
                     1 => {
@@ -568,7 +567,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                             v.space()
                             spot_button(s, mut v, "Pick gray", .Neutral)
                         }
-                        for ix in TEMP..=SATURATION { adjust(s, mut v, ix, w) }
+                        adjust_all(s, mut v, .Color, w)
                     }
                     2 => look(s, mut v, w)
                     CURVE_SECTION => curve(s, mut v, w)
@@ -581,16 +580,18 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                     7 => for ix in [FOG, CLOUD, CLOUD_HEIGHT, FOG_START] { adjust(s, mut v, ix, w) }
                     8 => lamp(s, mut v, w)
                     9 => rays(s, mut v, w)
-                    10 => {
-                        for ix in CLARITY..=GRAIN { adjust(s, mut v, ix, w) }
-                        for ix in [BLOOM, HALATION] { adjust(s, mut v, ix, w) }
-                    }
+                    10 => adjust_all(s, mut v, .Detail, w)
                     _ => history(s, mut v)
                 }
             }
         }
         thin_rule(mut v, "rule$i")
     }
+}
+
+/// The settings of a group by number, but HDR: only some photos have it.
+priv fn adjust_all(s: State, mut v: ui.View<Msg>, g: Group, w: f32) {
+    for ix in 0..SETTINGS { if setting_group(ix) == g && ix != HDR { adjust(s, mut v, ix, w) } }
 }
 
 /// One setting: its name, a number that can be typed, and a slider.

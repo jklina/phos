@@ -22,12 +22,7 @@ priv fn all_changed() -> Edit {
     e
 }
 
-test "every setting belongs to a group, and every group has something" {
-    for ix in 0..SETTINGS {
-        // Named, so that the failure says which one `setting_group` lacks.
-        let without = if setting_group(ix) is .None { setting_key(ix) } else { "" }
-        assert without == ""
-    }
+test "every group has something" {
     let e = all_changed()
     for g in GROUPS { assert e.uses(g) && !Edit.new().uses(g) }
 }
@@ -56,7 +51,7 @@ test "groups change what they say and nothing else" {
     let plain = Edit.new()
     for g in GROUPS {
         let got = plain.with_groups(from, [g])
-        for ix in 0..SETTINGS { assert got.p[ix] == if setting_group(ix) == .Some(g) { from.p[ix] } else { plain.p[ix] } }
+        for ix in 0..SETTINGS { assert got.p[ix] == if setting_group(ix) == g { from.p[ix] } else { plain.p[ix] } }
         assert (got.curve == from.curve) == (g == .Curve) && (got.tints == from.tints) == (g == .Curve) && (got.look == from.look) == (g == .Look) && (got.masks == from.masks) == (g == .Masks)
         let turned = g == .Shape
         assert (got.crop == from.crop) == turned && (got.angle == 3.0) == turned && (got.rot == 1) == turned && got.flip == turned && (got.vertical == 20.0) == turned && (got.horizontal == -10.0) == turned

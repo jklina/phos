@@ -46,7 +46,7 @@ test "a wheel keeps its color in the middle, stays in its range, and undo takes 
 test "grading's luminance is saved, pasted with Grading, weakened with a preset, and off by default" {
     let e = Edit.new()
     for z in 0..ZONES.len() {
-        assert setting_min(zone_lum(z)) == -100.0 && setting_max(zone_lum(z)) == 100.0 && e.p[zone_lum(z)] == 0.0 && setting_group(zone_lum(z)) is .Some(.Toning)
+        assert setting_min(zone_lum(z)) == -100.0 && setting_max(zone_lum(z)) == 100.0 && e.p[zone_lum(z)] == 0.0 && setting_group(zone_lum(z)) is .Toning
         e.set(zone_lum(z), 12.0 * (z + 1).to_f64())
         assert setting_named(setting_key(zone_lum(z))) == .Some(zone_lum(z)) && setting_worded(setting_word(zone_lum(z))) == .Some(zone_lum(z))
     }

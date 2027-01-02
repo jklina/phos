@@ -72,9 +72,8 @@ pub fn State.spot_part(s: State, x: f64, y: f64) -> (u32, u32, Tile) {
 /// The edit without what comes after step 12 but the curves and Fade: the picture as the color mixer gets it.
 pub fn Edit.before_mixer(e: Edit) -> Edit {
     let out = Edit { look: .None, ..e.clone() }
-    for ix in [VIBRANCE, SATURATION, VIGNETTE, GRAIN, SHADOW_AMOUNT, HIGHLIGHT_AMOUNT, MIDTONE_AMOUNT, OVERALL_AMOUNT, SHADOW_LUM, MIDTONE_LUM, HIGHLIGHT_LUM, OVERALL_LUM, BLOOM, HALATION] { out.p[ix] = 0.0 }
-    for ix in MIXER..NEAR_LIGHT { out.p[ix] = 0.0 }
-    for i in 0..out.masks.len() { for k in 0..MASK_SETS.len() { if MASK_SETS[k] == SATURATION { out.masks[i].set[k] = 0.0 } } }
+    for ix in 0..SETTINGS { if is_late(ix) { out.p[ix] = 0.0 } }
+    for i in 0..out.masks.len() { for k in 0..MASK_SETS.len() { if is_late(MASK_SETS[k]) { out.masks[i].set[k] = 0.0 } } }
     out
 }
 

@@ -25,24 +25,13 @@ pub fn Group.key(g: Group) -> str {
 /// Whether it belongs to one photo, so that it isn't pasted unless asked for.
 priv fn Group.own(g: Group) -> bool { g is .Shape | .Masks }
 
-/// The group of a setting. A new one has to be added here: a test fails while it has none.
-pub fn setting_group(ix: u64) -> Option<Group> {
-    if ix <= BLACKS || ix == HDR || ix == FADE { return .Some(.Light) }
-    if ix >= TEMP && ix <= SATURATION { return .Some(.Color) }
-    if (ix >= CLARITY && ix <= GRAIN) || ix == BLOOM || ix == HALATION { return .Some(.Detail) }
-    if (ix >= SHADOW_HUE && ix <= HIGHLIGHT_AMOUNT) || (ix >= MIDTONE_HUE && ix <= OVERALL_AMOUNT) || (ix >= SHADOW_LUM && ix <= OVERALL_LUM) { return .Some(.Toning) }
-    if ix >= MIXER && ix < NEAR_LIGHT { return .Some(.Mixer) }
-    if ix >= NEAR_LIGHT && ix <= RAYS_SHADOWS { return .Some(.Depth) }
-    .None
-}
-
 priv fn has_group(groups: [Group], g: Group) -> bool { groups.any { x => x == g } }
 
 /// `e` with only these groups taken from `from`. With all but the crop and masks it is the same as `with_looks`.
 /// A new part of `Edit` has to be added here: a test fails while it is missing.
 pub fn Edit.with_groups(e: Edit, from: Edit, groups: [Group]) -> Edit {
     let out = e.clone()
-    for ix in 0..SETTINGS { if setting_group(ix) is .Some(g) && has_group(groups, g) { out.p[ix] = from.p[ix] } }
+    for ix in 0..SETTINGS { if has_group(groups, setting_group(ix)) { out.p[ix] = from.p[ix] } }
     if has_group(groups, .Curve) {
         out.curve = from.curve.clone()
         out.tints = from.tints.clone()

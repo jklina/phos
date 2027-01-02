@@ -240,26 +240,6 @@ priv fn bent(pts: [CurvePoint]) -> bool {
     false
 }
 
-/// Lightroom's names for `MIDTONE_HUE` and what follows it.
-const GRADING: [str; 4] = ["ColorGradeMidtoneHue", "ColorGradeMidtoneSat", "ColorGradeGlobalHue", "ColorGradeGlobalSat"]
-/// The same for `SHADOW_LUM` and what follows it.
-const GRADING_LUM: [str; 4] = ["ColorGradeShadowLum", "ColorGradeMidtoneLum", "ColorGradeHighlightLum", "ColorGradeGlobalLum"]
-
-/// Lightroom's names for settings 0-19, in the order of `edit.blood`.
-const LIGHTROOM: [str; 20] = ["Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012",
-    "IncrementalTemperature", "IncrementalTint", "Vibrance", "Saturation", "Clarity2012", "Dehaze", "Sharpness", "LuminanceSmoothing",
-    "PostCropVignetteAmount", "GrainAmount", "SplitToningShadowHue", "SplitToningShadowSaturation", "SplitToningHighlightHue", "SplitToningHighlightSaturation"]
-
-/// Empty for what Lightroom doesn't have.
-priv fn lightroom_key(ix: u64) -> str {
-    if ix < MIXER { return LIGHTROOM[ix].clone() }
-    if ix >= MIDTONE_HUE && ix <= OVERALL_AMOUNT { return GRADING[ix - MIDTONE_HUE].clone() }
-    if ix >= SHADOW_LUM && ix <= OVERALL_LUM { return GRADING_LUM[ix - SHADOW_LUM].clone() }
-    if ix >= NEAR_LIGHT { return "" }
-    let part = match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Luminance" }
-    "${part}Adjustment${COLORS[(ix - MIXER) / 3]}"
-}
-
 /// The most entries a color table can have: along each side of a cube, or in a plain list. For every file with one.
 pub fn table_most(solid: bool) -> u64 { if solid { 129 } else { 16_000_000 } }
 
@@ -279,12 +259,12 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
     let e = Edit.new()
     let used = false
     for ix in 0..SETTINGS {
-        let key = lightroom_key(ix)
+        let key = SETTING_TABLE[ix].lightroom
         if key.is_empty() { continue }
         let x = s.number(key)
         if !std.f64.is_finite(x) { continue }
         used = true
-        if is_hue(ix) && !s.on([lightroom_key(ix + 1)]) { continue }  // it writes the hue of colors it doesn't use
+        if is_hue(ix) && !s.on([SETTING_TABLE[ix + 1].lightroom.clone()]) { continue }  // it writes the hue of colors it doesn't use
         e.set(ix, if ix == SHARPEN { x / 1.5 } else { x })
     }
     if std.text.lower(s.text("ConvertToGrayscale")) == "true" || std.text.contains(std.text.lower(s.text("Treatment")), "black") {
