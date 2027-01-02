@@ -338,6 +338,14 @@ test "Cancel gives up a repair and keeps what was there" {
     s.todo.clear()
     edit(mut s, .Mend)
     assert stops(s) == 1 && !s.mending() && s.desk.again.is_empty()
+    // A repair that failed isn't spoken of when the tool is opened again.
+    edit(mut s, .Mend)
+    brush(mut s, (0.25, 0.5), (0.5, 0.5), .End)
+    s.repaired(s.desk.fixing, [0.0, 0.0, 0.0, 0.0], [])
+    assert s.desk.mend_failed
+    edit(mut s, .Mend)
+    edit(mut s, .Mend)
+    assert s.mending() && !s.desk.mend_failed
 }
 
 test "Quick uses the small model, which is all there is without the large one" {
