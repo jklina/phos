@@ -166,7 +166,26 @@ fn stage_masks(mut s: State, scene: str) {
         if scene == name || (all && !(kind is .Light)) { step(mut s, .Mask { do: .Add { kind } }) }
         if scene == name && !(kind is .Depth) { mask_drag(mut s, see.w * 0.5, see.h * 0.2, see.w * 0.5, see.h * 0.2) }
     }
+    if scene == "editmaskbrush" || scene == "editmaskpaint" {
+        step(mut s, .Mask { do: .Add { kind: .Brush } })
+        step(mut s, .Brush { to: 70.0 })
+        // The sunlit mountain, and a bite out of it.
+        brush_along(mut s, [(0.33, 0.3), (0.42, 0.24), (0.52, 0.2), (0.6, 0.13), (0.68, 0.19), (0.78, 0.21), (0.84, 0.2)], ui.Size { w: see.w, h: see.h })
+        brush_along(mut s, [(0.5, 0.27), (0.62, 0.22), (0.72, 0.25)], ui.Size { w: see.w, h: see.h })
+        step(mut s, .Mask { do: .Erase { on: true } })
+        brush_along(mut s, [(0.44, 0.13), (0.52, 0.09)], ui.Size { w: see.w, h: see.h })
+        if scene == "editmaskpaint" { for (ix, to) in [(0u64, 0.7f64), (5u64, 30.0f64)] { step(mut s, .Mask { do: .Slide { dial: .Set { ix }, to, last: true } }) } }
+    }
     if all { step(mut s, .Mask { do: .Pick { id: 0 } }) }
+}
+
+/// Brushes through places of what is in view.
+priv fn brush_along(mut s: State, way: [(f32, f32)], see: ui.Size) {
+    let (x0, y0) = (way[0].0 * see.w, way[0].1 * see.h)
+    step(mut s, .Drag { kind: .Start, x: x0, y: y0, from_x: x0, from_y: y0, w: see.w, h: see.h })
+    for (x, y) in way[1..] { step(mut s, .Drag { kind: .Move, x: x * see.w, y: y * see.h, from_x: x0, from_y: y0, w: see.w, h: see.h }) }
+    let (x, y) = way[way.len() - 1]
+    step(mut s, .Drag { kind: .End, x: x * see.w, y: y * see.h, from_x: x0, from_y: y0, w: see.w, h: see.h })
 }
 
 priv fn mask_drag(mut s: State, from_x: f32, from_y: f32, x: f32, y: f32) {

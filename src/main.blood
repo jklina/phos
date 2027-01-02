@@ -1106,8 +1106,9 @@ fn Looks.mend(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) needs 
     }
 }
 
-/// Gets everything there for drawing `e` on `image`: its repairs, and the table of its look, which it returns.
+/// Gets everything there for drawing `e` on `image`: its repairs, what is painted for its masks, and the table of its look, which it returns.
 fn Looks.ready(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) -> u32 needs { Native, std.sys.Fs } {
+    lay_brushes(image, e)
     // Without repairs the photo itself is drawn, whatever lies over it. Only its depth map has to match.
     if !e.repairs.is_empty() || (keep && e.wants_depth()) { l.mend(mut d, image, e, keep) }
     l.find(mut d, e)

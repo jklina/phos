@@ -10,13 +10,13 @@ pub const MASK_SETS: [u64; 6] = [EXPOSURE, CONTRAST, HIGHLIGHTS, SHADOWS, TEMP, 
 
 /// What a mask goes by. The shader knows them by this order.
 @derive(Copy, Eq, Show)
-pub enum MaskKind { Linear, Radial, Depth, Color, Light }
+pub enum MaskKind { Linear, Radial, Depth, Color, Light, Brush }
 
-pub const MASK_KINDS: [MaskKind; 5] = [.Linear, .Radial, .Depth, .Color, .Light]
+pub const MASK_KINDS: [MaskKind; 6] = [.Linear, .Radial, .Brush, .Depth, .Color, .Light]
 
-priv fn MaskKind.number(k: MaskKind) -> u32 { match k { .Linear => 0, .Radial => 1, .Depth => 2, .Color => 3, .Light => 4 } }
+priv fn MaskKind.number(k: MaskKind) -> u32 { match k { .Linear => 0, .Radial => 1, .Depth => 2, .Color => 3, .Light => 4, .Brush => 5 } }
 
-pub fn MaskKind.title(k: MaskKind) -> str { match k { .Linear => "Linear", .Radial => "Radial", .Depth => "Depth", .Color => "Color", .Light => "Brightness" } }
+pub fn MaskKind.title(k: MaskKind) -> str { match k { .Linear => "Linear", .Radial => "Radial", .Depth => "Depth", .Color => "Color", .Light => "Brightness", .Brush => "Brush" } }
 
 /// How a kind is saved.
 pub fn MaskKind.key(k: MaskKind) -> str { std.text.lower(k.title()) }
@@ -52,16 +52,26 @@ pub struct Mask {
     /// The brightness it is about, from and to, 0-100.
     pub low: f64 = 0.0
     pub high: f64 = 100.0
+    /// What was painted, for each spot four numbers: its place, 0-1 across and down, the brush's radius in long edges, and `GOES_ON`
+    /// and `ERASES` added up. A stroke starts at a spot that doesn't go on.
+    pub line: Vec<f64> = []
     /// Its adjustments, as `MASK_SETS`.
     pub set: [f64; 6] = [0.0; 6]
 }
 
 pub fn Mask.new(kind: MaskKind) -> Mask {
-    Mask { kind, name: kind.title(), feather: match kind { .Linear | .Depth => 20.0, .Light => 40.0, _ => 50.0 } }
+    Mask { kind, name: kind.title(), feather: match kind { .Linear | .Depth => 20.0, .Light => 40.0, .Brush => 60.0, _ => 50.0 } }
 }
 
 /// The softness of the limits of Only at this distance, which has no slider for it.
 priv const LIMIT_SOFT: f64 = 20.0
+pub const GOES_ON: f64 = 1.0
+pub const ERASES: f64 = 2.0
+/// Most spots one can be painted with: some hundred long strokes.
+pub const SPOTS_MOST: u64 = 4000
+/// The largest radius of a brush, in long edges.
+pub const SPOT_MOST: f64 = 0.3
+
 /// The longest name.
 pub const MASK_NAME_MOST: u64 = 40
 /// The sizes a radial mask can have, in long edges.
@@ -72,7 +82,7 @@ pub fn Mask.feather_min(m: Mask) -> f64 { if m.kind is .Linear { 1.0 } else { 0.
 pub fn Mask.feather_max(m: Mask) -> f64 { if m.kind is .Linear { 80.0 } else { 100.0 } }
 
 /// `v` held to a range and rounded to one in `steps`; `other` when it is no number.
-priv fn kept(v: f64, lo: f64, hi: f64, steps: f64, other: f64) -> f64 {
+fn kept(v: f64, lo: f64, hi: f64, steps: f64, other: f64) -> f64 {
     if !std.f64.is_finite(v) { return other }
     let out = std.f64.clamp(std.f64.round(v * steps) / steps, lo, hi)
     if out == 0.0 { 0.0 } else { out }  // never -0, which is saved differently
@@ -110,6 +120,10 @@ pub fn Mask.held(m: Mask) -> Mask {
     out.reach = kept(m.reach, 0.0, 100.0, 100.0, plain.reach)
     out.low = kept(std.f64.min(m.low, m.high), 0.0, 100.0, 100.0, 0.0)
     out.high = kept(std.f64.max(m.low, m.high), 0.0, 100.0, 100.0, 100.0)
+    out.line.truncate(if m.kind is .Brush { std.num.min(m.line.len() / 4, SPOTS_MOST) * 4 } else { 0 })
+    for i in 0..out.line.len() {
+        out.line[i] = match i % 4 { 2 => kept(m.line[i], 0.0005, SPOT_MOST, 100000.0, 0.0005), 3 => kept(m.line[i], 0.0, GOES_ON + ERASES, 1.0, 0.0), _ => kept(m.line[i], -1.0, 2.0, 100000.0, -1.0) }
+    }
     for i in 0..MASK_SETS.len() { out.set[i] = kept(m.set[i], setting_min(MASK_SETS[i]), setting_max(MASK_SETS[i]), 100.0, 0.0) }
     out
 }
@@ -168,6 +182,26 @@ pub struct MaskArgs {
     pub low: f32 = 0.0
     pub high: f32 = 0.0
     pub set: [f32; 6] = [0.0; 6]
+    pub brush: [u32; 2] = [0; 2]
+}
+
+/// A number for what was painted and how soft, the same for the same, by which drawings find it. None is 0.
+pub fn Mask.brush_name(m: Mask) -> [u32; 2] {
+    if !(m.kind is .Brush) || m.line.is_empty() { return [0, 0] }
+    // FNV-1a, a number at a time.
+    let sum: u64 = 0xcbf29ce484222325
+    sum = (sum ^ std.f64.to_bits(m.feather)).wrapping_mul(0x100000001b3)
+    for v in m.line { sum = (sum ^ std.f64.to_bits(v)).wrapping_mul(0x100000001b3) ^ (sum >> 29) }
+    [(sum & 0xffffffff).to_u32(), (sum >> 32).to_u32() | 1]
+}
+
+/// Has what was painted in `e` ready for drawing it on `image`.
+pub fn lay_brushes(image: u32, e: Edit) needs { Native } {
+    for m in e.masks {
+        if !(m.kind is .Brush) || m.line.is_empty() { continue }
+        let name = m.brush_name()
+        let _ = Native.image_brush(image, name[0], name[1], [v.to_f32() for v in m.line], hundredth(m.feather))
+    }
 }
 
 priv fn hundredth(percent: f64) -> f32 { (percent / 100.0).to_f32() }
@@ -180,7 +214,7 @@ pub fn Mask.args(m: Mask) -> MaskArgs {
         // Without any softness the edge would be jagged.
         feather: std.f32.max(hundredth(m.feather), if m.kind is .Linear | .Radial { 0.005 } else { 0.0 })
         near: hundredth(m.near), far: hundredth(m.far), soft: hundredth(if m.kind is .Depth { m.feather } else { LIMIT_SOFT })
-        color: [m.color[0].to_f32(), m.color[1].to_f32(), m.color[2].to_f32()], reach: hundredth(m.reach), low: hundredth(m.low), high: hundredth(m.high)
+        color: [m.color[0].to_f32(), m.color[1].to_f32(), m.color[2].to_f32()], reach: hundredth(m.reach), low: hundredth(m.low), high: hundredth(m.high), brush: m.brush_name()
     }
     for i in 0..MASK_SETS.len() { out.set[i] = if MASK_SETS[i] == EXPOSURE { m.set[i].to_f32() } else { hundredth(m.set[i]) } }
     out
@@ -214,17 +248,10 @@ pub const MASK_AREA: u32 = 0
 pub const MASK_DISTANCE: u32 = 1
 pub const MASK_COLOR: u32 = 2
 
-/// Where mask `id` of `e` acts on the whole edited picture, `w` by `h`, 0 to 255 for each pixel. Empty while it lacks its depth map.
-pub fn mask_picture(image: u32, e: Edit, g: Geometry, id: u32, w: u32, h: u32) -> Vec<u8> needs { Native } {
-    let r = e.recipe(g, 0)
-    r.show_mask(e, id)
-    gray_picture(image, r, w, h, MASK_AREA)
-}
-
 /// How far off everything in the edited picture is, 0 for the nearest and 255 for the farthest. Empty without a depth map.
 pub fn distance_picture(image: u32, e: Edit, g: Geometry, w: u32, h: u32) -> Vec<u8> needs { Native } { gray_picture(image, e.recipe(g, 0), w, h, MASK_DISTANCE) }
 
-priv fn gray_picture(image: u32, r: Recipe, w: u32, h: u32, what: u32) -> Vec<u8> needs { Native } {
+fn gray_picture(image: u32, r: Recipe, w: u32, h: u32, what: u32) -> Vec<u8> needs { Native } {
     let px: Vec<u8> = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0)
     if Native.mask_pixels(image, r, w, h, Tile { w, h }, what, mut px) == 0 { return [] }
     [px[i * 4] for i in 0..px.len() / 4]
@@ -243,6 +270,7 @@ pub fn Mask.to_text(m: Mask) -> str {
         if v != was { out.push(",\"$key\":$v") }
     }
     if m.color != plain.color { out.push(",\"color\":[${m.color[0]},${m.color[1]},${m.color[2]}]") }
+    if !m.line.is_empty() { out.push(",\"line\":[${std.text.join(["$v" for v in m.line], ",")}]") }
     let set = ""
     for i in 0..MASK_SETS.len() {
         if m.set[i] == 0.0 { continue }
@@ -277,6 +305,13 @@ priv fn mask_from(c: std.json.Cursor) -> Option<Mask> fails { std.json.Bad } {
     m.low = c.f64_or("low", m.low)?
     m.high = c.f64_or("high", m.high)?
     if c.opt_field("color")? is .Some(list) { for i in 0u64..3 { m.color[i] = list.index(i)?.as_f64()? } }
+    if c.opt_field("line")? is .Some(list) {
+        let at = list
+        while at.next_elem()? is .Some(v) {
+            if m.line.len() >= SPOTS_MOST * 4 { break }
+            m.line.push(v.as_f64()?)
+        }
+    }
     if c.opt_field("set")? is .Some(all) {
         let at = all
         while at.next_field()? is .Some(f) {

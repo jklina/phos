@@ -10,6 +10,8 @@ pub struct Masking {
     pub over: u32 = 0
     /// Shows on the photo where the chosen one acts.
     pub show: bool = false
+    /// The brush takes away instead of painting.
+    pub erase: bool = false
     /// Which parts of its panel are open: where it acts, light, color.
     pub folds: [bool; 3] = [true, true, true]
     /// The kind the next drag on the photo makes.
@@ -45,6 +47,8 @@ pub enum MaskMsg {
     Out { id: u32 }
     Fold { ix: u64 }
     Show
+    /// Paints from now on, or takes away.
+    Erase { on: bool }
     Invert
     Hide
     Twin
@@ -63,7 +67,7 @@ pub enum MaskMsg {
 
 /// What of a mask is being dragged on the photo.
 @derive(Copy, Eq)
-pub enum MaskGrip { New, Move, Turn, Feather, Wide, High }
+pub enum MaskGrip { Paint, New, Move, Turn, Feather, Wide, High }
 
 // ---- its sliders ----
 
@@ -118,7 +122,10 @@ pub fn State.mask_shown(s: State) -> u32 {
 pub fn State.mask_waits(s: State) -> bool { if s.desk.edit.mask(s.mask_shown()) is .Some(i) { s.desk.edit.masks[i].deep() } else { false } }
 
 /// Whether a click on the photo takes the mask's color, brightness or distance from there.
-pub fn State.mask_takes(s: State) -> bool { s.can_mask() && !s.comparing() && s.desk.masking.arm is .None && s.mask_kind() is .Some(k) && !k.placed() }
+pub fn State.mask_takes(s: State) -> bool { s.can_mask() && !s.comparing() && s.desk.masking.arm is .None && s.mask_kind() is .Some(k) && !k.placed() && !(k is .Brush) }
+
+/// Whether a drag on the photo paints.
+pub fn State.mask_paints(s: State) -> bool { s.can_mask() && !s.comparing() && s.desk.masking.arm is .None && s.mask_kind() is .Some(.Brush) }
 
 /// Whether the chosen mask has handles on the photo.
 pub fn State.mask_held(s: State) -> bool { s.can_mask() && s.desk.masking.arm is .None && s.mask_kind() is .Some(k) && k.placed() }
@@ -127,6 +134,11 @@ pub fn State.mask_held(s: State) -> bool { s.can_mask() && s.desk.masking.arm is
 pub fn State.mask_text(s: State) -> str {
     if !s.can_mask() { return "" }
     if s.desk.masking.arm is .Some(k) { return if k is .Linear { "Drag from where it should be full to where it should end. Return puts it in the middle." } else { "Drag outward from the center. Return puts it in the middle." } }
+    if s.mask_paints() && s.mask_ix() is .Some(i) {
+        let n = s.desk.edit.masks[i].line.len()
+        if n >= SPOTS_MOST * 4 { return "There is no room for more in this mask. Add another to go on." }
+        if n == 0 { return "Paint on the photo. [ and ] change the size." }
+    }
     if s.desk.masking.show && s.mask_takes() && (s.desk.masking.depth == DEPTH_READY || !(s.mask_kind() is .Some(.Depth))) { return "Click the photo to take hold of something else" }
     ""
 }
@@ -282,6 +294,7 @@ pub fn Ground.pulled(f: Ground, m: Mask, grip: MaskGrip, from_x: f32, from_y: f3
         .Feather => out.feather = std.f64.round(if m.kind is .Linear { std.f64.abs(q) * 100.0 } else { 100.0 - 100.0 * std.f64.hypot(p / m.w, q / m.h) })
         .Wide => out.w = std.f64.abs(p)
         .High => out.h = std.f64.abs(q)
+        .Paint => {}
     }
     out.held()
 }
@@ -327,7 +340,7 @@ fn State.end_masks(mut s: State) {
 }
 
 /// Puts a new mask on the photo and chooses it. It isn't recorded yet.
-priv fn State.put_mask(mut s: State, m: Mask) {
+priv fn State.put_mask(mut s: State, move m: Mask) {
     let id = s.desk.edit.mask_id()
     s.desk.edit.masks.push(Mask { id, name: s.desk.edit.mask_title(m.kind), ..m })
     s.desk.masking.at = id
@@ -351,6 +364,12 @@ priv fn State.add_mask(mut s: State, kind: MaskKind, mut cmds: ui.Cmds<Msg>) {
         return
     }
     s.desk.masking.show = true
+    if kind is .Brush {
+        s.desk.masking.erase = false
+        s.put_mask(Mask.new(.Brush))
+        s.commit("Add brush mask")
+        return
+    }
     // Depth starts with the nearer half, as where things are may not be known yet; the others with what is in the middle.
     if kind is .Depth {
         s.put_mask(Mask { far: 50.0, ..Mask.new(.Depth) })
@@ -415,6 +434,12 @@ fn State.grab_mask(mut s: State, x: f32, y: f32) -> Option<Grab> {
         s.desk.masking.fresh = true
         return .Some(.Mask { grip: .New })
     }
+    if s.mask_paints() && s.mask_ix() is .Some(i) {
+        s.desk.masking.was = .Some(s.desk.edit.masks[i].clone())
+        s.desk.masking.fresh = false
+        s.paint_to(i, x, y, true)
+        return .Some(.Mask { grip: .Paint })
+    }
     if !s.mask_held() { return .None }
     let .Some(i) = s.mask_ix() else { return .None }
     let .Some(grip) = f.grip_at(s.desk.edit.masks[i], x, y) else { return .None }
@@ -423,11 +448,35 @@ fn State.grab_mask(mut s: State, x: f32, y: f32) -> Option<Grab> {
     .Some(.Mask { grip })
 }
 
+/// The brush goes on to a place on the visible part of the photo, or starts a stroke there.
+priv fn State.paint_to(mut s: State, i: u64, x: f32, y: f32, starts: bool) {
+    s.desk.hover = .Some((x, y))
+    let .Some(f) = s.ground() else { return }
+    let n = s.desk.edit.masks[i].line.len()
+    if n >= SPOTS_MOST * 4 { return }
+    let (u, v) = f.photo(x, y)
+    let r = std.f64.clamp((s.desk.brush / 2.0).to_f64() * s.brush_point(((x + f.st.see.x) / f.st.w).to_f64(), ((y + f.st.see.y) / f.st.h).to_f64()), 0.0005, SPOT_MOST)
+    if !starts && n > 0 {
+        let (dx, dy) = f.way((s.desk.edit.masks[i].line[n - 4], s.desk.edit.masks[i].line[n - 3]), (u, v))
+        if std.f64.hypot(dx, dy) < r / 4.0 { return }
+    }
+    let how = (if starts { 0.0 } else { GOES_ON }) + (if s.desk.masking.erase { ERASES } else { 0.0 })
+    let (at_u, at_v) = (kept(u, -1.0, 2.0, 100000.0, -1.0), kept(v, -1.0, 2.0, 100000.0, -1.0))
+    for z in [at_u, at_v, kept(r, 0.0005, SPOT_MOST, 100000.0, 0.0005), how] { s.desk.edit.masks[i].line.push(z) }
+}
+
 fn State.drag_mask(mut s: State, grip: MaskGrip, kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32) {
     let .Some(was) = s.desk.masking.was.clone() else { return }
     let .Some(i) = s.mask_ix() else { return }
     let .Some(f) = s.ground() else { return }
     let fresh = s.desk.masking.fresh
+    if grip is .Paint {
+        if kind is .Move { s.paint_to(i, x, y, false) }
+        if !(kind is .End | .Cancel) { return }
+        s.desk.masking.was = .None
+        if kind is .Cancel { s.desk.edit.masks[i].line = was.line.clone() } else if s.desk.edit.masks[i].line.len() > was.line.len() { s.mask_commit(if s.desk.masking.erase { "Erase" } else { "Paint" }) }
+        return
+    }
     s.desk.edit.masks[i] = f.pulled(was, grip, from_x, from_y, x, y)
     if !(kind is .End | .Cancel) { return }
     s.desk.masking.was = .None
@@ -485,6 +534,7 @@ priv fn State.change_mask(mut s: State, move m: MaskMsg, i: u64) {
             s.desk.masking.show = !s.desk.masking.show
             s.desk.original = false
         }
+        .Erase { on } => s.desk.masking.erase = on
         .Invert => {
             s.desk.edit.masks[i].inverted = !s.desk.edit.masks[i].inverted
             s.mask_commit("Invert")

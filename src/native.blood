@@ -120,6 +120,7 @@ pub extern service Native {
     fn mask_pixels(image: u32, r: Recipe, w: u32, h: u32, part: Tile, what: u32, mut out: [u8]) -> u32 = "sl_mask_pixels"
     fn eclipse(w: u32, h: u32, turn: f32) -> u64 = "sl_eclipse"
     fn surface_drop(slot: u32) = "sl_surface_drop"
+    fn image_brush(image: u32, name: u32, name2: u32, line: [f32], feather: f32) -> u32 = "sl_image_brush"
     fn image_mend(image: u32, patches: [u32], keep: u32) -> u32 = "sl_image_mend"
     fn patch_put(data: [u8]) -> u32 = "sl_patch_put"
     fn repair(image: u32, spots: [f32], fill: u32, ask: u32) = "sl_repair"

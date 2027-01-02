@@ -226,3 +226,30 @@ test "the picture of distances counts how much lies at each" {
     let out = spread_of([0u8, 0, 0, 0, 255, 128])
     assert out.len() == SPREAD_BINS && out[0] == 1.0 && close(out[SPREAD_BINS - 1].to_f64(), 0.5, 0.001) && close(out[24].to_f64(), 0.5, 0.001) && spread_of([]).is_empty()
 }
+
+test "painting and erasing are steps of their own, and a drag that is broken off leaves nothing" {
+    let s = mask_desk()
+    mask_do(mut s, .Add { kind: .Brush })
+    assert s.desk.edit.masks[0].kind is .Brush && s.mask_paints() && s.desk.masking.show && last_step(s) == "Add brush mask" && s.mask_text().starts_with("Paint on")
+    pull(mut s, (0.2, 0.3), (0.6, 0.3))
+    let line = s.desk.edit.masks[0].line.clone()
+    assert line.len() == 8 && line[3] == 0.0 && line[7] == GOES_ON && close(line[4], 0.6, 0.002) && close(line[1], 0.3, 0.002) && last_step(s) == "Brush: Paint" && s.mask_text().is_empty()
+    assert close(line[2] * s.stage().w.to_f64(), s.desk.brush.to_f64() / 2.0, 0.1)
+    mask_do(mut s, .Erase { on: true })
+    pull(mut s, (0.4, 0.3), (0.4, 0.3))
+    assert s.desk.edit.masks[0].line.len() == 12 && s.desk.edit.masks[0].line[11] == ERASES && last_step(s) == "Brush: Erase"
+    tell(mut s, .Edit { do: .Undo })
+    assert s.desk.edit.masks[0].line == line
+    let steps = s.desk.steps.len()
+    for kind in [ui.DragKind.Start, .Cancel] { tell(mut s, .Edit { do: .Drag { kind, x: 50.0, y: 50.0, from_x: 50.0, from_y: 50.0, w: 100.0, h: 100.0 } }) }
+    assert s.desk.edit.masks[0].line == line && s.desk.steps.len() == steps
+    // Full.
+    s.desk.edit.masks[0].line = Vec.filled<f64>(SPOTS_MOST * 4, 0.1)
+    pull(mut s, (0.2, 0.3), (0.6, 0.3))
+    assert s.desk.edit.masks[0].line.len() == SPOTS_MOST * 4 && s.desk.steps.len() == steps && s.mask_text().starts_with("There is no room")
+    // Zoomed in, the brush covers less of the photo.
+    s.desk.edit.masks[0].line = []
+    let wide = s.brush_point(0.5, 0.5)
+    tell(mut s, .Edit { do: .Zoom { to: 4.0 } })
+    assert s.brush_point(0.5, 0.5) < wide
+}

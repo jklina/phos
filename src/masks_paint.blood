@@ -97,6 +97,7 @@ fn paint_masks(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut t: Mask
 
 priv fn area_of(image: u32, e: Edit, g: Geometry, m: Mask, w: u32, h: u32, part: Tile) -> Vec<u8> needs { Native } {
     let one = Edit { masks: [m.clone()], ..e.clone() }
+    lay_brushes(image, one)
     let r = one.recipe(g, 0)
     r.show_mask(one, 1)
     let px: Vec<u8> = Vec.filled<u8>(part.w.to_u64() * part.h.to_u64() * 4, UNKNOWN)

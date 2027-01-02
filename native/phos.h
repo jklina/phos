@@ -152,6 +152,7 @@ typedef struct {
     float near, far, soft;           // distances, 0 for the nearest
     float color[3], reach, low, high;
     float set[6];                    // exposure, contrast, highlights, shadows, temperature, saturation
+    uint32_t brush[2];               // what was painted, as sl_image_brush was told to call it
 } sl_mask;
 
 typedef struct {
@@ -194,6 +195,11 @@ uint32_t sl_light(uint32_t image, float *out, uint64_t cap);
 // drawn without them, and get others later, which takes twice the memory.
 uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint32_t keep);
 uint32_t sl_patch_put(const uint8_t *data, uint64_t len);    // from sl_repair_take; 0 when it is damaged
+// Makes what was painted for a mask, for drawing masks that name it; the same again costs nothing. line: for each spot x and y on
+// the photo (0-1), the radius (1 is the long edge), and 0 when a stroke starts there or 1 when it goes on, plus 2 to erase.
+// feather: 0-1, how much of the radius is soft. A photo keeps the last SL_BRUSHES.
+enum { SL_BRUSHES = 24 };
+uint32_t sl_image_brush(uint32_t image, uint32_t name, uint32_t name2, const float *line, uint64_t len, float feather);
 // Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps each for red, green and blue.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);

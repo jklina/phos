@@ -361,6 +361,28 @@ test "a mask by key and mouse: drawn on the photo, shown, inverted, hidden and d
     assert r.s.desk.edit.masks.is_empty() && r.s.desk.key == key
 }
 
+test "a brush mask by key and mouse: the ring follows the pointer, and B erases" {
+    let r = edit_rig()
+    let _ = r.s.set_image(r.s.desk.key, 9, false)
+    let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
+    r.show()
+    for ch in [109u32, 98] { r.key(.Char { ch }, ui.Mods {}) }  // M, B
+    assert r.s.mask_paints() && r.s.desk.steps.len() == 2
+    r.send(.Move { x, y })
+    assert r.s.desk.hover is .Some(_)
+    let size = r.s.desk.brush
+    r.key(.Char { ch: ']' }, ui.Mods {})
+    assert r.s.desk.brush > size
+    for erase in [false, true] {
+        if erase { r.key(.Char { ch: 'b' }, ui.Mods {}) }
+        r.send(.Down { x, y })
+        r.send(.Move { x: x + 60.0, y: y + 20.0 })
+        r.send(.Up { x: x + 60.0, y: y + 20.0 })
+    }
+    let line = r.s.desk.edit.masks[0].line.clone()
+    assert r.s.desk.steps.len() == 4 && line[3] == 0.0 && line[line.len() - 1] == GOES_ON + ERASES
+}
+
 test "a wheel by mouse: a drag is one step, the handle doesn't jump, and a double-click resets it" {
     let (r, x, top) = section_rig(GRADING_SECTION)
     let (mx, my) = (x + WHEEL / 2.0, top + 32.0 + 14.0 + WHEEL / 2.0)

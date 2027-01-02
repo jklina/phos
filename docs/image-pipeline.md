@@ -93,6 +93,7 @@ Up to 8 parts of the photo with exposure, contrast, highlights, shadows, tempera
 - `radial`: `1 − ss(1 − f, 1, |(p/w, q/h)|)`.
 - `brightness`: `band(lum, low, high, .02 + .3f)`. `band(v, lo, hi, s) = ss(lo − s, lo + .3s, v) · (1 − ss(hi − .3s, hi + s, v))`; an end at 0 or 1 is left out.
 - `color`: `o = |C/(lum(C) + .08) − K/(lum(K) + .08)|` for the photo's color `C` and the chosen one `K`, which leaves brightness mostly out of it; then `1 − ss(.45·reach, .45·reach + .04 + .3f, o)`.
+- `brush`: what was painted. `line` has four numbers for each spot: x, y, the radius, and 0 where a stroke starts or 1 where it goes on, plus 2 to erase. Between two spots of a stroke place and radius change evenly. With `d` the distance to the nearest point there and `r` its radius, a stroke is `s = 1 − ss(r(1 − f), r, d)`, and one pixel soft at least. In order, painting takes the larger of `s` and what is there, erasing the smaller of `1 − s` and what is there, so going over a place twice changes nothing. It is painted once per photo on 1,280 pixels (`sl_image_brush`), whatever is drawn with it.
 - `depth`: `band(away, near, far, .01 + .35f)`, with `away` 0 for the nearest and 1 for the farthest. The other kinds can have `near` and `far` too, with a softness of .2, and are multiplied by that.
 - `inverted`: `1 −` all of that.
 

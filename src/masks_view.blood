@@ -3,10 +3,10 @@ namespace phos
 
 priv fn do(move m: MaskMsg) -> Msg { act(.Mask { do: move m }) }
 
-priv fn MaskKind.symbol(k: MaskKind) -> str { match k { .Linear => "square.tophalf.filled", .Radial => "circle.dashed", .Depth => "square.3.layers.3d", .Color => "drop", .Light => "sun.max" } }
+priv fn MaskKind.symbol(k: MaskKind) -> str { match k { .Linear => "square.tophalf.filled", .Radial => "circle.dashed", .Depth => "square.3.layers.3d", .Color => "drop", .Light => "sun.max", .Brush => "paintbrush.pointed" } }
 
 /// The key that picks it while the menu is open.
-priv fn MaskKind.letter(k: MaskKind) -> str { match k { .Linear => "L", .Radial => "O", .Depth => "D", .Color => "C", .Light => "G" } }
+priv fn MaskKind.letter(k: MaskKind) -> str { match k { .Linear => "L", .Radial => "O", .Depth => "D", .Color => "C", .Light => "G", .Brush => "B" } }
 
 /// The keys of masks. They come before the others, as some of them have another meaning without a mask.
 fn mask_keys(s: State, mut v: ui.View<Msg>) {
@@ -28,6 +28,11 @@ fn mask_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'h' }, ui.Mods {}, do(.Hide))
     v.key(.Backspace, ui.Mods {}, do(.Drop))
     v.key(.Delete, ui.Mods {}, do(.Drop))
+    if s.mask_paints() {
+        v.key(.Char { ch: '[' }, ui.Mods {}, act(.Brush { to: s.desk.brush / 1.25 }))
+        v.key(.Char { ch: ']' }, ui.Mods {}, act(.Brush { to: s.desk.brush * 1.25 }))
+        v.key(.Char { ch: 'b' }, ui.Mods {}, do(.Erase { on: !s.desk.masking.erase }))
+    }
     if !s.mask_held() { return }
     for (key, dx, dy) in ARROWS {
         v.key(key, ui.Mods {}, do(.Nudge { dx: dx * 0.01, dy: -dy * 0.01 }))
@@ -183,6 +188,18 @@ fn mask_panel(s: State, mut v: ui.View<Msg>, m: Mask, w: f32) {
         v.col("where", section()) { mut v =>
             if m.kind is .Light { span(s, mut v, m, "Brightness", .Low, .High, w) }
             if m.kind is .Depth { span(s, mut v, m, "Distance", .Near, .Far, w) }
+            if m.kind is .Brush {
+                segments(mut v, "way", "Brush", ["Paint", "Erase"], if s.desk.masking.erase { 1 } else { 0 }, [], w, 32.0) { i => do(.Erase { on: i == 1 }) }
+                v.spacer("under", .Fill, pt(8.0))
+                v.col("size", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
+                    v.row("top", ui.Box { h: pt(24.0), align: .Center, pad: ui.Insets { right: 5.0, specified: true } }) { mut v =>
+                        words(mut v, "Brush size", 13.0, ui.FACE_REGULAR, TEXT)
+                        v.space()
+                        words(mut v, number(std.f64.round(s.desk.brush.to_f64())), 13.0, ui.FACE_REGULAR, TEXT)
+                    }
+                    slider(mut v, "slider", "Brush size", s.desk.brush, Track { min: BRUSH_MIN, max: BRUSH_MAX, step: 1.0, w, zero: BRUSH_MIN, stops: [] }) { x, _last => act(.Brush { to: x }) }
+                }
+            }
             dial(s, mut v, m, .Feather, w)
             if m.kind is .Color { dial(s, mut v, m, .Reach, w) }
             if !(m.kind is .Depth) { span(s, mut v, m, "Only at this distance", .Near, .Far, w) }
@@ -398,7 +415,7 @@ fn mask_marks(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     if held && m.kind is .Radial { for (_, x, y) in f.grips(m) { spots.push((x, y, 4.5)) } }
     let (cx, cy) = f.screen(m.x, m.y)
     // A new depth mask isn't from a spot yet.
-    if !(m.kind is .Depth && m.x == 0.5 && m.y == 0.5) { spots.push((cx, cy, 6.0)) }
+    if !(m.kind is .Brush) && !(m.kind is .Depth && m.x == 0.5 && m.y == 0.5) { spots.push((cx, cy, 6.0)) }
     v.canvas("mask", ui.Size { w, h }) { mut g, _now =>
         // Dark around light, so it shows on any photo.
         for (width, ink) in [(3.5f32, ui.Color.from_rgb(DIM, 0.5)), (1.5f32, rgb(0xffffff))] {
