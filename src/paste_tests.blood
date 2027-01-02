@@ -17,6 +17,7 @@ priv fn all_changed() -> Edit {
     e.preset = "Golden Hour"
     e.strength = 60.0
     e.look = .Some(Look { id: "film-portra-400", name: "Portra 400" })
+    e.masks = [Mask { id: 1, ..Mask.new(.Radial) }]
     e.repairs = [Repair { id: 7, x: 0.1, y: 0.1, w: 0.1, h: 0.1 }]
     e
 }
@@ -56,7 +57,7 @@ test "groups change what they say and nothing else" {
     for g in GROUPS {
         let got = plain.with_groups(from, [g])
         for ix in 0..SETTINGS { assert got.p[ix] == if setting_group(ix) == .Some(g) { from.p[ix] } else { plain.p[ix] } }
-        assert (got.curve == from.curve) == (g == .Curve) && (got.tints == from.tints) == (g == .Curve) && (got.look == from.look) == (g == .Look)
+        assert (got.curve == from.curve) == (g == .Curve) && (got.tints == from.tints) == (g == .Curve) && (got.look == from.look) == (g == .Look) && (got.masks == from.masks) == (g == .Masks)
         let turned = g == .Shape
         assert (got.crop == from.crop) == turned && (got.angle == 3.0) == turned && (got.rot == 1) == turned && got.flip == turned && (got.vertical == 20.0) == turned && (got.horizontal == -10.0) == turned
         assert got.preset.is_empty() && got.repairs.is_empty()
@@ -64,19 +65,20 @@ test "groups change what they say and nothing else" {
     assert from.with_groups(plain, []) == from
 }
 
-test "all groups but the crop are what plain pasting does" {
+test "all groups but the crop and masks are what plain pasting does" {
     let from = all_changed()
     let mine = Edit { angle: -2.0, repairs: [Repair { id: 3, x: 0.5, y: 0.5, w: 0.1, h: 0.1 }], ..Edit.new() }
     assert mine.with_groups(from, groups_at_first()) == mine.with_looks(from)
     assert from.with_groups(mine, groups_at_first()) == from.with_looks(mine)
-    // With the crop too, only the repairs stay.
+    // With the crop and masks too, only the repairs stay.
     assert mine.with_groups(from, GROUPS) == Edit { repairs: mine.repairs.clone(), ..from.clone() }
 }
 
 test "what is ticked is remembered" {
     assert groups_from("") == groups_at_first() && groups_text(groups_at_first()) == "crop"
-    for ticked in [GROUPS.to_vec(), [], [Group.Light, Group.Shape]] { assert groups_from(groups_text(ticked)) == ticked }
-    assert groups_from("nonsense") == GROUPS.to_vec()
+    for ticked in [GROUPS.to_vec(), [], [Group.Light, Group.Shape], [Group.Masks]] { assert groups_from(groups_text(ticked)) == ticked }
+    // Masks stay unticked with what was saved before there were any.
+    assert groups_from("nonsense") == [g for g in GROUPS if g != .Masks] && !groups_from("none").contains(.Masks)
 }
 
 test "the ticked edits go on all chosen photos at once, and come off at once" {

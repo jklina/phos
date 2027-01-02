@@ -39,6 +39,8 @@ pub enum Grab {
     /// A wheel's handle, and how far beside the pointer it is.
     Wheel { zone: u64, dx: f64, dy: f64 }
     Brush
+    /// A mask, by one of its handles.
+    Mask { grip: MaskGrip }
 }
 
 pub struct Desk {
@@ -136,6 +138,9 @@ pub struct Desk {
     /// How much of the picture is clipped to black and to white, 0-1.
     pub clip_dark: f32 = 0.0
     pub clip_light: f32 = 0.0
+
+    /// Which mask the panel is about, and what is being done with it.
+    pub masking: Masking = Masking {}
 }
 
 pub enum EditMsg {
@@ -218,6 +223,7 @@ pub enum EditMsg {
     Marks
     Copy
     Paste
+    Mask { do: MaskMsg }
     /// Asks which edits to paste, ticks one group or all of them, and pastes those.
     PasteAsk
     PasteTick { ix: u64 }
@@ -356,6 +362,7 @@ pub fn State.go(mut s: State, to: Screen) {
         s.wrap_up()
         s.end_mend()
         s.end_spot()
+        s.end_masks()
     }
     if to is .Presets && !(s.screen is .Presets) {
         s.shelf.original = false
@@ -404,6 +411,7 @@ pub fn State.follow(mut s: State) {
         s.screen = .Library
         return
     }
+    s.end_masks()
     s.todo.push(.OpenPhoto { key: want })
     s.film_reveal()
 }
@@ -563,6 +571,8 @@ pub struct Shot {
     pub depth: bool = false
     /// With clipped areas marked. Only `paint` looks at this, which draws for the window.
     pub marks: bool = false
+    /// The mask outside of which all is gray, 0 for none. The same goes for this.
+    pub mask: u32 = 0
 }
 
 fn px(v: f32) -> u32 { std.num.max(std.f32.round(v).to_u32(), 1) }
@@ -590,7 +600,7 @@ pub fn State.shot(s: State, scale: f32, before: bool) -> Option<Shot> {
     if s.screen is .Presets { return .Some(Shot { image: s.desk.image, edit: s.previewed(), whole: false, w, h, part }) }
     let plain = before || (s.desk.original && !s.cropping())
     let edit = if plain { s.desk.edit.shape_only() } else { s.desk.edit.clone() }
-    .Some(Shot { image: s.desk.image, edit, whole: s.cropping(), w, h, part, marks: !before && s.marking() })
+    .Some(Shot { image: s.desk.image, edit, whole: s.cropping(), w, h, part, marks: !before && s.marking(), mask: if before { 0 } else { s.mask_shown() } })
 }
 
 pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit && !s.desk.original && !s.cropping() && !s.desk.mending }
@@ -598,6 +608,7 @@ pub fn State.comparing(s: State) -> bool { s.desk.compare && s.screen is .Edit &
 // ---- controls ----
 
 fn State.end_typing(mut s: State) {
+    s.end_mask_typing()
     let .Some(ix) = s.desk.typing else { return }
     s.desk.typing = .None
     s.desk.typed = ""
@@ -646,6 +657,7 @@ priv fn State.start_crop(mut s: State) {
     if s.cropping() || s.desk.key == 0 { return }
     s.end_mend()
     s.end_spot()
+    s.disarm()
     s.desk.crop_from = .Some(s.desk.edit.clone())
     s.desk.shape = .Free
     s.desk.across = false
@@ -692,6 +704,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
         s.desk.grab = if s.desk.mending { if s.start_line(x, y) { .Brush } else { .None } }
             else if s.cropping() { grab_crop(s.desk.edit.crop, x, y, w, h) }
             else if s.picking() { if s.zoomed() { .Pan { x: s.desk.pan_x, y: s.desk.pan_y } } else { .None } }
+            else if s.grab_mask(x, y) is .Some(g) { g }
             else if s.grab_lamp(x, y, LAMP_X) is .Some(g) { g }
             else if s.grab_lamp(x, y, RAYS_X) is .Some(g) { g }
             else if s.comparing() { .Divider }
@@ -708,6 +721,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
             s.desk.hover = .Some((x, y))
             s.brush_to(x, y)
         }
+        .Mask { grip } => s.drag_mask(grip, kind, x, y, from_x, from_y)
         .Divider => s.desk.wipe = std.f64.clamp((x / w).to_f64(), 0.0, 1.0)
         .Pan { x: px, y: py } => {
             let st = s.stage()
@@ -716,10 +730,12 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
         _ => {}
     }
     if kind is .End | .Cancel {
+        let masked = s.desk.grab is .Mask { .. }
         if s.desk.grab is .Lamp { ix, .. } { s.commit(light_moved(ix)) }
         if s.desk.grab is .Brush { if kind is .End { s.end_line() } else { s.desk.line = [] } }
         s.desk.grab = .None
         if kind is .End && s.picking() { s.click_spot(x, y, from_x, from_y) }
+        if kind is .End && !masked { s.click_mask(x, y, from_x, from_y) }
     }
 }
 
@@ -728,7 +744,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
 /// Where the handle of the lamp (`LAMP_X`) or of the rays (`RAYS_X`) is on the visible part of the photo,
 /// in points. Shown while its section is open. One outside the photo is shown at its edge.
 pub fn State.lamp_spot(s: State, ix: u64) -> Option<(f32, f32)> {
-    if !(s.screen is .Edit) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.picking() || s.desk.original || s.desk.image == 0 { return .None }
+    if !(s.screen is .Edit) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.picking() || s.desk.original || s.desk.image == 0 || !(s.desk.masking.arm is .None) || !(s.mask_ix() is .None) { return .None }
     let .Some(a) = s.asset(s.desk.key) else { return .None }
     if ix == RAYS_X && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .None { return .None }
     let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.value_of(ix) / 100.0, s.value_of(ix + 1) / 100.0)
@@ -1204,7 +1220,7 @@ priv fn State.paste_edits(mut s: State, mut cmds: ui.Cmds<Msg>) {
 // ---- messages ----
 
 pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
-    if !(m is .Type { .. }) { s.end_typing() }
+    if !(m is .Type { .. } | .Mask { do: .Type { .. } } | .Mask { do: .Name { .. } } | .Mask { do: .Over { .. } } | .Mask { do: .Out { .. } }) { s.end_typing() }
     if !(m is .Ratio { .. }) { s.desk.ratio_typing = .None }
     match m {
         .Slide { ix, to } => s.slide(ix, to)
@@ -1280,6 +1296,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             if s.desk.key == 0 { return }
             s.menu = .None
             s.end_spot()
+            s.disarm()
             s.desk.mending = true
             s.desk.original = false
             s.desk.point = .None
@@ -1367,6 +1384,7 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
         .Marks => s.desk.marks = !s.desk.marks
         .Copy => s.copy_edits(mut cmds)
         .Paste => if !s.cropping() { s.paste_edits(mut cmds) }
+        .Mask { do } => s.on_mask(move do, mut cmds)
         .PasteAsk => if s.can_paste() { s.open_dialog(.PasteSome, mut cmds) }
         .PasteTick { ix } => s.tick_group(ix)
         .PasteTickAll => s.tick_groups()

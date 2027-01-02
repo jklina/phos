@@ -36,6 +36,7 @@ typedef struct {
     float fit;       // how much of that the screen can show, 0-1
     uint32_t pass;   // PASS_*
     uint32_t in_x, in_y;  // where this part starts in the pictures of the passes before
+    uint32_t mask_depth;  // 1 when masks have a depth map to use
 } job;
 
 // A film and the glow need the photo around each spot, so those are drawn in passes: all up to the look, the glow's (glow_*)
@@ -46,12 +47,22 @@ enum { PASS_ALL, PASS_BEFORE, PASS_AFTER, PASS_AFTER_GLOW };
 enum { V_BLOOM = 73, V_HALATION = 74, V_SHADOW_LUM = 75, V_OVERALL_LUM = 78 };
 
 // The picture; the light to add to it on a screen that can go above white; how many stops above white that is, over HDR_STOPS;
-// the picture with what is clipped marked, for the window only.
-enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS, MADE_MARKED };
+// the picture with what is clipped marked, for the window only; the same with what is outside the shown mask in gray; that mask
+// by itself; how far off everything is; the photo's colors as the masks see them.
+enum { MADE_PICTURE, MADE_LIGHT, MADE_STOPS, MADE_MARKED, MADE_SHOWN, MADE_MASK, MADE_DISTANCE, MADE_COLOR };
 
 static NSString *const SHADER = @R"MSL(
 #include <metal_stdlib>
 using namespace metal;
+
+struct Mask {
+    uint kind, inverted, deep;
+    float at[2], turn[2], size[2], feather;
+    float near, far, soft;
+    float color[3], reach, low, high;
+    float set[6];
+    uint brush[2];
+};
 
 struct Job {
     float geo[6], lean[2];
@@ -70,6 +81,8 @@ struct Job {
     float look_amount;
     uint look;
     uint mended;
+    uint mask_n, mask_shown;
+    Mask masks[SL_MASKS];
     float look_min[3], look_max[3];
     float look_n;
     uint w, h, x, y;
@@ -79,6 +92,7 @@ struct Job {
     uint raw, made, gain;
     float fit;
     uint pass, in_x, in_y;
+    uint mask_depth;
 };
 
 // Whether there is perspective. Built in, not asked of j, so that pictures without it come out the same to the last bit.
@@ -270,15 +284,84 @@ static float2 ray_shadows(constant Job &j, texture2d<float> shape, float2 at, fl
 static float3 bent(float3 c) { return select(c, .8 + .2 * (1 - exp(-(c - .8) * 5)), c > .8); }
 static float3 unbent(float3 c) { return select(c, min(.8 - log(max(1 - (c - .8) * 5, 1e-3)) / 5, 1.8), c > .8); }
 
+// ---- masks: docs/image-pipeline.md ----
+
+#if MASKS  // left out, not skipped, in the program for photos without them: even code that never runs can change the last bit
+
+// 1 from lo to hi, with soft ends of about s. An end at the limit has none.
+static float band(float v, float lo, float hi, float s) {
+    float a = lo <= .001 ? 1 : smoothstep(lo - s, lo + .3 * s, v);
+    float b = hi >= .999 ? 1 : 1 - smoothstep(hi - .3 * s, hi + s, v);
+    return a * b;
+}
+
+// 0 for the nearest to 1 for the farthest. source: the photo there, which the map's formulas take.
+static float distance_at(texture2d<float> depth, float2 uv, float3 source) {
+    float4 a = depth.sample(smp, uv);
+    return 1 - clamp(dot(a.rgb, min(source, 1.)) + a.a, 0., 1.);
+}
+
+// How much a mask acts at a place of the photo, 0-1. It looks at the photo before any editing, so that no slider moves it.
+// soft: the photo there, without its finest detail; away: distance_at.
+static float mask_at(constant Mask &m, float2 uv, float2 sides, float3 soft, float away, bool deep, texture2d<float> brush) {
+    if (m.deep && !deep) return 0;  // also when it is inverted
+    float w = 1;
+    if (m.kind < 2) {
+        float2 p = (uv - float2(m.at[0], m.at[1])) * sides;  // in long edges
+        float2 q = float2(p.x * m.turn[0] + p.y * m.turn[1], p.y * m.turn[0] - p.x * m.turn[1]);
+        w = m.kind == 0 ? 1 - smoothstep(-m.feather, m.feather, q.y)
+                        : 1 - smoothstep(1 - m.feather, 1., length(q / float2(m.size[0], m.size[1])));
+    } else if (m.kind == 3) {
+        float3 want = float3(m.color[0], m.color[1], m.color[2]);
+        float off = distance(soft / (lum(soft) + .08), want / (lum(want) + .08));
+        w = 1 - smoothstep(m.reach * .45, m.reach * .45 + .04 + m.feather * .3, off);
+    } else if (m.kind == 4) w = band(lum(soft), m.low, m.high, .02 + m.feather * .3);
+    else if (m.kind == 5) w = brush.sample(smp, uv).r;
+    if (m.deep) w *= band(away, m.near, m.far, .01 + m.soft * .35);
+    return m.inverted ? 1 - w : w;
+}
+
+static float3 softened(texture2d<float> img, float2 uv, float lod) { return clamp(img.sample(smp, uv, level(lod)).rgb, 0., 1.); }
+#endif
+
+// A setting with what masks add to it here. Without masks it is read where it is used: in a variable of its own it can change the last bit.
+#if MASKS
+#define OWN(x) x##_
+#else
+#define OWN(x) j.x
+#endif
+
 // Steps 2 to 16 of develop. stops: how far above white it was, step 11b; g: how bright it was before grading.
 static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> depth, texture2d<float> shape, texture2d<float> gain_map, constant float *curve,
-                      float2 uv, float2 gx, float2 gy, float2 size, thread float &stops, thread float &g) {
+                      float2 uv, float2 gx, float2 gy, float2 size, thread float &stops, thread float &g
+#if MASKS
+                      , array<texture2d<float>, SL_MASKS> brushes
+#endif
+                      ) {
     float2 px = 1 / size;
     float longest = max(size.x, size.y), lod = max(0., log2(max(length(gx * size) / j.w, length(gy * size) / j.h)));
     // Distances in pixels were tuned on photos 1300 px long.
     float scale = max(longest / 1300, 1.), near_lod = max(lod, log2(scale));
     float4 here = img.sample(smp, uv, level(lod));
     float3 source = here.rgb, c = source;
+    // 1b. What the masks add to those here
+#if MASKS
+    float exposure_ = j.exposure, contrast_ = j.contrast, highlights_ = j.highlights, shadows_ = j.shadows, temp_ = j.temp, saturation_ = j.saturation;
+    {
+        float add[6] = {0, 0, 0, 0, 0, 0}, away = j.mask_depth ? distance_at(depth, uv, source) : 0;
+        float3 soft = softened(img, uv, near_lod);
+        for (uint i = 0; i < min(j.mask_n, uint(SL_MASKS)); i++) {
+            float w = mask_at(j.masks[i], uv, size / longest, soft, away, j.mask_depth, brushes[i]);
+            for (int k = 0; k < 6; k++) add[k] += w * j.masks[i].set[k];
+        }
+        exposure_ = clamp(exposure_ + add[0], -8., 8.);
+        contrast_ = clamp(contrast_ + add[1], -1., 1.);
+        highlights_ = clamp(highlights_ + add[2], -2., 2.);
+        shadows_ = clamp(shadows_ + add[3], -2., 2.);
+        temp_ = clamp(temp_ + add[4], -2., 2.);
+        saturation_ = clamp(saturation_ + add[5], -1., 2.);
+    }
+#endif
 
     // 2. Noise reduction
     if (j.noise > 0) {
@@ -299,7 +382,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     }
     // 4. Wide blur
     float3 wide = 0;
-    if (j.clarity != 0 || j.shadows != 0 || j.highlights != 0 || (j.depth && j.lamp > 0)) {
+    if (j.clarity != 0 || OWN(shadows) != 0 || OWN(highlights) != 0 || (j.depth && j.lamp > 0)) {
         float far = max(0., log2(longest) - 5.5);
         float2 s = exp2(far) * px;
         for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
@@ -368,9 +451,9 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
         }
     }
     // 7. Exposure and white balance
-    float gain = exp2(j.exposure);
+    float gain = exp2(OWN(exposure));
     L *= gain;
-    L *= float3(1 + j.temp * .38, 1 + j.temp * .03 - j.tint * .2, 1 - j.temp * .42)
+    L *= float3(1 + OWN(temp) * .38, 1 + OWN(temp) * .03 - j.tint * .2, 1 - OWN(temp) * .42)
        * float3(1 + j.tint * .1, 1, 1 + j.tint * .1);
     // 7b. Depth light: brightness and warmth by how near things are
     if (j.depth) {
@@ -392,8 +475,8 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     c = pow(max(L, 0.), 1 / 2.2);
     // 8, 9. Shadows and highlights, by how bright the surroundings are
     float wl = pow(lum(pow(max(wide, 0.), 2.2)) * gain, 1 / 2.2);
-    c *= exp2(j.shadows * 1.15 * (1 - smoothstep(0., .62, wl)));
-    c *= exp2(j.highlights * .85 * smoothstep(.35, 1., wl));
+    c *= exp2(OWN(shadows) * 1.15 * (1 - smoothstep(0., .62, wl)));
+    c *= exp2(OWN(highlights) * .85 * smoothstep(.35, 1., wl));
     // 10. Whites and blacks
     c += j.whites * .28 * c * c;
     float3 inv = 1 - clamp(c, 0., 1.);
@@ -402,7 +485,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     float3 soft = 1 - exp(-(c - .8) * 5) * .2, high = step(.8, c), full = c;
     // A RAW photo goes up to 1.2: it ends there, about as macOS would have ended it.
     if (j.raw) c = mix(c, min(.8 + (soft - .8) / (1 - exp(-2.)), 1.), high);
-    c = mix(c, soft, high * clamp(j.exposure, 0., 1.));
+    c = mix(c, soft, high * clamp(OWN(exposure), 0., 1.));
     c = clamp(c, 0., 1.);
     // 11b. What a screen for normal brightness has to leave out, in stops
     if (j.made > 0 || j.pass == 1) {
@@ -414,7 +497,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
         }
     }
     // 12. Contrast
-    c = j.contrast > 0 ? mix(c, c * c * (3 - 2 * c), j.contrast) : mix(c, .5 + (c - .5) * .55, -j.contrast);
+    c = OWN(contrast) > 0 ? mix(c, c * c * (3 - 2 * c), OWN(contrast)) : mix(c, .5 + (c - .5) * .55, -OWN(contrast));
     // 13. Curve
     c = float3(curve_at(curve, c.r), curve_at(curve + 1024, c.g), curve_at(curve + 2048, c.b));
     // 13b. Fade
@@ -436,7 +519,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     float s = hsv(clamp(c, 0., 1.)).y;
     g = lum(c);
     c = mix(float3(g), c, 1 + j.vibrance * (1 - s) * .9);
-    c = mix(float3(g), c, 1 + j.saturation);
+    c = mix(float3(g), c, 1 + OWN(saturation));
     // 16. Grading. Brightness first: black and white stay, and no gray overtakes another whatever the four are.
     if (LIFTS) {
         float4 part = float4(1 - smoothstep(0., .65, g), smoothstep(0., .5, g) * (1 - smoothstep(.5, 1., g)), smoothstep(.35, 1., g), 1);
@@ -461,6 +544,9 @@ kernel void develop(texture2d<float> img [[texture(0)]],
                     texture2d<float> gain_map [[texture(5)]],
                     texture2d<float, access::read> before [[texture(6)]],
                     texture2d<float, access::read> film [[texture(7)]],
+#if MASKS
+                    array<texture2d<float>, SL_MASKS> brushes [[texture(8)]],
+#endif
                     constant Job &j [[buffer(0)]],
                     constant float *curve [[buffer(1)]],
                     device const packed_float3 *line [[buffer(2)]],
@@ -477,13 +563,30 @@ kernel void develop(texture2d<float> img [[texture(0)]],
     }
     float2 size = float2(img.get_width(), img.get_height());
 
+#if MASKS
+    float shown = 0;
+    if (j.made > 3) {
+        float longest = max(size.x, size.y), lod = max(0., log2(max(length(gx * size) / j.w, length(gy * size) / j.h)));
+        float away = j.mask_depth ? distance_at(depth, uv, img.sample(smp, uv, level(lod)).rgb) : 0;
+        float3 soft = softened(img, uv, max(lod, log2(max(longest / 1300, 1.))));
+        if (j.made > 5) { out.write(float4(j.made == 6 ? float3(away) : soft, 1), gid); return; }
+        if (j.mask_shown > 0 && j.mask_shown <= SL_MASKS)
+            shown = mask_at(j.masks[j.mask_shown - 1], uv, size / longest, soft, away, j.mask_depth, brushes[j.mask_shown - 1]);
+        if (j.made == 5) { out.write(float4(float3(shown), 1), gid); return; }
+    }
+#endif
+
     float stops = 0, g;
     float3 c;
     uint2 in = gid + uint2(j.in_x, j.in_y);
     if (j.pass >= 2) {
         float4 was = before.read(in);
         c = was.rgb; stops = was.a; g = lum(c);
-    } else c = settled(j, img, depth, shape, gain_map, curve, uv, gx, gy, size, stops, g);
+    } else c = settled(j, img, depth, shape, gain_map, curve, uv, gx, gy, size, stops, g
+#if MASKS
+                     , brushes
+#endif
+                     );
     if (j.pass == 1) { out.write(float4(c, stops), gid); return; }
     // 17. Look
     if (j.pass == 2) {
@@ -519,6 +622,9 @@ kernel void develop(texture2d<float> img [[texture(0)]],
         // Clipped as it ends up in 8 bits: a color at its end, or nothing left of any. The colors are MARK_LIGHT and MARK_DARK in src/edit_view.blood.
         float top = max3(c.r, c.g, c.b) * 255;
         if (j.made == 3) c = top >= 254.5 ? float3(1, .251, .188) : top < .5 ? float3(.251, .478, 1) : c;
+#if MASKS
+        if (j.made == 4) c = mix(float3(lum(c) * .38 + .05), c, shown);
+#endif
         out.write(float4(c, 1), gid);
     }
 }
@@ -700,7 +806,13 @@ kernel void mend(texture2d<float> patch [[texture(0)]],
 enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
 // fixed: with its patches, or nil when there are none or they are in tex itself. turn: counts the changes of those.
 // raw and gain: what it has above white, see hdr.h; stops: how far that goes, 0 for nothing.
-@interface SLPhoto : NSObject { @public id<MTLTexture> tex, fixed; NSArray<NSNumber *> *patches; int turn; float *given; SLDepth *map; int depth; BOOL raw; id<MTLTexture> gain; float stops; }
+// What was painted for a mask: how much at each pixel, and the line it was made from.
+@interface SLBrush : NSObject { @public id<MTLTexture> tex; uint64_t name; float feather; NSData *line; NSMutableData *px; }
+@end
+@implementation SLBrush
+@end
+
+@interface SLPhoto : NSObject { @public id<MTLTexture> tex, fixed; NSArray<NSNumber *> *patches; int turn; float *given; SLDepth *map; int depth; BOOL raw; id<MTLTexture> gain; float stops; NSArray<SLBrush *> *brushes; }
 @end
 @implementation SLPhoto
 - (void)dealloc { free(given); }
@@ -711,7 +823,7 @@ enum { DEPTH_NONE, DEPTH_COMING, DEPTH_READY, DEPTH_FAILED };
 @implementation SLSource
 @end
 
-@interface SLHeld : NSObject { @public SLPhoto *img; SLLook *look; }
+@interface SLHeld : NSObject { @public SLPhoto *img; SLLook *look; NSArray<SLBrush *> *brushes; }
 @end
 @interface SLPatch : NSObject { @public id<MTLTexture> tex; uint8_t *mask; uint32_t w, h; float at[4]; }
 @end
@@ -725,7 +837,7 @@ static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_queue;
 static id<MTLLibrary> g_lib;
 static id<MTLComputePipelineState> g_pso, g_shrink, g_mend, g_eclipse, g_film[4], g_glow_light, g_glow_add;
-static id<MTLTexture> g_no_look;
+static id<MTLTexture> g_no_look, g_no_brush;
 static id<MTLBuffer> g_no_line;
 static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary<NSNumber *, id> *g_held;  // photos (SLPhoto), looks (SLLook) and patches (SLPatch)
@@ -741,13 +853,21 @@ static id<MTLTexture> cube_texture(uint32_t n) {
     return [g_dev newTextureWithDescriptor:d];
 }
 
-static id<MTLComputePipelineState> develop_made(BOOL leans, BOOL lifts, NSError **e) {
+static id<MTLLibrary> shader_made(BOOL masks, NSError **e) {
+    MTLCompileOptions *how = [MTLCompileOptions new];
+    how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS), @"MASKS": @(masks), @"SL_MASKS": @(SL_MASKS)};
+    return [g_dev newLibraryWithSource:SHADER options:how error:e];
+}
+
+static id<MTLComputePipelineState> develop_made(id<MTLLibrary> lib, BOOL leans, BOOL lifts, NSError **e) {
     MTLFunctionConstantValues *with = [MTLFunctionConstantValues new];
     [with setConstantValue:&leans type:MTLDataTypeBool atIndex:0];
     [with setConstantValue:&lifts type:MTLDataTypeBool atIndex:1];
-    id<MTLFunction> fn = [g_lib newFunctionWithName:@"develop" constantValues:with error:e];
+    id<MTLFunction> fn = [lib newFunctionWithName:@"develop" constantValues:with error:e];
     return fn ? [g_dev newComputePipelineStateWithFunction:fn error:e] : nil;
 }
+
+static MTLTextureDescriptor *flat(MTLPixelFormat kind, NSUInteger w, NSUInteger h, MTLTextureUsage use);
 
 static BOOL ready(void) {
     static dispatch_once_t once;
@@ -755,11 +875,9 @@ static BOOL ready(void) {
         g_held = [NSMutableDictionary new];
         g_dev = MTLCreateSystemDefaultDevice();
         NSError *e = nil;
-        MTLCompileOptions *how = [MTLCompileOptions new];
-        how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS)};
-        id<MTLLibrary> lib = [g_dev newLibraryWithSource:SHADER options:how error:&e];
+        id<MTLLibrary> lib = shader_made(NO, &e);
         g_lib = lib;
-        g_pso = develop_made(NO, NO, &e);
+        g_pso = develop_made(lib, NO, NO, &e);
         id<MTLFunction> small = [lib newFunctionWithName:@"shrink"];
         if (small) g_shrink = [g_dev newComputePipelineStateWithFunction:small error:&e];
         id<MTLFunction> lay = [lib newFunctionWithName:@"mend"];
@@ -779,6 +897,8 @@ static BOOL ready(void) {
         if (!g_pso) { fprintf(stderr, "image engine: %s\n", e.localizedDescription.UTF8String ?: "no Metal device"); return; }
         g_queue = [g_dev newCommandQueue];
         g_no_look = cube_texture(1);
+        g_no_brush = [g_dev newTextureWithDescriptor:flat(MTLPixelFormatR8Unorm, 1, 1, MTLTextureUsageShaderRead)];
+        [g_no_brush replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:"" bytesPerRow:1];
         g_no_line = [g_dev newBufferWithLength:12 options:MTLResourceStorageModeShared];
     });
     return g_pso != nil;
@@ -1030,6 +1150,79 @@ uint32_t sl_patch_hold(const uint8_t *rgba, uint32_t w, uint32_t h, const float 
     }
 }
 
+// ---- what is painted for masks ----
+
+#define BRUSH_SIDE 1280  // the long edge of what is painted, whatever is drawn with it
+
+static NSArray<SLBrush *> *brushes_of(SLPhoto *p) {
+    os_unfair_lock_lock(&g_mu);
+    NSArray *out = p->brushes;
+    os_unfair_lock_unlock(&g_mu);
+    return out;
+}
+
+// Puts it last, and lets the one not used for longest go when there are too many.
+static void keep_brush(SLPhoto *p, SLBrush *b) {
+    os_unfair_lock_lock(&g_mu);
+    NSMutableArray *now = [p->brushes mutableCopy] ?: [NSMutableArray new];
+    [now removeObjectIdenticalTo:b];
+    [now addObject:b];
+    if (now.count > SL_BRUSHES) [now removeObjectAtIndex:0];
+    p->brushes = now;
+    os_unfair_lock_unlock(&g_mu);
+}
+
+// Paints spots from..n of a line, in order, in rows y0 to y1.
+static void paint_rows(uint8_t *px, int w, int h, const float *line, size_t from, size_t n, float feather, int y0, int y1) {
+    for (size_t i = from; i < n; i++) {
+        const float *b = line + i * 4, *a = i && ((int)b[3] & 1) ? b - 4 : b;
+        float ax = a[0] * w, ay = a[1] * h, ar = a[2] * BRUSH_SIDE, dx = b[0] * w - ax, dy = b[1] * h - ay, dr = b[2] * BRUSH_SIDE - ar;
+        float most = fmaxf(ar, ar + dr) + 1, len = dx * dx + dy * dy;
+        int top = MAX(y0, (int)floorf(ay + fminf(dy, 0) - most)), low = MIN(y1, (int)ceilf(ay + fmaxf(dy, 0) + most));
+        int left = MAX(0, (int)floorf(ax + fminf(dx, 0) - most)), right = MIN(w, (int)ceilf(ax + fmaxf(dx, 0) + most));
+        BOOL erase = (int)b[3] & 2;
+        for (int y = top; y < low; y++) for (int x = left; x < right; x++) {
+            float px_ = x + .5f - ax, py = y + .5f - ay;
+            float t = len > 0 ? fminf(fmaxf((px_ * dx + py * dy) / len, 0), 1) : 0, r = ar + dr * t, out = r + .5f;
+            float qx = px_ - dx * t, qy = py - dy * t, d2 = qx * qx + qy * qy;
+            if (d2 >= out * out) continue;
+            float in = fminf(r * (1 - feather), r - .5f), s = fminf(fmaxf((out - sqrtf(d2)) / (out - in), 0), 1);
+            uint8_t v = lrintf(s * s * (3 - 2 * s) * 255), *to = px + (size_t)y * w + x;
+            *to = erase ? MIN(*to, 255 - v) : MAX(*to, v);
+        }
+    }
+}
+
+uint32_t sl_image_brush(uint32_t image, uint32_t name, uint32_t name2, const float *line, uint64_t len, float feather) {
+    SLPhoto *p = ready() ? held(image, SLPhoto.class) : nil;
+    if (!p || len % 4) return 0;
+    uint64_t id = (uint64_t)name2 << 32 | name;
+    NSArray<SLBrush *> *had = brushes_of(p);
+    SLBrush *from = nil;
+    for (SLBrush *b in had) {
+        if (b->name == id) { keep_brush(p, b); return 1; }
+        // While painting, only what is new has to be added.
+        if (b->feather == feather && b->line.length <= len * 4 && b->line.length > (from ? from->line.length : 0) && !memcmp(b->line.bytes, line, b->line.length)) from = b;
+    }
+    @autoreleasepool {
+        float side = BRUSH_SIDE / (float)MAX(p->tex.width, p->tex.height);
+        int w = MAX(1, (int)roundf(p->tex.width * side)), h = MAX(1, (int)roundf(p->tex.height * side));
+        SLBrush *b = [SLBrush new];
+        b->name = id;
+        b->feather = feather;
+        b->line = [NSData dataWithBytes:line length:len * 4];
+        b->px = from ? [from->px mutableCopy] : [NSMutableData dataWithLength:(size_t)w * h];
+        b->tex = [g_dev newTextureWithDescriptor:flat(MTLPixelFormatR8Unorm, w, h, MTLTextureUsageShaderRead)];
+        if (!b->tex || !b->px) return 0;
+        uint8_t *px = b->px.mutableBytes;
+        size_t start = from ? from->line.length / 16 : 0, rows = 32;
+        dispatch_apply((h + rows - 1) / rows, DISPATCH_APPLY_AUTO, ^(size_t i) { paint_rows(px, w, h, line, start, len / 4, feather, (int)(i * rows), MIN(h, (int)((i + 1) * rows))); });
+        [b->tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:w];
+        keep_brush(p, b);
+        return 1;
+    }
+}
+
 uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint32_t keep) {
     SLPhoto *p = ready() && g_mend ? held(image, SLPhoto.class) : nil;
     if (!p) return 0;
@@ -1089,10 +1282,17 @@ SLSource *sl_image_source(uint32_t image, uint32_t *w, uint32_t *h) {
 
 // ---- depth ----
 
-static BOOL wants_depth(const sl_recipe *r) {
+static BOOL masks_depth(const sl_recipe *r) {
+    for (uint32_t i = 0; i < MIN(r->mask_n, SL_MASKS); i++) if (r->masks[i].deep) return YES;
+    return NO;
+}
+
+static BOOL lights_depth(const sl_recipe *r) {
     const float *v = r->v;
     return v[44] != 0 || v[45] != 0 || v[46] != 0 || v[47] != 0 || v[50] != 0 || v[52] != 0 || v[58] != 0 || v[60] != 0;
 }
+
+static BOOL wants_depth(const sl_recipe *r) { return lights_depth(r) || masks_depth(r); }
 
 static float *shrunk(id<MTLTexture> img, const float at[4], uint32_t w, uint32_t h, uint32_t bend) {
     id<MTLTexture> to = g_shrink ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA32Float, w, h, MTLTextureUsageShaderWrite)] : nil;
@@ -1237,26 +1437,39 @@ static BOOL lifts(const sl_recipe *r) {
     return NO;
 }
 
-// Those for perspective and for grading's luminance are made once a photo with it is drawn: few need them, and it takes a while.
-static id<MTLComputePipelineState> develop_for(const sl_recipe *r) {
-    BOOL lean = leans(r), lift = lifts(r);
-    if (!lean && !lift) return g_pso;
-    static dispatch_once_t once[4];
-    static id<MTLComputePipelineState> made[4];
-    int at = lean + 2 * lift;
-    dispatch_once(&once[at], ^{
-        NSError *e = nil;
-        made[at] = develop_made(lean, lift, &e);
-        if (!made[at]) fprintf(stderr, "image engine, perspective or grading: %s\n", e.localizedDescription.UTF8String);
-    });
-    return made[at] ?: g_pso;
-}
-
 static SLLook *look_of(const sl_recipe *r) { return r->look ? held(r->look, SLLook.class) : nil; }
 
 // What a part is drawn from. glow: the light that spreads over the picture, near, farther and far, made for the first part;
 // edge: how far it goes on past the picture's sides, in parts of its own.
-typedef struct { uint32_t made; float fit; SLPhoto *p; SLDepth *map; SLLook *l; const sl_recipe *r; const float *curve; uint32_t w, h; __strong id<MTLTexture> glow[3]; float edge[2]; } drawing;
+typedef struct { uint32_t made; float fit; SLPhoto *p; SLDepth *map; SLLook *l; const sl_recipe *r; const float *curve; uint32_t w, h; NSArray<SLBrush *> *brushes; __strong id<MTLTexture> glow[3]; float edge[2]; } drawing;
+
+static id<MTLLibrary> masks_lib(void) {
+    static dispatch_once_t once;
+    static id<MTLLibrary> lib;
+    dispatch_once(&once, ^{
+        NSError *e = nil;
+        lib = shader_made(YES, &e);
+        if (!lib) fprintf(stderr, "image engine, masks: %s\n", e.localizedDescription.UTF8String);
+    });
+    return lib;
+}
+
+static BOOL masks_drawn(const drawing *d) { return d->r->mask_n || d->made >= MADE_SHOWN; }
+
+// Those for perspective, grading's luminance and masks are made once a photo with it is drawn: few need them, and it takes a while.
+static id<MTLComputePipelineState> develop_for(const drawing *d) {
+    BOOL lean = leans(d->r), lift = lifts(d->r), masks = masks_drawn(d);
+    int at = lean + 2 * lift + 4 * masks;
+    if (!at) return g_pso;
+    static dispatch_once_t once[8];
+    static id<MTLComputePipelineState> made[8];
+    dispatch_once(&once[at], ^{
+        NSError *e = nil;
+        made[at] = develop_made(masks ? masks_lib() : g_lib, lean, lift, &e);
+        if (!made[at]) fprintf(stderr, "image engine, perspective, grading or masks: %s\n", e.localizedDescription.UTF8String);
+    });
+    return made[at] ?: g_pso;
+}
 
 // One pass of develop. before and film: what the passes before made, for PASS_AFTER, and where the part starts in those.
 static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass, uint32_t x, uint32_t y, id<MTLTexture> to,
@@ -1271,10 +1484,11 @@ static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass
     } else {
         j.r.look_amount = 0;
     }
-    j.depth = map && wants_depth(d->r);
+    j.depth = map && lights_depth(d->r);
+    j.mask_depth = map && (d->made == MADE_DISTANCE || masks_depth(d->r));
     if (map) { memcpy(j.air, map->air, sizeof j.air); memcpy(j.sun, map->sun, sizeof j.sun); }
     id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
-    id<MTLComputePipelineState> with = develop_for(d->r);
+    id<MTLComputePipelineState> with = develop_for(d);
     [e setComputePipelineState:with];
     [e setTexture:img atIndex:0];
     [e setTexture:l && l->tex ? l->tex : g_no_look atIndex:1];
@@ -1284,6 +1498,12 @@ static void encode_pass(id<MTLCommandBuffer> cb, const drawing *d, uint32_t pass
     [e setTexture:p->gain ?: img atIndex:5];
     [e setTexture:before ?: img atIndex:6];
     [e setTexture:film ?: img atIndex:7];
+    for (uint32_t i = 0; masks_drawn(d) && i < SL_MASKS; i++) {
+        id<MTLTexture> t = g_no_brush;
+        const uint32_t *n = d->r->masks[i].brush;
+        for (SLBrush *b in d->brushes) if (b->name == ((uint64_t)n[1] << 32 | n[0])) t = b->tex;
+        [e setTexture:t atIndex:8 + i];
+    }
     [e setBytes:&j length:sizeof j atIndex:0];
     // More than setBytes takes.
     [e setBuffer:[g_dev newBufferWithBytes:d->curve length:CURVE_FLOATS * sizeof(float) options:MTLResourceStorageModeShared] offset:0 atIndex:1];
@@ -1440,7 +1660,7 @@ static BOOL encode(id<MTLCommandBuffer> cb, drawing *d, uint32_t x, uint32_t y, 
 }
 
 static drawing drawing_of(uint32_t made, SLPhoto *p, const sl_recipe *r, const float *curve, uint32_t w, uint32_t h) {
-    return (drawing){.made = made, .p = p, .map = map_of(p), .l = look_of(r), .r = r, .curve = curve, .w = w, .h = h};
+    return (drawing){.made = made, .p = p, .map = map_of(p), .l = look_of(r), .r = r, .curve = curve, .w = w, .h = h, .brushes = brushes_of(p)};
 }
 
 static BOOL can_draw(uint64_t curve_len, uint32_t w, uint32_t h, const sl_part *part) {
@@ -1462,6 +1682,23 @@ uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve
         drawing d = drawing_of(MADE_PICTURE, img, r, curve, w, h);
         if (!encode(cb, &d, part->x, part->y, to) || !ran(cb)) return 0;
         g_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000;
+        [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
+        return 1;
+    }
+}
+
+uint32_t sl_mask_pixels(uint32_t image, const sl_recipe *r, uint32_t w, uint32_t h, const sl_part *part, uint32_t what, uint8_t *out, uint64_t cap) {
+    if (what > SL_MASK_COLOR || !can_draw(CURVE_FLOATS, w, h, part) || (uint64_t)part->x + part->w > w || (uint64_t)part->y + part->h > h || cap < (uint64_t)part->w * part->h * 4) return 0;
+    @autoreleasepool {
+        static const float no_curve[CURVE_FLOATS];
+        SLPhoto *img = held(image, SLPhoto.class);
+        id<MTLTexture> to = img ? [g_dev newTextureWithDescriptor:flat(MTLPixelFormatRGBA8Unorm, part->w, part->h, MTLTextureUsageShaderWrite)] : nil;
+        drawing d = {.made = MADE_MASK + what, .p = img, .map = img ? map_of(img) : nil, .r = r, .curve = no_curve, .w = w, .h = h, .brushes = img ? brushes_of(img) : nil};
+        BOOL deep = what == SL_MASK_DISTANCE || (what == SL_MASK_AREA && r->mask_shown && r->mask_shown <= SL_MASKS && r->masks[r->mask_shown - 1].deep);
+        if (!to || (deep && !d.map)) return 0;
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        encode_pass(cb, &d, PASS_ALL, part->x, part->y, to, nil, nil, 0, 0);
+        if (!ran(cb)) return 0;
         [to getBytes:out bytesPerRow:(NSUInteger)part->w * 4 fromRegion:MTLRegionMake2D(0, 0, part->w, part->h) mipmapLevel:0];
         return 1;
     }
@@ -1520,7 +1757,7 @@ uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, co
     if (slot == SLOT_FIRST || slot >= SLOT_LIGHT || !can_draw(curve_len, w, h, part)) return 0;
     @autoreleasepool {
         SLPhoto *img = held(image, SLPhoto.class);
-        return img ? (uint64_t)(uintptr_t)draw_slot(slot, drawing_of(marks ? MADE_MARKED : MADE_PICTURE, img, r, curve, w, h), part) : 0;
+        return img ? (uint64_t)(uintptr_t)draw_slot(slot, drawing_of(marks == 2 && r->mask_shown ? MADE_SHOWN : marks == 1 ? MADE_MARKED : MADE_PICTURE, img, r, curve, w, h), part) : 0;
     }
 }
 
@@ -1638,6 +1875,7 @@ SLHeld *sl_hold(uint32_t image, const sl_recipe *r) {
     SLHeld *it = [SLHeld new];
     it->img = ready() ? held(image, SLPhoto.class) : nil;
     it->look = it->img ? look_of(r) : nil;
+    it->brushes = it->img ? brushes_of(it->img) : nil;
     return it;
 }
 
@@ -1653,7 +1891,7 @@ void sl_draw_whole(SLHeld *held, const sl_recipe *r, const float *curve, uint64_
         @autoreleasepool {
             SLPhoto *img = held->img;
             SLDepth *map = img && wants_depth(&recipe) && !stopped() ? map_of(img) ?: keep_map(img) : nil;
-            drawing d = {.made = MADE_PICTURE, .p = img, .map = map, .l = held->look, .r = &recipe, .curve = steps.bytes, .w = w, .h = h};
+            drawing d = {.made = MADE_PICTURE, .p = img, .map = map, .l = held->look, .r = &recipe, .curve = steps.bytes, .w = w, .h = h, .brushes = held->brushes};
             CGImageRef out = img && fits ? draw_strips(d, stopped) : NULL, stops = NULL;
             if (light && out && img->stops > 0 && recipe.v[67] > 0 && !no_light(d.l, &recipe)) {
                 d.made = MADE_STOPS;

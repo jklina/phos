@@ -49,6 +49,7 @@ priv fn keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.picking() && s.menu is .None { v.key(.Escape, ui.Mods {}, act(.Spot { of: s.desk.spot })) }
+    mask_keys(s, mut v)
     if s.picking() {
         if s.menu is .None { v.key(.Enter, ui.Mods {}, act(.SpotTake)) }
         for (key, dx, dy) in ARROWS { v.key(key, ui.Mods {}, act(.SpotMove { dx: (dx * 0.01).to_f32(), dy: (-dy * 0.01).to_f32() })) }
@@ -96,11 +97,12 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
                 v.on_drag { ev => .Some(act(.Drag { kind: ev.kind, x: ev.x - ev.rect.x, y: ev.y - ev.rect.y, from_x: ev.start_x - ev.rect.x, from_y: ev.start_y - ev.rect.y, w: ev.rect.w, h: ev.rect.h })) }
                 // Zoomed in, the photo fills its place, so nothing next to it needs the wheel.
                 let mask = ui.InputMask.of(.Wheel)
-                if s.desk.mending || s.picking() { mask = mask.with(.Move).with(.Leave) }
+                let points = s.desk.mending || s.picking() || s.mask_paints()
+                if points { mask = mask.with(.Move).with(.Leave) }
                 v.on_input_masked(mask) { move ev =>
                     match ev.kind {
-                        .Move if s.desk.mending || s.picking() => .Send(act(.Hover { at: .Some((ev.x, ev.y)) }))
-                        .Leave if s.desk.mending || s.picking() => .Send(act(.Hover { at: .None }))
+                        .Move if points => .Send(act(.Hover { at: .Some((ev.x, ev.y)) }))
+                        .Leave if points => .Send(act(.Hover { at: .None }))
                         .Wheel { dx, dy, .. } if s.zoomed() => .Send(act(.Pan { dx, dy }))
                         _ => .Pass
                     }
@@ -125,13 +127,15 @@ priv fn stage_view(s: State, mut v: ui.View<Msg>) {
             else if s.picking() { s.spot_text() }
             else if s.desk.mending && s.desk.mend_failed { "That couldn’t be repaired. Try again." }
             else if s.desk.mending && s.desk.rough && !s.desk.failed { "Opening the full photo…" }
+            else if !s.mask_text().is_empty() { s.mask_text() }
             else if s.desk.depth == DEPTH_FIRST { "Measuring depth. This can take a few seconds." }
-            else if s.desk.depth == DEPTH_NONE { "Depth light, fog, lamp and light rays don’t work on this photo." } else { "" }
+            else if s.desk.depth == DEPTH_NONE { "Depth light, fog, lamp, light rays and distance in masks don’t work on this photo." } else { "" }
         if !news.is_empty() {
             v.row("loading", ui.Box { justify: .Center, align: .End, gap: 8.0, pad: ui.Insets.all(10.0), ..ui.Box.fill() }) { mut v =>
                 tag(mut v, "t", news)
                 if busy { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.MendStop)) }
                 if s.picking() && news == s.spot_text() { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.Spot { of: s.desk.spot })) }
+                if !(s.desk.masking.arm is .None) && news == s.mask_text() { button(mut v, "stop", "Cancel", ButtonLook { h: 22.0, size: 12.0, side: 8.0 }, act(.Mask { do: .Back })) }
             }
         }
     }
@@ -177,7 +181,8 @@ priv fn photo_view(s: State, mut v: ui.View<Msg>, st: Stage) {
     }
     if s.cropping() { crop_box(s.desk.edit.crop, mut v, w, h) }
     if s.desk.mending { brush_marks(s, mut v, st) }
-    if s.picking() && s.desk.hover is .Some((x, y)) { pointer_ring(mut v, w, h, x, y, 14.0) }
+    if (s.picking() || s.mask_paints()) && s.desk.hover is .Some((x, y)) { pointer_ring(mut v, w, h, x, y, if s.picking() { 14.0 } else { s.desk.brush }) }
+    mask_marks(s, mut v, w, h)
     for ix in [LAMP_X, RAYS_X] {
         let .Some((x, y)) = s.lamp_spot(ix) else { continue }
         let on = s.desk.edit.p[if ix == LAMP_X { LAMP } else { RAYS }] > 0.0
@@ -544,6 +549,11 @@ fn spot_button(s: State, mut v: ui.View<Msg>, label: str, of: Spot) {
 const SECTIONS: [str; 12] = ["Light", "Color", "Look", "Curve", "Color mixer", "Grading", "Depth light", "Fog", "Lamp", "Light rays", "Detail and effects", "History"]
 
 priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
+    masks_top(s, mut v, w)
+    if s.mask_ix() is .Some(i) {
+        mask_panel(s, mut v, s.desk.edit.masks[i], w)
+        return
+    }
     for i in 0..SECTIONS.len() {
         let open = s.desk.folds[i]
         v.row(SECTIONS[i], ui.Box { h: pt(40.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0), style: ring(mut v, v.scope_id().child(SECTIONS[i])) }) { mut v =>
@@ -575,7 +585,10 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                     CURVE_SECTION => curve(s, mut v, w)
                     MIXER_SECTION => mixer(s, mut v, w)
                     GRADING_SECTION => grading(s, mut v, w)
-                    6 => for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
+                    6 => {
+                        for ix in NEAR_LIGHT..=SOFTNESS { adjust(s, mut v, ix, w) }
+                        depth_mask(s, mut v)
+                    }
                     7 => for ix in [FOG, CLOUD, CLOUD_HEIGHT, FOG_START] { adjust(s, mut v, ix, w) }
                     8 => lamp(s, mut v, w)
                     9 => rays(s, mut v, w)
@@ -638,7 +651,7 @@ priv fn rays(s: State, mut v: ui.View<Msg>, w: f32) {
     hint(mut v, if placed { "Drag the ring on the photo to move the light." } else { "The rays come from the photo’s own light. Drag the ring to move it." })
 }
 
-priv fn hint(mut v: ui.View<Msg>, text: str) {
+fn hint(mut v: ui.View<Msg>, text: str) {
     v.spacer("gap", .Fill, pt(8.0))
     v.text("hint", text, v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, ui.FACE_REGULAR) } }))
 }

@@ -91,7 +91,10 @@ priv fn at_screen(to: Screen) -> State {
 test "every control has a name" {
     let open = at_screen(.Edit)
     open.desk.folds = [true; 12]
-    let all: Vec<State> = [State { access: .NotAsked }, State { access: .Denied }, some_photos(30), at_screen(.Presets), move open]
+    let masked = at_screen(.Edit)
+    masked.desk.edit.masks = [Mask { id: 1, ..Mask.new(.Light) }]
+    masked.desk.masking.at = 1
+    let all: Vec<State> = [State { access: .NotAsked }, State { access: .Denied }, some_photos(30), at_screen(.Presets), move open, move masked]
     let bad = ""
     for s in move all {
         let k = Keys.new(move s)
@@ -107,7 +110,9 @@ test "Tab reaches the whole Edit panel, scrolling it along" {
     s.desk.folds = [true; 12]
     s.desk.folds[11] = false
     let k = Keys.new(move s)
-    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue luminance, button", "Shadows color wheel", "Shadow luminance, button", "Lamp depth, button", "Rays shadows, button", "Grain, button", "Bloom, button", "Halation, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
+    let missed = ""
+    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue luminance, button", "Shadows color wheel", "Shadow luminance, button", "Lamp depth, button", "Rays shadows, button", "Grain, button", "Bloom, button", "Halation, button", "History, button", "Save as preset", "Library, button", "Light, button"] { if !k.to(name) { missed = name.clone() } }
+    assert missed == ""
 }
 
 test "Return on a photo selects it, and E opens it" {
@@ -220,6 +225,15 @@ test "in the smallest window the export dialog scrolls to what has the keyboard"
         assert k.w.rect_of(choices) is .Some(area) && k.w.rect_of(k.w.focused()) is .Some(it) && it.y >= area.y && it.y + it.h <= area.y + area.h
     }
     assert k.w.scroll_of(choices) > 0.0
+}
+
+test "the list of shortcuts leaves room for Done in the smallest window" {
+    let s = some_photos(3)
+    s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
+    s.dialog = .Keys
+    let k = Keys.new(move s)
+    assert k.to("Done, button")
+    assert k.w.rect_of(k.w.focused()) is .Some(it) && it.y > 0.0 && it.y + it.h <= WINDOW_MIN_H
 }
 
 test "the curve and the crop by keyboard" {

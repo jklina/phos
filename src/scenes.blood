@@ -136,6 +136,63 @@ fn stage_spot(mut s: State, scene: str) {
     for kind in [ui.DragKind.Start, ui.DragKind.End] { step(mut s, .Drag { kind, x, y, from_x: x, from_y: y, w: see.w, h: see.h }) }
 }
 
+/// Masks, once the photo is there: "editmaskmenu" is the list of kinds, "editmaskarm" waits for a drag, "editmasklinear",
+/// "editmaskradial", "editmaskdepth", "editmaskcolor" and "editmaskbright" have that one chosen, the last three with where
+/// it acts, and "editmasks" has four and the whole photo chosen.
+fn stage_masks(mut s: State, scene: str) {
+    let see = s.stage().see
+    s.desk.folds = [true, false, false, false, false, false, false, false, false, false, false, false]
+    if scene == "editmaskmenu" {
+        s.menu = .Mask
+        return
+    }
+    if scene == "editmaskarm" {
+        step(mut s, .Mask { do: .Add { kind: .Linear } })
+        return
+    }
+    let all = scene == "editmasks"
+    if all || scene == "editmasklinear" {
+        step(mut s, .Mask { do: .Add { kind: .Linear } })
+        mask_drag(mut s, see.w * 0.47, see.h * 0.16, see.w * 0.53, see.h * 0.5)
+        step(mut s, .Mask { do: .Name { text: "Sky" } })
+        for (ix, to) in [(0u64, -0.8f64), (2u64, -60.0f64), (5u64, 18.0f64)] { step(mut s, .Mask { do: .Slide { dial: .Set { ix }, to, last: true } }) }
+    }
+    if all || scene == "editmaskradial" {
+        step(mut s, .Mask { do: .Add { kind: .Radial } })
+        mask_drag(mut s, see.w * 0.4, see.h * 0.6, see.w * 0.6, see.h * 0.75)
+        for (ix, to) in [(0u64, 0.9f64), (4u64, 30.0f64)] { step(mut s, .Mask { do: .Slide { dial: .Set { ix }, to, last: true } }) }
+    }
+    for (kind, name) in [(MaskKind.Depth, "editmaskdepth"), (.Color, "editmaskcolor"), (.Light, "editmaskbright")] {
+        if scene == name || (all && !(kind is .Light)) { step(mut s, .Mask { do: .Add { kind } }) }
+        if scene == name && !(kind is .Depth) { mask_drag(mut s, see.w * 0.5, see.h * 0.2, see.w * 0.5, see.h * 0.2) }
+    }
+    if scene == "editmaskbrush" || scene == "editmaskpaint" {
+        step(mut s, .Mask { do: .Add { kind: .Brush } })
+        step(mut s, .Brush { to: 70.0 })
+        // The sunlit mountain, and a bite out of it.
+        brush_along(mut s, [(0.33, 0.3), (0.42, 0.24), (0.52, 0.2), (0.6, 0.13), (0.68, 0.19), (0.78, 0.21), (0.84, 0.2)], ui.Size { w: see.w, h: see.h })
+        brush_along(mut s, [(0.5, 0.27), (0.62, 0.22), (0.72, 0.25)], ui.Size { w: see.w, h: see.h })
+        step(mut s, .Mask { do: .Erase { on: true } })
+        brush_along(mut s, [(0.44, 0.13), (0.52, 0.09)], ui.Size { w: see.w, h: see.h })
+        if scene == "editmaskpaint" { for (ix, to) in [(0u64, 0.7f64), (5u64, 30.0f64)] { step(mut s, .Mask { do: .Slide { dial: .Set { ix }, to, last: true } }) } }
+    }
+    if all { step(mut s, .Mask { do: .Pick { id: 0 } }) }
+}
+
+/// Brushes through places of what is in view.
+priv fn brush_along(mut s: State, way: [(f32, f32)], see: ui.Size) {
+    let (x0, y0) = (way[0].0 * see.w, way[0].1 * see.h)
+    step(mut s, .Drag { kind: .Start, x: x0, y: y0, from_x: x0, from_y: y0, w: see.w, h: see.h })
+    for (x, y) in way[1..] { step(mut s, .Drag { kind: .Move, x: x * see.w, y: y * see.h, from_x: x0, from_y: y0, w: see.w, h: see.h }) }
+    let (x, y) = way[way.len() - 1]
+    step(mut s, .Drag { kind: .End, x: x * see.w, y: y * see.h, from_x: x0, from_y: y0, w: see.w, h: see.h })
+}
+
+priv fn mask_drag(mut s: State, from_x: f32, from_y: f32, x: f32, y: f32) {
+    step(mut s, .Drag { kind: .Start, x: from_x, y: from_y, from_x, from_y, w: 1.0, h: 1.0 })
+    for kind in [ui.DragKind.Move, .End] { step(mut s, .Drag { kind, x, y, from_x, from_y, w: 1.0, h: 1.0 }) }
+}
+
 /// Curves, mixer and grading in use: "editcurve", "editmixer" with its sliders, "editmixergraph", "editgrading", and
 /// "editmarks" with the three sections closed.
 fn stage_color(mut s: State, scene: str) {
@@ -166,7 +223,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     s.only(s.shown[16])
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     on(mut s, .Go { to: .Edit }, mut cmds)
-    if scene == "edit" || scene == "editagain" || scene.starts_with("editspot") {
+    if scene == "edit" || scene == "editagain" || scene.starts_with("editspot") || scene.starts_with("editmask") {
         if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, false, false] }
         return
     }
@@ -446,7 +503,7 @@ fn stage_pets(mut s: State, scene: str) needs { Native } {
 }
 
 /// Scenes that wait for a model or a camera, by how they begin.
-priv const SLOW: [str; 14] = ["twins", "similar", "screenshots", "camera", "pe", "event", "editdepth", "editrepair", "editfog", "editcloud", "editrays", "editlamp", "editlean", "editspot"]
+priv const SLOW: [str; 15] = ["twins", "similar", "screenshots", "camera", "pe", "event", "editdepth", "editrepair", "editfog", "editcloud", "editrays", "editlamp", "editlean", "editspot", "editmask"]
 
 /// How many frames to draw before the picture is taken.
 fn scene_wait(scene: str) -> u64 { if (SLOW.any { x => scene.starts_with(x) }) { 480 } else { 90 } }
@@ -454,6 +511,7 @@ fn scene_wait(scene: str) -> u64 { if (SLOW.any { x => scene.starts_with(x) }) {
 /// Whether a model, or the files in the export dialog, are done.
 fn scene_ready(s: State, scene: str) -> bool {
     if scene == "editrepairstep" { return s.desk.steps_done > 0 }
+    if scene.starts_with("editmask") { return s.desk.masking.depth == DEPTH_READY && (s.mask_ix() is .None || !s.desk.masking.spread.is_empty()) }
     if s.dialog is .Export && !s.out.running { return s.out.proof.done || s.out.proof.failed != 0 }
     s.desk.fixing == 0
 }

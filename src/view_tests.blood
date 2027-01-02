@@ -236,7 +236,7 @@ test "dragging a slider in Edit changes the photo in one undoable step" {
     let r = edit_rig()
     // Contrast: the second slider of the panel.
     let left = WINDOW_W - PANEL_W + 16.0
-    let y = TOP_H + HIST_H + 40.0 + 52.0 + 40.0
+    let y = TOP_H + HIST_H + WHAT_H + 40.0 + 52.0 + 40.0
     let mid = left + 140.0
     r.send(.Down { x: mid, y })
     r.send(.Move { x: mid + 30.0, y })
@@ -283,7 +283,7 @@ test "W chooses a spot by clicking the photo, Esc and the button end it, and J m
     r.s.fold(1)
     r.key(.Char { ch: 'j' }, ui.Mods {})
     r.key(.Char { ch: 'j' }, ui.Mods {})
-    r.click(WINDOW_W - 50.0, TOP_H + HIST_H + 40.0 + 40.0 + 16.0)
+    r.click(WINDOW_W - 50.0, TOP_H + HIST_H + WHAT_H + 40.0 + 40.0 + 16.0)
     assert !r.s.picking()
     r.key(.Char { ch: 'j' }, ui.Mods {})
     assert r.s.desk.marks && r.s.marking()
@@ -295,7 +295,7 @@ priv fn section_rig(i: u64) -> (Rig, f32, f32) {
     r.s.fold(i)
     // Any message draws it anew.
     for _ in 0..2 { r.key(.Char { ch: 'j' }, ui.Mods {}) }
-    (r, WINDOW_W - PANEL_W + 16.0, TOP_H + HIST_H + 40.0 * (i + 1).to_f32() + i.to_f32())  // a line between two sections
+    (r, WINDOW_W - PANEL_W + 16.0, TOP_H + HIST_H + WHAT_H + 40.0 * (i + 1).to_f32() + i.to_f32())  // a line between two sections
 }
 
 /// So much later that the next click isn't a double-click.
@@ -305,7 +305,7 @@ test "a click on a heading closes the section that was open" {
     let (r, x, top) = section_rig(CURVE_SECTION)
     r.click(x + 40.0, top - 100.0)
     assert r.s.desk.folds[1] && !r.s.desk.folds[CURVE_SECTION]
-    r.click(x + 40.0, TOP_H + HIST_H + 60.0)
+    r.click(x + 40.0, TOP_H + HIST_H + WHAT_H + 60.0)
     assert !r.s.desk.folds.to_vec().contains(true)
 }
 
@@ -328,6 +328,59 @@ test "the mixer's graph by mouse: a click chooses, a drag is one step, a double-
     r.click(green, y - 30.0)
     r.click(green, y - 30.0)
     assert r.s.desk.edit.is_plain() && r.s.desk.steps.len() == 3
+}
+
+test "a mask by key and mouse: drawn on the photo, shown, inverted, hidden and deleted" {
+    let r = edit_rig()
+    let _ = r.s.set_image(r.s.desk.key, 9, false)
+    let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
+    r.show()
+    let key = r.s.desk.key
+    r.key(.Char { ch: 'm' }, ui.Mods {})
+    // D is Presets otherwise, and O nothing.
+    r.key(.Char { ch: 'o' }, ui.Mods {})
+    assert r.s.menu is .None && r.s.desk.masking.arm is .Some(.Radial)
+    r.send(.Down { x, y })
+    r.send(.Move { x: x + 60.0, y: y + 50.0 })
+    r.send(.Up { x: x + 60.0, y: y + 50.0 })
+    assert r.s.desk.edit.masks.len() == 1 && r.s.mask_ix() is .Some(_) && r.s.desk.steps.len() == 2
+    for ch in [115u32, 110, 104] { r.key(.Char { ch }, ui.Mods {}) }  // S, N, H
+    assert r.s.desk.masking.show && r.s.desk.edit.masks[0].inverted && !r.s.desk.edit.masks[0].on
+    let was = r.s.desk.edit.masks[0].x
+    r.key(.Right, ui.Mods {})
+    assert r.s.desk.edit.masks[0].x > was && r.s.desk.key == key
+    r.key(.Char { ch: '1' }, ui.Mods { opt: true })
+    assert r.s.mask_ix() is .None && r.s.mark(key).rating == 0
+    // Its tile is the second one.
+    r.click(WINDOW_W - PANEL_W + 16.0 + 61.0 + 12.0 + 30.0, TOP_H + HIST_H + 48.0 + 20.0)
+    assert r.s.mask_ix() is .Some(_)
+    r.key(.Escape, ui.Mods {})
+    assert r.s.mask_ix() is .None && r.s.desk.key == key
+    r.key(.Char { ch: '2' }, ui.Mods { opt: true })
+    r.key(.Backspace, ui.Mods {})
+    assert r.s.desk.edit.masks.is_empty() && r.s.desk.key == key
+}
+
+test "a brush mask by key and mouse: the ring follows the pointer, and B erases" {
+    let r = edit_rig()
+    let _ = r.s.set_image(r.s.desk.key, 9, false)
+    let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
+    r.show()
+    for ch in [109u32, 98] { r.key(.Char { ch }, ui.Mods {}) }  // M, B
+    assert r.s.mask_paints() && r.s.desk.steps.len() == 2
+    r.send(.Move { x, y })
+    assert r.s.desk.hover is .Some(_)
+    let size = r.s.desk.brush
+    r.key(.Char { ch: ']' }, ui.Mods {})
+    assert r.s.desk.brush > size
+    for erase in [false, true] {
+        if erase { r.key(.Char { ch: 'b' }, ui.Mods {}) }
+        r.send(.Down { x, y })
+        r.send(.Move { x: x + 60.0, y: y + 20.0 })
+        r.send(.Up { x: x + 60.0, y: y + 20.0 })
+    }
+    let line = r.s.desk.edit.masks[0].line.clone()
+    assert r.s.desk.steps.len() == 4 && line[3] == 0.0 && line[line.len() - 1] == GOES_ON + ERASES
 }
 
 test "a wheel by mouse: a drag is one step, the handle doesn't jump, and a double-click resets it" {
@@ -354,7 +407,7 @@ test "a wheel by mouse: a drag is one step, the handle doesn't jump, and a doubl
 
 test "typing in a number field, then clicking elsewhere, is one step" {
     let r = edit_rig()
-    let y = TOP_H + HIST_H + 40.0 + 52.0 + 16.0
+    let y = TOP_H + HIST_H + WHAT_H + 40.0 + 52.0 + 16.0
     r.click(WINDOW_W - 36.0, y)
     r.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
     r.send(.Commit { text: "25" })
