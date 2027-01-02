@@ -139,9 +139,9 @@ test "both are kept between runs" {
         let d = Disk { path: "${std.r#test.TempDir.path(tmp)}/x.sqlite" }
         let s = State {}
         d.load(mut s)
-        assert s.out.frame == Frame {} && s.out.stamp == Stamp {}
-        s.out.frame = Frame { on: true, shape: 4, width: 3, ink: .Own, own: 0x102030 }
-        s.out.stamp = Stamp { on: true, text: "© Zoë", file: "/a/logo.png", x: 0.5 }
+        assert s.want.frame == Frame {} && s.want.stamp == Stamp {}
+        s.want.frame = Frame { on: true, shape: 4, width: 3, ink: .Own, own: 0x102030 }
+        s.want.stamp = Stamp { on: true, text: "© Zoë", file: "/a/logo.png", x: 0.5 }
         d.save(mut s, .SavePrefs)
         let path = d.path.clone()
         d.close()
@@ -149,7 +149,7 @@ test "both are kept between runs" {
         let again = Disk { path }
         again.load(mut next)
         again.close()
-        assert next.out.frame == s.out.frame && next.out.stamp == s.out.stamp && next.out.own.rgb() == 0x102030
+        assert next.want.frame == s.want.frame && next.want.stamp == s.want.stamp && next.want.own.rgb() == 0x102030
     }
 }
 
@@ -178,22 +178,22 @@ priv fn hears(mut s: State, what: u64, n: u64) { s.apply(NativeEvent { kind: EV_
 
 test "a tick keeps the settings, and changing one turns it on" {
     let s = framing(1)
-    assert !s.out.frame.on && s.new_size() == (4000u32, 2446u32)
-    out(mut s, .Frame { to: Frame { width: 10, ink: .Black, ..s.out.frame } })
-    assert s.out.frame.on && s.out.proof.fit && s.todo == [Todo.ProofMake] && s.new_size() == s.full_size() && s.new_size().0 == s.new_size().1
+    assert !s.want.frame.on && s.new_size() == (4000u32, 2446u32)
+    out(mut s, .Frame { to: Frame { width: 10, ink: .Black, ..s.want.frame } })
+    assert s.want.frame.on && s.out.proof.fit && s.todo == [Todo.ProofMake] && s.new_size() == s.full_size() && s.new_size().0 == s.new_size().1
     out(mut s, .FrameOn)
-    assert !s.out.frame.on && s.out.frame.width == 10 && s.new_size() == (4000u32, 2446u32)
+    assert !s.want.frame.on && s.want.frame.width == 10 && s.new_size() == (4000u32, 2446u32)
     out(mut s, .FrameOn)
-    assert s.out.frame == Frame { on: true, width: 10, ink: .Black }
+    assert s.want.frame == Frame { on: true, width: 10, ink: .Black }
     // The watermark starts with what the copyright says.
-    s.out.copyright = "© 2027 Zoë "
+    s.want.copyright = "© 2027 Zoë "
     out(mut s, .StampOn)
-    assert s.out.stamp.on && s.out.stamp.what() == "© 2027 Zoë"
-    out(mut s, .Stamp { to: Stamp { text: "Mine", ..s.out.stamp.clone() } })
-    out(mut s, .Stamp { to: Stamp { text: std.text.repeat("x", 201), ..s.out.stamp.clone() } })
-    assert s.out.stamp.text == "Mine"
+    assert s.want.stamp.on && s.want.stamp.what() == "© 2027 Zoë"
+    out(mut s, .Stamp { to: Stamp { text: "Mine", ..s.want.stamp.clone() } })
+    out(mut s, .Stamp { to: Stamp { text: std.text.repeat("x", 201), ..s.want.stamp.clone() } })
+    assert s.want.stamp.text == "Mine"
     out(mut s, .StampOn)
-    assert s.out.stamp.what().is_empty() && s.out.stamp.text == "Mine"
+    assert s.want.stamp.what().is_empty() && s.want.stamp.text == "Mine"
     // What is off changes nothing about the files.
     let turn = s.out.proof.turn
     out(mut s, .Fold { ix: OUT_STAMP })
@@ -201,25 +201,25 @@ test "a tick keeps the settings, and changing one turns it on" {
     // Both go along, and are there the next time.
     out(mut s, .StampOn)
     s.begin_export("/tmp", "lake")
-    assert s.out.running && s.out.frame.on && s.out.stamp.text == "Mine" && s.todo.contains(Todo.SavePrefs)
+    assert s.out.running && s.want.frame.on && s.want.stamp.text == "Mine" && s.todo.contains(Todo.SavePrefs)
     out(mut s, .Stop)
     out(mut s, .Ask)
-    assert s.out.frame.width == 10 && s.out.stamp.on && s.out.proof.fit && s.out.open == OUT_STAMP
+    assert s.want.frame.width == 10 && s.want.stamp.on && s.out.proof.fit && s.want.open == OUT_STAMP
 }
 
 test "several photos share a width once their frames have one shape, and a long edge otherwise" {
     let s = framing(3)
     out(mut s, .Size { to: .Long { px: 1080 } })
-    out(mut s, .Frame { to: Frame { shape: 2, ..s.out.frame } })
-    assert s.out.span == .Wide { px: 1080 } && !s.by_long()
+    out(mut s, .Frame { to: Frame { shape: 2, ..s.want.frame } })
+    assert s.want.span == .Wide { px: 1080 } && !s.by_long()
     for i in 0u64..3 { assert (s.sizes_of(i).1.w, s.sizes_of(i).1.h) == (1080u32, 1350u32) }
     out(mut s, .Type { wide: false, text: "1000" })
-    assert s.out.span == .High { px: 1000 } && (s.sizes_of(1).1.w, s.sizes_of(1).1.h) == (800u32, 1000u32)
-    out(mut s, .Frame { to: Frame { shape: AS_PHOTO, ..s.out.frame } })
-    assert s.out.span == .Long { px: 1000 } && s.sizes_of(1).1.w == 1000
+    assert s.want.span == .High { px: 1000 } && (s.sizes_of(1).1.w, s.sizes_of(1).1.h) == (800u32, 1000u32)
+    out(mut s, .Frame { to: Frame { shape: AS_PHOTO, ..s.want.frame } })
+    assert s.want.span == .Long { px: 1000 } && s.sizes_of(1).1.w == 1000
     // The estimate goes by the photos in the files, as frames take next to nothing.
     out(mut s, .Size { to: .Own })
-    let l = s.out.laid(s.own_size())
+    let l = s.want.laid(s.own_size())
     hears(mut s, PROOF_DRAWN, l.w.to_u64() | (l.h.to_u64() << 16))
     hears(mut s, JPEG, 1_000_000)
     let one = 4000.0f64 * 2446.0
@@ -239,7 +239,7 @@ test "another photo of several can be looked at" {
     assert s.strip().1 == 30
     // Only the strip's own photos are asked for their colors, and once.
     assert !s.needs_colors(s.out.keys[29])
-    out(mut s, .Frame { to: Frame { ink: .Photo { role: 2 }, ..s.out.frame } })
+    out(mut s, .Frame { to: Frame { ink: .Photo { role: 2 }, ..s.want.frame } })
     assert s.needs_colors(s.out.keys[29]) && !s.needs_colors(s.out.keys[0]) && s.frame_rgb(s.out.keys[29]) is .None
     s.out.colors.insert(s.out.keys[29], [1, 2, 3, 4, 5])
     assert !s.needs_colors(s.out.keys[29]) && s.frame_rgb(s.out.keys[29]) == .Some(3u32)
@@ -247,7 +247,7 @@ test "another photo of several can be looked at" {
 
 test "a frame in a photo's own color asks for the colors again when the dialog opens" {
     let s = framing(3)
-    out(mut s, .Frame { to: Frame { ink: .Photo { role: 2 }, ..s.out.frame } })
+    out(mut s, .Frame { to: Frame { ink: .Photo { role: 2 }, ..s.want.frame } })
     s.dialog = .None
     for k in s.out.keys { s.pool.items.insert(k, Thumb { asked: 300 }) }
     out(mut s, .Ask)
@@ -257,7 +257,7 @@ test "a frame in a photo's own color asks for the colors again when the dialog o
 
 test "the watermark is dragged along with the pointer, holds on to the edges, and goes by arrow keys" {
     let s = framing(1)
-    out(mut s, .Stamp { to: Stamp { text: "Mine", ..s.out.stamp.clone() } })
+    out(mut s, .Stamp { to: Stamp { text: "Mine", ..s.want.stamp.clone() } })
     hears(mut s, PROOF_STAMP, 400 | (100u64 << 16))
     hears(mut s, PROOF_DRAWN, 4000 | (2446u64 << 16))
     let .Some(at) = s.proof_stamp() else { assert false
@@ -273,17 +273,17 @@ test "the watermark is dragged along with the pointer, holds on to the edges, an
     assert std.f32.abs(at.x - now.x - 100.0) < 1.0 && std.f32.abs(at.y - now.y - 50.0) < 1.0
     // From where it was taken, not from the last place.
     out(mut s, .DragStamp { dx: -3.0, dy: -9000.0 })
-    assert s.out.stamp.x == 1.0 && s.out.stamp.y == 0.0
+    assert s.want.stamp.x == 1.0 && s.want.stamp.y == 0.0
     out(mut s, .DropStamp)
     out(mut s, .DragStamp { dx: -300.0, dy: 0.0 })
-    assert s.out.stamp.x == 1.0
+    assert s.want.stamp.x == 1.0
     out(mut s, .NudgeStamp { dx: -10.0, dy: -10.0 })
-    assert std.f64.abs(s.out.stamp.x - (1.0 - 10.0 / (4000.0 - 146.0 - 400.0))) < 0.0001 && s.out.stamp.y == 0.0
+    assert std.f64.abs(s.want.stamp.x - (1.0 - 10.0 / (4000.0 - 146.0 - 400.0))) < 0.0001 && s.want.stamp.y == 0.0
 }
 
 test "a picture that can't be read stops the export until another is chosen or the watermark is off" {
     let s = framing(1)
-    out(mut s, .Stamp { to: Stamp { picture: true, ..s.out.stamp.clone() } })
+    out(mut s, .Stamp { to: Stamp { picture: true, ..s.want.stamp.clone() } })
     assert part_sum(s, OUT_STAMP) == "No picture"
     s.stamp_chosen("/gone/logo.png")
     assert part_sum(s, OUT_STAMP) == "logo.png" && s.todo == [Todo.ProofMake]
@@ -307,12 +307,11 @@ priv fn in_frame(run: u32, dir: str, name: str, px: [u8], own: (u32, u32), f: Fr
     let l = laid(own, f, span, most_pixels(format.kind.to_u64()))
     let image = Native.image_put(px, own.0, own.1)
     let e = Edit.new()
-    Native.export_finish(finish_for(l, f, m), std.bytes.of_str(m.what()))
-    Native.export_save(run, image, e.recipe(e.geometry(own.0, own.1, false), 0), e.curves(), l.pw, l.ph, std.bytes.of_str(dir), std.bytes.of_str(name), format)
-    Native.export_finish(Finish {}, [])
+    Native.export_save(run, image, e.recipe(e.geometry(own.0, own.1, false), 0), e.curves(), l.pw, l.ph, std.bytes.of_str(dir), std.bytes.of_str(name), format,
+        finish_for(l, f, m), std.bytes.of_str(m.what()), [], 0)
     let ev = wait_for(run)
     if ev.kind != EV_EXPORT_SAVED { return (l, []) }
-    (l, opened("$dir/$name.${Outbox { format: format.kind.to_u64() }.ext()}", l.w, l.h))
+    (l, opened("$dir/$name.${Wanted { format: format.kind.to_u64() }.ext()}", l.w, l.h))
 }
 
 priv fn opened(path: str, w: u32, h: u32) -> Vec<u8> needs { Native } {
@@ -451,7 +450,7 @@ test "a picture as the watermark, and files that aren't one" {
         std.sys.Fs.write("$dir/heavy.png", Vec.filled<u8>(20 * 1_048_576 + 1, 0))?
         let wide = Native.image_put(flat(1, 2, 3, 13_000, 2), 13_000, 2)
         let e = Edit.new()
-        Native.export_save(run, wide, e.recipe(e.geometry(13_000, 2, false), 0), e.curves(), 13_000, 2, std.bytes.of_str(dir), std.bytes.of_str("wide"), png)
+        save_bare(run, wide, e.recipe(e.geometry(13_000, 2, false), 0), e.curves(), 13_000, 2, dir, "wide", png)
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let image = Native.image_put(px, 600, 400)
         let recipe = e.recipe(e.geometry(600, 400, false), 0)
@@ -460,9 +459,9 @@ test "a picture as the watermark, and files that aren't one" {
             turn += 1
             let bad = Stamp { file: "$dir/$name", ..m.clone() }
             let l = laid((600, 400), Frame {}, .Own, 16_384)
-            Native.export_finish(finish_for(l, Frame {}, bad), std.bytes.of_str(bad.file))
+            let finish = finish_for(l, Frame {}, bad)
             // The preview says what is wrong, and shows the photo all the same.
-            Native.export_try(run, turn, image, recipe, e.curves(), 600, 400, png)
+            Native.export_try(run, turn, image, recipe, e.curves(), 600, 400, png, finish, std.bytes.of_str(bad.file))
             let got = next_proof(run)
             while got.0 >= PROOF_COLOR && got.0 < PROOF_STAMP { got = next_proof(run) }
             assert if why == 0 { got.0 == PROOF_STAMP && got.1 == 120 | (40u64 << 16) } else { got.0 == PROOF_NO_STAMP && got.1 == why }
@@ -472,7 +471,7 @@ test "a picture as the watermark, and files that aren't one" {
             }
             // A file isn't saved without it.
             let copy = Native.image_put(px, 600, 400)
-            Native.export_save(run, copy, recipe, e.curves(), 600, 400, std.bytes.of_str(dir), std.bytes.of_str("n$turn"), png)
+            Native.export_save(run, copy, recipe, e.curves(), 600, 400, std.bytes.of_str(dir), std.bytes.of_str("n$turn"), png, finish, std.bytes.of_str(bad.file), [], 0)
             let ev = wait_for(run)
             if why == 0 { assert ev.kind == EV_EXPORT_SAVED } else { assert ev.kind == EV_EXPORT_FAILED && ev.total == 8 && !std.sys.Fs.exists("$dir/n$turn.png")? }
         }
@@ -497,8 +496,7 @@ test "the preview shows the file with its frame, and colors it again without dra
         for (i, ink) in [(0u32, FrameInk.White), (1, .Photo { role: 3 }), (2, .Black)] {
             let f = Frame { on: true, ink }
             let l = laid((300, 200), f, .Own, 16_384)
-            Native.export_finish(finish_for(l, f, Stamp {}), [])
-            Native.export_try(run, i + 1, image, e.recipe(e.geometry(300, 200, false), 0), e.curves(), l.pw, l.ph, FileFormat { kind: 1 })
+            Native.export_try(run, i + 1, image, e.recipe(e.geometry(300, 200, false), 0), e.curves(), l.pw, l.ph, FileFormat { kind: 1 }, finish_for(l, f, Stamp {}), [])
             let got = next_proof(run)
             while got.0 >= PROOF_COLOR {
                 if got.0 < PROOF_STAMP { colors += 1 }
@@ -519,7 +517,6 @@ test "the preview shows the file with its frame, and colors it again without dra
         }
         // Once, with the photo.
         assert colors == 5
-        Native.export_finish(Finish {}, [])
         Native.image_drop(image)
         Native.export_stop(1)
     }
@@ -538,9 +535,8 @@ test "in an HDR file the photo shines, its frame and watermark don't" {
         let m = Stamp { on: true, text: "█████", x: 1.0, y: 0.5, size: 20, strength: 100 }
         let l = laid((384, 256), f, .Own, 16_384)
         let image = Native.image_file(std.bytes.of_str("fixtures/raw/steps.dng"), 4096, 0)
-        Native.export_finish(finish_for(l, f, m), std.bytes.of_str(m.text))
-        Native.export_save(run, image, e.recipe(e.geometry(384, 256, false), 0), e.curves(), l.pw, l.ph, std.bytes.of_str(dir), std.bytes.of_str("hdr"), FileFormat { hdr: 1, quality: 1.0 })
-        Native.export_finish(Finish {}, [])
+        Native.export_save(run, image, e.recipe(e.geometry(384, 256, false), 0), e.curves(), l.pw, l.ph, std.bytes.of_str(dir), std.bytes.of_str("hdr"), FileFormat { hdr: 1, quality: 1.0 },
+            finish_for(l, f, m), std.bytes.of_str(m.text), [], 0)
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("$dir/hdr.jpg"), 4096, 0)
         assert back != 0 && Native.image_hdr(back) == 1

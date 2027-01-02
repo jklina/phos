@@ -25,7 +25,7 @@ fn card_style(mut v: ui.View<Msg>, id: ui.Id, on: bool) -> ui.StyleId {
 }
 
 fn frame_part(s: State, mut v: ui.View<Msg>) {
-    let f = s.out.frame
+    let f = s.want.frame
     let w = (INSIDE - 24.0) / 5.0
     v.row("shapes", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
         for i in 0..FRAME_SHAPES.len() {
@@ -93,7 +93,7 @@ fn swatch(mut v: ui.View<Msg>, key: str, label: str, color: Option<u32>, on: boo
 
 /// A color of the user's own, by three sliders or as a code.
 priv fn own_color(s: State, mut v: ui.View<Msg>) {
-    let c = s.out.own
+    let c = s.want.own
     let w = INSIDE - 84.0
     let rows: Vec<(str, f64, f32, Vec<u32>)> = [
         ("Hue", c.h, 359.0, [0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000])
@@ -110,7 +110,7 @@ priv fn own_color(s: State, mut v: ui.View<Msg>) {
     v.row("code", ui.Box { h: pt(30.0), align: .Center }) { mut v =>
         v.row("label", ui.Box { w: pt(84.0), h: .Fill, align: .Center }) { mut v => words(mut v, "Color code", 13.0, ui.FACE_REGULAR, TEXT) }
         let st = field_style(mut v, v.scope_id().child("field"))
-        v.field("field", "Color code, such as #c9b79c", s.out.own_text ?? "#${hex(s.out.frame.own)}", ui.FieldSpec { w: pt(96.0), h: pt(30.0), style: st }) { move text => send_out(.OwnType { text }) }
+        v.field("field", "Color code, such as #c9b79c", s.out.own_text ?? "#${hex(s.want.frame.own)}", ui.FieldSpec { w: pt(96.0), h: pt(30.0), style: st }) { move text => send_out(.OwnType { text }) }
         v.on_input_masked(ui.InputMask.of(.Blur)) { move ev => if ev.kind is .Blur { .Send(send_out(.OwnTyped)) } else { .Pass } }
     }
 }
@@ -118,7 +118,7 @@ priv fn own_color(s: State, mut v: ui.View<Msg>) {
 priv const PLACES: [str; 9] = ["Top left", "Top center", "Top right", "Middle left", "Middle center", "Middle right", "Bottom left", "Bottom center", "Bottom right"]
 
 fn stamp_part(s: State, mut v: ui.View<Msg>) {
-    let m = s.out.stamp.clone()
+    let m = s.want.stamp.clone()
     v.row("kind", ui.Box { h: pt(30.0), gap: 2.0, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 8.0 }) }) { mut v =>
         for (key, label, picture) in [("text", "Text", false), ("image", "Image", true)] {
             button(mut v, key, label, ButtonLook { fill: true, plain: m.picture != picture, lit: m.picture == picture, h: 26.0 }, send_out(.Stamp { to: Stamp { picture, ..m.clone() } }))
@@ -206,9 +206,9 @@ fn strip(s: State, mut v: ui.View<Msg>) {
                 v.on_key(.Right, ui.Mods {}, send_out(.Look { ix: i + 1 }))
                 let around = v.style(ui.Style { border_w: 2.0, border: .Some(if on { rgb(ACCENT) } else { ui.Color.clear() }), radius: 5.0 })
                 v.col("around", ui.Box { align: .Center, justify: .Center, style: around, ..fixed(box.w + 8.0, box.h + 8.0) }) { mut v =>
-                    let bg = if s.out.frame.on { s.frame_rgb(key) ?? PANEL } else { PANEL }
+                    let bg = if s.want.frame.on { s.frame_rgb(key) ?? PANEL } else { PANEL }
                     v.col("file", ui.Box { align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(bg)), radius: 2.0, clip_children: true }), ..fixed(box.w, box.h) }) { mut v =>
-                        picture(s, mut v, key, if s.out.frame.on { l.pw.to_f32() * k } else { box.w }, if s.out.frame.on { l.ph.to_f32() * k } else { box.h })
+                        picture(s, mut v, key, if s.want.frame.on { l.pw.to_f32() * k } else { box.w }, if s.want.frame.on { l.ph.to_f32() * k } else { box.h })
                     }
                 }
             }

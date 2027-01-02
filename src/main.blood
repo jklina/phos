@@ -297,12 +297,12 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     s.pasting = groups_from(st.pref("paste")?)
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
-    s.out.dir = st.pref("export_dir")?
-    s.out.hdr = st.pref("export_hdr")? != "off"
-    s.out.copyright = st.pref("export_copyright")?
-    s.out.frame = frame_from(st.pref("export_frame")?)
-    s.out.own = hue_from(s.out.frame.own)
-    s.out.stamp = stamp_from(st.pref("export_mark")?, st.pref("export_mark_text")?, st.pref("export_mark_file")?)
+    s.want.dir = st.pref("export_dir")?
+    s.want.hdr = st.pref("export_hdr")? != "off"
+    s.want.copyright = st.pref("export_copyright")?
+    s.want.frame = frame_from(st.pref("export_frame")?)
+    s.want.own = hue_from(s.want.frame.own)
+    s.want.stamp = stamp_from(st.pref("export_mark")?, st.pref("export_mark_text")?, st.pref("export_mark_file")?)
     let w = std.num.parse_u32(st.pref("window_w")?) ?? WINDOW_W.to_u32()
     let h = std.num.parse_u32(st.pref("window_h")?) ?? WINDOW_H.to_u32()
     s.win = ui.Size { w: std.num.max(w.to_f32(), WINDOW_MIN_W), h: std.num.max(h.to_f32(), WINDOW_MIN_H) }
@@ -378,13 +378,13 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
         .SavePrefs => {
             st.set_pref("thumb", "${s.target.to_u32()}")?
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
-            st.set_pref("export_dir", s.out.dir)?
-            st.set_pref("export_hdr", if s.out.hdr { "" } else { "off" })?
-            st.set_pref("export_copyright", s.out.copyright)?
-            st.set_pref("export_frame", s.out.frame.to_text())?
-            st.set_pref("export_mark", s.out.stamp.to_text())?
-            st.set_pref("export_mark_text", s.out.stamp.text)?
-            st.set_pref("export_mark_file", s.out.stamp.file)?
+            st.set_pref("export_dir", s.want.dir)?
+            st.set_pref("export_hdr", if s.want.hdr { "" } else { "off" })?
+            st.set_pref("export_copyright", s.want.copyright)?
+            st.set_pref("export_frame", s.want.frame.to_text())?
+            st.set_pref("export_mark", s.want.stamp.to_text())?
+            st.set_pref("export_mark_text", s.want.stamp.text)?
+            st.set_pref("export_mark_file", s.want.stamp.file)?
             st.set_pref("search", if s.sight.off { "paused" } else { "" })?
             st.set_pref("repair", if s.quick { "quick" } else { "" })?
             st.set_pref("updates", if s.update.off { "off" } else { "" })?
@@ -682,14 +682,14 @@ fn save_presets(mut s: State, mut d: Disk, ids: [u32], path: str) needs { Native
 /// Asks where to export to: a save panel for one photo, a folder for several.
 priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs } {
     if s.out.keys.is_empty() { return }
-    let known = try { std.sys.Fs.stat(s.out.dir)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
-    let directory: Option<str> = if known { .Some(s.out.dir.clone()) } else { .None }
+    let known = try { std.sys.Fs.stat(s.want.dir)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+    let directory: Option<str> = if known { .Some(s.want.dir.clone()) } else { .None }
     try {
         if s.out.keys.len() == 1 {
             let stem = stem_of(photo_name(s.out.keys[0]))
             let got = ui.desktop.save_file(ui.desktop.SaveFileOptions {
                 title: .Some("Export photo"), prompt: .Some("Export"), directory
-                default_name: .Some("$stem.${s.out.ext()}"), allowed_extensions: [s.out.ext()]
+                default_name: .Some("$stem.${s.want.ext()}"), allowed_extensions: [s.want.ext()]
             })?
             if got is .Some(path) {
                 let (dir, name) = split_path(path)
@@ -728,14 +728,13 @@ priv fn choose_stamp(mut s: State) needs { Native, ui.desktop.Host } {
 priv fn export_save(mut s: State, mut d: Disk, mut looks: Looks, image: u32, w: u32, h: u32) needs { Native, std.sys.Fs } {
     let edit = s.edit_of(s.out.keys[s.out.at])
     let g = edit.geometry(w, h, false)
-    let l = s.out.laid(g.pixels(most_pixels(s.out.format)))
+    let l = s.want.laid(g.pixels(most_pixels(s.want.format)))
     let look = looks.ready(mut d, image, edit, false)
     if look == 0 && edit.look is .Some(_) { s.out.note = "Its look is missing, so it was left out." }
     let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
-    Native.export_about(std.bytes.of_str(s.out.copyright), if s.out.place { 1 } else { 0 })
-    Native.export_finish(s.out.finish(l), std.bytes.of_str(s.out.stamp.what()))
     Native.export_save(s.out.run, image, edit.recipe(g, look), edit.curves(), l.pw, l.ph,
-        std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), s.out.file_format())
+        std.bytes.of_str(s.want.dir), std.bytes.of_str(stem), s.want.file_format(),
+        s.want.finish(l), std.bytes.of_str(s.want.stamp.what()), std.bytes.of_str(s.want.copyright), if s.want.place { 1 } else { 0 })
 }
 
 /// Has the files made that the export dialog shows.
@@ -743,10 +742,10 @@ priv fn proof_make(mut s: State, mut d: Disk, mut looks: Looks) needs { Native, 
     let p = s.out.proof.image
     if p == 0 { return }
     let (g, edit) = s.proof_geometry()
-    let l = s.out.laid(g.pixels(most_pixels(s.out.format)))
+    let l = s.want.laid(g.pixels(most_pixels(s.want.format)))
     let look = looks.ready(mut d, p, edit, false)
-    Native.export_finish(s.out.finish(l), std.bytes.of_str(s.out.stamp.what()))
-    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), edit.curves(), l.pw, l.ph, s.out.file_format())
+    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), edit.curves(), l.pw, l.ph, s.want.file_format(),
+        s.want.finish(l), std.bytes.of_str(s.want.stamp.what()))
 }
 
 priv fn app_path() -> str needs { Native } {

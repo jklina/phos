@@ -296,7 +296,7 @@ test "an export with masks is what Edit shows, across its strips, with glow and 
             lay_brushes(image, e)
             let want = develop(image, r, e.curves(), w, h, Tile { w, h })
             assert want != develop(image, Edit { masks: [], ..e.clone() }.recipe(e.geometry(600, 400, false), if k == 2 { film } else { 0 }), e.curves(), w, h, Tile { w, h })
-            Native.export_save(run, image, r, e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("m$k"), FileFormat { kind: 1 })
+            save_bare(run, image, r, e.curves(), w, h, dir, "m$k", FileFormat { kind: 1 })
             assert wait_for(run).kind == EV_EXPORT_SAVED
             let back = Native.image_file(std.bytes.of_str("$dir/m$k.png"), 4096, 0)
             let got = develop(back, Edit.new().recipe(Edit.new().geometry(w, h, false), 0), Edit.new().curves(), w, h, Tile { w, h })
@@ -308,12 +308,11 @@ test "an export with masks is what Edit shows, across its strips, with glow and 
             if k != 1 { continue }
             let l = laid((w, h), Frame { on: true }, .Own, 16_384)
             assert (l.pw, l.ph) == (w, h) && l.x > 0 && l.y > l.x
-            Native.export_finish(finish_for(l, Frame { on: true }, Stamp {}), [])
             // Saving let go of the first.
             let image = Native.image_put(mask_scene(600, 400), 600, 400)
             lay_brushes(image, e)
-            Native.export_save(run, image, r, e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("framed"), FileFormat { kind: 1 })
-            Native.export_finish(Finish {}, [])
+            Native.export_save(run, image, r, e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("framed"), FileFormat { kind: 1 },
+                finish_for(l, Frame { on: true }, Stamp {}), [], [], 0)
             assert wait_for(run).kind == EV_EXPORT_SAVED
             let framed = Native.image_file(std.bytes.of_str("$dir/framed.png"), 4096, 0)
             let whole = develop(framed, Edit.new().recipe(Edit.new().geometry(l.w, l.h, false), 0), Edit.new().curves(), l.w, l.h, Tile { w: l.w, h: l.h })
@@ -381,7 +380,7 @@ test "a depth mask does nothing until the map is there, then acts on its distanc
         let dir = std.r#test.TempDir.path(tmp)
         let run = Native.export_open(989, 0)
         assert wait_for(run).total == 1
-        Native.export_save(run, Native.image_put(field_scene(480, 360), 480, 360), limited.recipe(g, 0), limited.curves(), 480, 360, std.bytes.of_str(dir), std.bytes.of_str("deep"), FileFormat { kind: 1 })
+        save_bare(run, Native.image_put(field_scene(480, 360), 480, 360), limited.recipe(g, 0), limited.curves(), 480, 360, dir, "deep", FileFormat { kind: 1 })
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("$dir/deep.png"), 4096, 0)
         let got = develop(back, Edit.new().recipe(g, 0), Edit.new().curves(), 480, 360, Tile { w: 480, h: 360 })

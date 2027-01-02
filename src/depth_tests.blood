@@ -89,8 +89,7 @@ test "an export makes its own depth map" {
         let e = Edit.new()
         for name in ["plain", "dark"] {
             let image = Native.image_put(field_scene(480, 360), 480, 360)
-            Native.export_save(run, image, e.recipe(e.geometry(480, 360, false), 0), e.curves(), 480, 360,
-                std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { kind: 1 })
+            save_bare(run, image, e.recipe(e.geometry(480, 360, false), 0), e.curves(), 480, 360, dir, name, FileFormat { kind: 1 })
             assert wait_event(EV_EXPORT_SAVED).total == 0
             e.set(FAR_LIGHT, -100.0)
         }

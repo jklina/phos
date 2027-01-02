@@ -454,6 +454,7 @@ pub struct State {
     pub sent: Vec<Snag> = []
     pub sent_done: u64 = 0
     pub cams: Cameras = Cameras {}
+    pub want: Wanted = Wanted {}
     pub out: Outbox = Outbox {}
     pub update: Update = Update {}
     /// The highest number any look has had.
