@@ -4,7 +4,7 @@ namespace phos
 priv fn saved_hdr(run: u32, dir: str, name: str, e: Edit, hdr: u32, look: u32) -> u32 needs { Native, std.sys.Clock } {
     let image = Native.image_file(std.bytes.of_str("fixtures/raw/steps.dng"), 4096, 0)
     assert Native.image_hdr(image) == 1
-    Native.export_save(run, image, e.recipe(e.geometry(384, 256, false), look), e.curves(), 384, 256, std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { hdr })
+    save_bare(run, image, e.recipe(e.geometry(384, 256, false), look), e.curves(), 384, 256, dir, name, FileFormat { hdr })
     assert wait_for(run).kind == EV_EXPORT_SAVED
     Native.image_file(std.bytes.of_str("$dir/$name.jpg"), 4096, 0)
 }
@@ -86,7 +86,7 @@ test "a repair takes the light only from where it is" {
         let image = saved_hdr(run, dir, "dark", e, 1, 0)
         assert Native.image_hdr(image) == 1
         let r = Edit { repairs: [mended(image, 0.1, 0.5, 61)], ..Edit.new() }
-        Native.export_save(run, image, r.recipe(r.geometry(384, 256, false), 0), r.curves(), 384, 256, std.bytes.of_str(dir), std.bytes.of_str("mended"), FileFormat { hdr: 1 })
+        save_bare(run, image, r.recipe(r.geometry(384, 256, false), 0), r.curves(), 384, 256, dir, "mended", FileFormat { hdr: 1 })
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("$dir/mended.jpg"), 4096, 0)
         assert Native.image_hdr(back) == 1

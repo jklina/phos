@@ -72,7 +72,7 @@ test "the strips of an export show no seams in the glow" {
         let (w, h) = (3000u32, 2000u32)
         let want = whole_of(Native.image_put(lamps(600, 400), 600, 400), e, w, h)
         let image = Native.image_put(lamps(600, 400), 600, 400)
-        Native.export_save(run, image, e.recipe(e.geometry(600, 400, false), 0), e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("glow"), FileFormat { kind: 1 })
+        save_bare(run, image, e.recipe(e.geometry(600, 400, false), 0), e.curves(), w, h, dir, "glow", FileFormat { kind: 1 })
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("$dir/glow.png"), 4096, 0)
         let got = whole_of(back, Edit.new(), w, h)
@@ -100,7 +100,7 @@ test "an export is what Edit shows, with color curves, toning, fade, glow and pe
         // The red curve shows, so the comparison is of something.
         let plain = Edit { tints: Edit.new().tints, ..e.clone() }
         assert want[0] > whole_of(image, plain, w, h)[0] + 15
-        Native.export_save(run, image, e.recipe(e.geometry(600, 400, false), 0), e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("all"), FileFormat { kind: 1 })
+        save_bare(run, image, e.recipe(e.geometry(600, 400, false), 0), e.curves(), w, h, dir, "all", FileFormat { kind: 1 })
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("$dir/all.png"), 4096, 0)
         let got = develop(back, Edit.new().recipe(Edit.new().geometry(w, h, false), 0), Edit.new().curves(), w, h, Tile { w, h })
@@ -171,7 +171,7 @@ test "what a RAW file has above white glows too, and stays above white" {
         dbg("glow added on average: RAW $a, plain $b")
         assert a > 0.0 && a < 40.0
         Native.image_drop(plain)
-        Native.export_save(run, raw, e.recipe(e.geometry(384, 256, false), 0), e.curves(), 384, 256, std.bytes.of_str(dir), std.bytes.of_str("glow"), FileFormat { hdr: 1 })
+        save_bare(run, raw, e.recipe(e.geometry(384, 256, false), 0), e.curves(), 384, 256, dir, "glow", FileFormat { hdr: 1 })
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("$dir/glow.jpg"), 4096, 0)
         assert Native.image_hdr(back) == 1

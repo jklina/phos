@@ -732,10 +732,9 @@ priv fn export_save(mut s: State, mut d: Disk, mut looks: Looks, image: u32, w: 
     let look = looks.ready(mut d, image, edit, false)
     if look == 0 && edit.look is .Some(_) { s.out.note = "Its look is missing, so it was left out." }
     let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
-    Native.export_about(std.bytes.of_str(s.out.copyright), if s.out.place { 1 } else { 0 })
-    Native.export_finish(s.out.finish(l), std.bytes.of_str(s.out.stamp.what()))
     Native.export_save(s.out.run, image, edit.recipe(g, look), edit.curves(), l.pw, l.ph,
-        std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), s.out.file_format())
+        std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), s.out.file_format(),
+        s.out.finish(l), std.bytes.of_str(s.out.stamp.what()), std.bytes.of_str(s.out.copyright), if s.out.place { 1 } else { 0 })
 }
 
 /// Has the files made that the export dialog shows.
@@ -745,8 +744,8 @@ priv fn proof_make(mut s: State, mut d: Disk, mut looks: Looks) needs { Native, 
     let (g, edit) = s.proof_geometry()
     let l = s.out.laid(g.pixels(most_pixels(s.out.format)))
     let look = looks.ready(mut d, p, edit, false)
-    Native.export_finish(s.out.finish(l), std.bytes.of_str(s.out.stamp.what()))
-    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), edit.curves(), l.pw, l.ph, s.out.file_format())
+    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), edit.curves(), l.pw, l.ph, s.out.file_format(),
+        s.out.finish(l), std.bytes.of_str(s.out.stamp.what()))
 }
 
 priv fn app_path() -> str needs { Native } {

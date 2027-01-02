@@ -284,11 +284,15 @@ fn wait_for(run: u32) -> NativeEvent needs { Native, std.sys.Clock } {
     NativeEvent {}
 }
 
+/// Saves a picture without a frame, watermark, copyright or place.
+fn save_bare(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: str, name: str, format: FileFormat) needs { Native } {
+    Native.export_save(run, image, r, curve, w, h, std.bytes.of_str(dir), std.bytes.of_str(name), format, Finish {}, [], [], 0)
+}
+
 priv fn save_flat(run: u32, dir: str, stem: str, format: FileFormat) -> NativeEvent needs { Native, std.sys.Clock } {
     let image = Native.image_put(flat(200, 100, 50, 64, 48), 64, 48)
     let e = Edit.new()
-    Native.export_save(run, image, e.recipe(e.geometry(64, 48, false), 0), e.curves(), 64, 48,
-        std.bytes.of_str(dir), std.bytes.of_str(stem), format)
+    save_bare(run, image, e.recipe(e.geometry(64, 48, false), 0), e.curves(), 64, 48, dir, stem, format)
     wait_for(run)
 }
 
@@ -327,8 +331,7 @@ test "every format is saved with the size and date, and lossless is exact" {
         for (kind, lossless, quality) in [(0u32, 0u32, 0.9f32), (1, 0, 0.9), (2, 0, 0.9), (2, 0, 0.5), (2, 1, 0.5), (3, 0, 0.9), (3, 0, 0.5), (3, 1, 0.5), (3, 0, 1.0), (4, 0, 0.9), (4, 0, 0.5), (5, 0, 0.9)] {
             let image = Native.image_put(px, 301, 200)
             let name = "f${lengths.len()}"
-            Native.export_save(run, image, e.recipe(e.geometry(301, 200, false), 0), e.curves(), 301, 200,
-                std.bytes.of_str(dir), std.bytes.of_str(name), FileFormat { kind, lossless, quality })
+            save_bare(run, image, e.recipe(e.geometry(301, 200, false), 0), e.curves(), 301, 200, dir, name, FileFormat { kind, lossless, quality })
             assert wait_for(run).kind == EV_EXPORT_SAVED
             lengths.push(std.sys.Fs.read("$dir/$name.${Outbox { format: kind.to_u64() }.ext()}")?.len())
         }
@@ -365,7 +368,7 @@ test "the preview shows each file as it opens, and says how large all are" {
         let turn: u32 = 0
         for (kind, lossless) in [(0u32, 0u32), (1, 0), (2, 0), (2, 1), (3, 0), (3, 1), (4, 0), (5, 0)] {
             turn += 1
-            Native.export_try(run, turn, image, recipe, table, 301, 200, FileFormat { kind, lossless, quality: 0.6 })
+            Native.export_try(run, turn, image, recipe, table, 301, 200, FileFormat { kind, lossless, quality: 0.6 }, Finish {}, [])
             if turn == 1 {
                 let (what, n, drawn) = wait_proof(run)
                 assert what == PROOF_DRAWN && n == 301 | (200u64 << 16) && drawn != 0
@@ -390,7 +393,7 @@ test "the preview shows each file as it opens, and says how large all are" {
         }
         // Another edit is drawn again, the same one isn't.
         e.set(EXPOSURE, 1.0)
-        Native.export_try(run, turn + 1, image, e.recipe(e.geometry(301, 200, false), 0), table, 301, 200, FileFormat {})
+        Native.export_try(run, turn + 1, image, e.recipe(e.geometry(301, 200, false), 0), table, 301, 200, FileFormat {}, Finish {}, [])
         let (what, _, drawn) = wait_proof(run)
         assert what == PROOF_DRAWN && drawn != 0
         Native.image_drop(drawn)
@@ -431,15 +434,15 @@ test "the location is off each time, needs a photo that has one, and the copyrig
     assert s.todo.contains(Todo.SavePrefs)
 }
 
-/// The test file with a camera, saved in every format, and what each file says about itself.
-priv fn said(run: u32, dir: str, name: str) -> Vec<str> needs { Native, std.sys.Clock } {
+/// The test file with a camera, saved in every format with that copyright and place, and what each file says about itself.
+priv fn said(run: u32, dir: str, name: str, owner: str, place: u32) -> Vec<str> needs { Native, std.sys.Clock } {
     let e = Edit.new()
     let out: Vec<str> = []
     for (kind, lossless) in EVERY_KIND {
         let image = Native.image_file(std.bytes.of_str("fixtures/camera/shot.png"), 4096, 0)
         let stem = "$name${out.len()}"
         Native.export_save(run, image, e.recipe(e.geometry(96, 64, false), 0), e.curves(), 96, 64,
-            std.bytes.of_str(dir), std.bytes.of_str(stem), FileFormat { kind, lossless })
+            std.bytes.of_str(dir), std.bytes.of_str(stem), FileFormat { kind, lossless }, Finish {}, [], std.bytes.of_str(owner), place)
         assert wait_for(run).kind == EV_EXPORT_SAVED
         out.push(facts_in("$dir/$stem.${Outbox { format: kind.to_u64() }.ext()}"))
     }
@@ -461,22 +464,17 @@ test "files say when a photo was taken, and who owns it and where it was only wh
         let ready = wait_for(run)
         assert ready.kind == EV_EXPORT_READY
         Native.image_drop(ready.count.to_u32())
-        for text in said(run, dir, "plain") { assert text == taken }
+        for text in said(run, dir, "plain", "", 0) { assert text == taken }
         let place = "lat 33.047200\nsouth S\nlon 71.612700\nwest W\n"
         for owner in ["© 2027 Zoë Müller, all rights reserved", "Ann", "Anna", "写真家"] {
-            Native.export_about(std.bytes.of_str(owner), 1)
-            for text in said(run, dir, "$owner-") { assert text == "${taken}copyright $owner\n$place" }
+            for text in said(run, dir, "$owner-", owner, 1) { assert text == "${taken}copyright $owner\n$place" }
         }
-        Native.export_about([], 1)
-        for text in said(run, dir, "place") { assert text == "$taken$place" }
-        Native.export_about(std.bytes.of_str("Me"), 0)
-        for text in said(run, dir, "owner") { assert text == "${taken}copyright Me\n" }
+        for text in said(run, dir, "place", "", 1) { assert text == "$taken$place" }
+        for text in said(run, dir, "owner", "Me", 0) { assert text == "${taken}copyright Me\n" }
         // Photos knows no place, so the one in the file isn't told either.
         let bare = Native.export_file(std.bytes.of_str("fixtures/camera/shot.png"), 0, 0)
         Native.image_drop(wait_for(bare).count.to_u32())
-        Native.export_about([], 1)
-        for text in said(bare, dir, "bare") { assert text == taken }
-        Native.export_about([], 0)
+        for text in said(bare, dir, "bare", "", 1) { assert text == taken }
         Native.export_stop(1)
     }
 }

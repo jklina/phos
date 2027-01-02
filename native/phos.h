@@ -250,26 +250,25 @@ typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_form
 uint32_t sl_export_open(uint32_t key, uint32_t awake);
 // The same for a file, for tests, as if Photos said it was taken there (1/100,000 degree).
 uint32_t sl_export_file(const uint8_t *path, uint64_t len, int32_t lat, int32_t lon);
-// What files saved from now on say besides the date: a copyright, "" for none, and with place 1 where the photo was taken.
-// The preview's files leave it out: it's a few bytes, and needn't be made again while the user types.
-void     sl_export_about(const uint8_t *copyright, uint64_t len, uint32_t place);
-// What is put around and on pictures saved and shown from now on, all in pixels; w is 0 for nothing. src/frames.blood says
-// what each is. text is the watermark's, or the path of its picture.
+// What is put around and on a picture, all in pixels; w is 0 for nothing. src/frames.blood says what each is. The text that
+// goes with it is the watermark's, or the path of its picture.
 typedef struct { uint32_t w, h, x, y, ink, rgb, mark, black, strength, edge, room_w, room_h; float tall, across, down; } sl_finish;
-void     sl_export_finish(const sl_finish *how, const uint8_t *text, uint64_t len);
 // Draws the image as w by h pixels and saves it as "stem.jpg" in dir, with the ending of its format, or
-// "stem 2.jpg" and so on when that exists. Takes the image.
+// "stem 2.jpg" and so on when that exists. Takes the image. The file says when the photo was taken, the copyright unless
+// that is "", and with place 1 where it was taken.
 void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                         uint32_t w, uint32_t h, const uint8_t *dir, uint64_t dir_len, const uint8_t *stem, uint64_t stem_len,
-                        const sl_format *format);
-// Makes the files without saving them, and leaves the image alone. In SL_EV_PROOF, what is SL_PROOF_DRAWN with the
+                        const sl_format *format, const sl_finish *how, const uint8_t *text, uint64_t text_len,
+                        const uint8_t *copyright, uint64_t copyright_len, uint32_t place);
+// Makes the files without saving them, and leaves the image alone. They don't have the copyright and place: it's a few
+// bytes, and needn't be made again while the user types. In SL_EV_PROOF, what is SL_PROOF_DRAWN with the
 // picture as drawn, and its size as width plus height * 2^16; then the format, with the bytes of its file, 0 when it
 // couldn't be made; the first is the one asked for, and has the file as it looks when opened. Then SL_PROOF_DONE.
 // Before all that SL_PROOF_COLOR and on with the photo's colors, and SL_PROOF_MARK with the watermark's size in the same way,
 // or SL_PROOF_NO_MARK with one of SL_MARK_*: the picture is then shown without it, but a file isn't saved.
 // A new call takes the place of the last one, whose events may still come.
 void     sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
-                       uint32_t w, uint32_t h, const sl_format *format);
+                       uint32_t w, uint32_t h, const sl_format *format, const sl_finish *how, const uint8_t *text, uint64_t text_len);
 uint64_t sl_export_path(uint8_t *out, uint64_t cap);        // the file saved last
 // Call when all are done, or to give up. wait 1: returns once no file is half written.
 void     sl_export_stop(uint32_t wait);

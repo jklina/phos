@@ -13,13 +13,10 @@
 
 static _Atomic uint32_t g_run;  // the export now wanted; results of older ones are dropped
 static _Atomic int32_t g_request = PHInvalidImageRequestID;
-static pthread_mutex_t g_writing = PTHREAD_MUTEX_INITIALIZER;  // guards the six below, and each file
+static pthread_mutex_t g_writing = PTHREAD_MUTEX_INITIALIZER;  // guards the three below, and each file
 static NSString *g_path;
 static NSDictionary *g_taken;   // the open photo's capture date, as image properties
-static NSDictionary *g_place;   // and where it was taken, which only goes into a file when g_placed says so
-static NSString *g_copyright;   // of sl_export_about
-static BOOL g_placed;
-static SLFinish *g_finish;      // of sl_export_finish
+static NSDictionary *g_place;   // and where it was taken, which only goes into a file when the user wants that
 static id<NSObject> g_awake;    // keeps the Mac from sleeping or slowing the app; main thread only
 static _Atomic uint32_t g_try;  // the preview now wanted
 
@@ -80,39 +77,20 @@ static NSDictionary *date_now(void) {
 }
 
 // What goes into a file besides the picture.
-static NSDictionary *about_now(void) {
+static NSDictionary *about(NSString *copyright, BOOL with_place) {
     pthread_mutex_lock(&g_writing);
     NSMutableDictionary *about = [NSMutableDictionary dictionaryWithDictionary:g_taken ?: @{}];
-    if (g_copyright.length) about[(id)kCGImagePropertyTIFFDictionary] = @{(id)kCGImagePropertyTIFFCopyright: g_copyright};
-    if (g_placed && g_place) about[(id)kCGImagePropertyGPSDictionary] = g_place;
+    if (with_place && g_place) about[(id)kCGImagePropertyGPSDictionary] = g_place;
     pthread_mutex_unlock(&g_writing);
+    if (copyright.length) about[(id)kCGImagePropertyTIFFDictionary] = @{(id)kCGImagePropertyTIFFCopyright: copyright};
     return about;
 }
 
-void sl_export_about(const uint8_t *copyright, uint64_t len, uint32_t with_place) {
-    @autoreleasepool {
-        NSString *text = sl_text_of(copyright, len);
-        pthread_mutex_lock(&g_writing);
-        g_copyright = text;
-        g_placed = with_place == 1;
-        pthread_mutex_unlock(&g_writing);
-    }
-}
-
-void sl_export_finish(const sl_finish *how, const uint8_t *text, uint64_t len) {
-    @autoreleasepool {
-        SLFinish *f = how->w ? [SLFinish new] : nil;
-        if (f) { f->how = *how; f->text = sl_text_of(text, len); }
-        pthread_mutex_lock(&g_writing);
-        g_finish = f;
-        pthread_mutex_unlock(&g_writing);
-    }
-}
-
-static SLFinish *finish_now(void) {
-    pthread_mutex_lock(&g_writing);
-    SLFinish *f = g_finish;
-    pthread_mutex_unlock(&g_writing);
+static SLFinish *finish_of(const sl_finish *how, const uint8_t *text, uint64_t len) {
+    if (!how->w) return nil;
+    SLFinish *f = [SLFinish new];
+    f->how = *how;
+    f->text = sl_text_of(text, len);
     return f;
 }
 
@@ -227,18 +205,19 @@ static int write_new(NSData *data, NSString *dir, NSString *stem, NSString *ext,
 
 void sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                     uint32_t w, uint32_t h, const uint8_t *dir, uint64_t dir_len, const uint8_t *stem, uint64_t stem_len,
-                    const sl_format *format) {
+                    const sl_format *format, const sl_finish *how, const uint8_t *text, uint64_t text_len,
+                    const uint8_t *copyright, uint64_t copyright_len, uint32_t with_place) {
     @autoreleasepool {
         sl_format f = *format;
         NSString *folder = sl_text_of(dir, dir_len);
         NSString *name = sl_text_of(stem, stem_len);
-        NSDictionary *about = about_now();
-        SLFinish *finish = finish_now();
+        NSDictionary *says = about(sl_text_of(copyright, copyright_len), with_place == 1);
+        SLFinish *finish = finish_of(how, text, text_len);
         sl_draw_whole(sl_hold(image, r), r, curve, curve_len, w, h, f.kind == SL_JPEG && f.hdr, ^BOOL { return !live(run); }, ^(CGImageRef picture, CGImageRef stops, BOOL flat) {
             if (!live(run)) return;
             CGImageRef whole = NULL, light = NULL;
             uint32_t wrong_mark = picture ? sl_finished(finish, picture, stops, YES, &whole, &light, NULL) : 0;
-            NSData *data = whole && !wrong_mark ? sl_file_of(whole, light, about, f) : nil;
+            NSData *data = whole && !wrong_mark ? sl_file_of(whole, light, says, f) : nil;
             CGImageRelease(whole);
             CGImageRelease(light);
             if (!data) { failed(run, wrong_mark ? SL_NO_MARK : SL_NO_PICTURE); return; }
@@ -310,7 +289,7 @@ static void show(uint32_t run, uint32_t turn, SLFinish *finish, sl_format f, BOO
 }
 
 void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
-                   uint32_t w, uint32_t h, const sl_format *format) {
+                   uint32_t w, uint32_t h, const sl_format *format, const sl_finish *how, const uint8_t *text, uint64_t text_len) {
     atomic_store(&g_try, turn);
     sl_format f = *format;
     sl_recipe recipe = *r;
@@ -319,7 +298,7 @@ void sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe 
     [as appendData:steps];
     [as appendBytes:(uint32_t[]){w, h} length:8];
     SLHeld *held = sl_hold(image, r);
-    SLFinish *finish = finish_now();
+    SLFinish *finish = finish_of(how, text, text_len);
     BOOL (^stale)(void) = ^BOOL { return !live(run) || atomic_load(&g_try) != turn; };
     dispatch_async(trying(), ^{
         if (stale()) return;

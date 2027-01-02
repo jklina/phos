@@ -158,8 +158,7 @@ test "a large photo on film exports whole" {
         let image = Native.image_put(flat(224, 180, 150, 600, 400), 600, 400)
         let t = smooth(film_of("Portra 400")?)
         let e = Edit { look: .Some(Look { id: "1", name: "x" }), ..Edit.new() }
-        Native.export_save(run, image, e.recipe(e.geometry(6000, 4000, false), Native.look_put(t.rgb, t.dims, t.n, t.range)), e.curves(), 6000, 4000,
-            std.bytes.of_str(std.r#test.TempDir.path(tmp)), std.bytes.of_str("film"), FileFormat {})
+        save_bare(run, image, e.recipe(e.geometry(6000, 4000, false), Native.look_put(t.rgb, t.dims, t.n, t.range)), e.curves(), 6000, 4000, std.r#test.TempDir.path(tmp), "film", FileFormat {})
         assert wait_for(run).kind == EV_EXPORT_SAVED
         let back = Native.image_file(std.bytes.of_str("${std.r#test.TempDir.path(tmp)}/film.jpg"), 6000, 0)
         let px = develop(back, Edit.new().recipe(Edit.new().geometry(60, 40, false), 0), Edit.new().curves(), 60, 40, Tile { w: 60, h: 40 })
