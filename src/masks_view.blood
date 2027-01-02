@@ -66,8 +66,6 @@ fn masks_top(s: State, mut v: ui.View<Msg>, w: f32) {
     thin_rule(mut v, "rule-what")
 }
 
-priv fn thin_rule(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)) }) }) }
-
 /// The kinds of masks, each with its key.
 priv fn kinds(mut v: ui.View<Msg>) {
     let list = v.style(ui.Style {
@@ -172,8 +170,7 @@ fn depth_mask(s: State, mut v: ui.View<Msg>) {
 /// What one mask goes by and what it changes, in place of the sections for the whole photo.
 fn mask_panel(s: State, mut v: ui.View<Msg>, m: Mask, w: f32) {
     v.row("mask", ui.Box { h: pt(44.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 11.0, right: 12.0, specified: true } }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0, focus_for: v.scope_id().child("name")
-            color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 3.0), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+        let st = quiet_field(mut v, "name", .Left, ui.FACE_SEMIBOLD)
         v.field("name", "Name of the mask", s.desk.masking.naming ?? m.name, ui.FieldSpec { w: .Fill, h: pt(26.0), style: st }) { move text => do(.Name { text }) }
         ends_typing(mut v)
         mask_button(mut v, "show", "square.dashed.inset.filled", "Show where it acts", s.desk.masking.show, false, .Show)
@@ -214,8 +211,6 @@ fn mask_panel(s: State, mut v: ui.View<Msg>, m: Mask, w: f32) {
     v.col("rest", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 12.0, specified: true } }) { mut v => hint(mut v, "Curve, looks, fog and the rest work on the whole photo.") }
 }
 
-priv fn section() -> ui.Box { ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0, specified: true } } }
-
 priv fn mask_fold(mut v: ui.View<Msg>, title: str, open: bool, msg: Msg) {
     v.row(title, ui.Box { h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: ring(mut v, v.scope_id().child(title)) }) { mut v =>
         v.on_click(msg.clone())
@@ -231,17 +226,6 @@ priv fn mask_button(mut v: ui.View<Msg>, key: str, symbol: str, label: str, lit:
     button(mut v, key, label, ButtonLook { symbol: symbol.clone(), bare: true, h: 28.0, side: 6.0, lit, off }, do(msg.clone()))
 }
 
-/// Return and leaving the field just drawn record what was typed there.
-priv fn ends_typing(mut v: ui.View<Msg>) {
-    v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
-        match ev.kind {
-            .Key { key, .. } if key is .Enter => .Send(do(.Typed))
-            .Blur => .Send(do(.Typed))
-            _ => .Pass
-        }
-    }
-}
-
 /// One slider of a mask, like `adjust`.
 priv fn dial(s: State, mut v: ui.View<Msg>, m: Mask, d: MaskDial, w: f32) {
     let value = m.dial(d)
@@ -249,14 +233,9 @@ priv fn dial(s: State, mut v: ui.View<Msg>, m: Mask, d: MaskDial, w: f32) {
     v.col("dial-$title", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
         v.row("top", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
             v.row("label", ui.Box { w: .Fill, h: pt(24.0), align: .Center, style: ring(mut v, v.scope_id().child("label")) }) { mut v => words(mut v, title, 13.0, ui.FACE_REGULAR, TEXT) }
-            v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
-                match ev.kind { .Down { clicks, .. } => if clicks == 2 { .Send(do(.Reset { dial: d })) } else { .Take }, _ => .Pass }
-            }
-            v.on_click(do(.Reset { dial: d }))  // Return, Space and VoiceOver; a single click is taken above
-            v.describe_label("Reset ${std.text.lower(title)}")
+            resets(mut v, title, do(.Reset { dial: d }))
             let shown = if s.desk.masking.typing is .Some((was, text)) && was == d { text } else { number(value) }
-            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0, focus_for: v.scope_id().child("value")
-                color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 3.0), text_align: .Some(.Right), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+            let st = quiet_field(mut v, "value", .Right, ui.FACE_REGULAR)
             v.field("value", "$title value", shown, ui.FieldSpec { w: pt(52.0), h: pt(24.0), style: st }) { move text => do(.Type { dial: d, text }) }
             ends_typing(mut v)
         }
@@ -407,9 +386,9 @@ priv fn mask_lines(f: Ground, m: Mask, w: f32, h: f32) -> Vec<Stroke> {
 fn mask_marks(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
     let .Some(i) = s.mask_ix() else { return }
     let .Some(f) = s.ground() else { return }
-    let m = s.desk.edit.masks[i].clone()
     let held = s.mask_held()
     if !held && !s.mask_takes() { return }
+    let m = s.desk.edit.masks[i].clone()
     let lines = if held { mask_lines(f, m, w, h) } else { [] }
     let spots: Vec<(f32, f32, f32)> = []
     if held && m.kind is .Radial { for (_, x, y) in f.grips(m) { spots.push((x, y, 4.5)) } }

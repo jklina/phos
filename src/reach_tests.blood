@@ -238,7 +238,7 @@ test "the list of shortcuts leaves room for Done in the smallest window" {
 
 test "the curve and the crop by keyboard" {
     let s = at_screen(.Edit)
-    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]
+    s.desk.folds = only_open(3)
     let k = Keys.new(move s)
     assert k.to("Tone curve")
     k.key(.Space, ui.Mods {})

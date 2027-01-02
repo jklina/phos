@@ -20,7 +20,7 @@ fn shortened(text: str, most: u64) -> str {
 }
 
 /// A button as a card, lit when it is chosen.
-priv fn card_style(mut v: ui.View<Msg>, id: ui.Id, on: bool) -> ui.StyleId {
+fn card_style(mut v: ui.View<Msg>, id: ui.Id, on: bool) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(rgb(if on { RAISE2 } else { RAISE })), hover_bg: .Some(rgb(RAISE2)), border_w: 1.5, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 7.0, focus_for: id })
 }
 
@@ -197,9 +197,8 @@ fn strip(s: State, mut v: ui.View<Msg>) {
         for i in first..end {
             let key = s.out.keys[i]
             let on = key == s.out.proof.key
-            let (own, (fw, fh)) = s.sizes_of(i)
-            let l = s.out.laid(own)
-            let box = fit(fw.to_f64() * 100.0, fh.to_f64() * 100.0, ui.Size { w: 92.0, h: 58.0 })
+            let l = s.sizes_of(i).1
+            let box = fit(l.w.to_f64() * 100.0, l.h.to_f64() * 100.0, ui.Size { w: 92.0, h: 58.0 })
             let k = box.w / l.w.to_f32()
             v.col_ix(i, ui.Box { align: .Center, justify: .Center, style: ring(mut v, v.scope_id().index(i)), ..fixed(PROOF_CELL, 72.0) }) { mut v =>
                 v.on_click(send_out(.Look { ix: i }))

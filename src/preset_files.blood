@@ -20,8 +20,7 @@ pub struct PresetFile { pub text: str = "", pub note: str = "", pub error: str =
 
 /// `table` is that of its look, for one that isn't in the app.
 pub fn preset_file(p: Preset, table: Option<Table>) -> PresetFile {
-    // Only what a preset may have: nothing of the photo it was made on.
-    let edit = Edit { preset: "", strength: 100.0, ..Edit.new().with_looks(p.edit) }
+    let edit = p.edit.as_preset()
     let out = PresetFile {}
     let lut = ""
     if edit.look is .Some(l) && stock_of(l.id) is .None {
@@ -117,7 +116,7 @@ priv fn unpack(file: [u8]) -> FoundPreset fails { Refused, std.json.Bad, std.Mal
     }
     if !curve_is_good(all.curve) || (all.tints.any { x => !curve_is_good(x) }) { fail .Because { why: damaged } }
 
-    let edit = Edit { preset: "", strength: 100.0, look: .None, ..Edit.new().with_looks(all) }
+    let edit = Edit { look: .None, ..all.as_preset() }
     let out: Vec<str> = []
     let film = ""
     let table: Option<Table> = .None
@@ -166,20 +165,18 @@ priv fn curve_is_good(pts: [CurvePoint]) -> bool {
     pts.len() >= 2
 }
 
-/// The same limits as for a `.cube` file.
 priv fn read_lut(at: std.json.Cursor) -> Table fails { Refused, std.json.Bad, std.Malformed } {
     let damaged = "Its look is damaged."
     let dims = at.field("dims")?.as_u64()?
     let n = at.field("n")?.as_u64()?
-    if !(dims == 3 && n >= 2 && n <= 129) && !(dims == 1 && n >= 2 && n <= 16_000_000) { fail .Because { why: damaged } }
+    if (dims != 1 && dims != 3) || n < 2 || n > table_most(dims == 3) { fail .Because { why: damaged } }
     let range: Vec<f32> = []
     let ends = at.field("range")?
     while ends.next_elem()? is .Some(x) {
         if range.len() == 6 { fail .Because { why: damaged } }
         range.push(x.as_f64()?.to_f32())
     }
-    if range.len() != 6 { fail .Because { why: damaged } }
-    for i in 0u64..3u64 { if !(range[i] < range[i + 3]) || !std.f32.is_finite(range[i]) || !std.f32.is_finite(range[i + 3]) { fail .Because { why: damaged } } }
+    if range.len() != 6 || !range_is_good(range) { fail .Because { why: damaged } }
     let want = 12 * if dims == 3 { n * n * n } else { n }
     let packed_text = std.bytes.of_str(at.field("rgb")?.as_str()?)
     let data = std.enc.base64_decode_vec(packed_text.view_of(), .Standard)?

@@ -286,13 +286,7 @@ fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, t: Track, send:
             let full = v.style(ui.Style { bg: .Some(rgb(0xe4e4e4)), corners: .Capsule })
             let knob = v.style(ui.Style { bg: .Some(rgb(0xf2f2f2)), corners: .Circle })
             v.row("a", ui.Box { align: .Center, ..ui.Box.fill() }) { mut v =>
-                if t.stops.is_empty() { v.rect("track", ui.Box { style: track, ..fixed(w, 3.0) }) } else {
-                    let n = t.stops.len() - 1
-                    for i in 0..n {
-                        let part = v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(t.stops[i]), to: rgb(t.stops[i + 1]) }) })
-                        v.rect("part$i", ui.Box { style: part, ..fixed(w / n.to_f32(), 3.0) })
-                    }
-                }
+                if t.stops.is_empty() { v.rect("track", ui.Box { style: track, ..fixed(w, 3.0) }) } else { color_strip(mut v, t.stops, w, 3.0) }
             }
             if t.stops.is_empty() && x != from {
                 let left = std.num.min(x, from) + KNOB / 2.0
@@ -303,4 +297,43 @@ fn slider(mut v: ui.View<Msg>, key: str, label: str, value: f32, t: Track, send:
             }
         }
     }
+}
+
+/// Colors that go over into each other, from left to right.
+fn color_strip(mut v: ui.View<Msg>, stops: [u32], w: f32, h: f32) {
+    let n = stops.len() - 1
+    for i in 0..n { v.rect("part$i", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(stops[i]), to: rgb(stops[i + 1]) }) }), ..fixed(w / n.to_f32(), h) }) }
+}
+
+/// Between the sections of a panel.
+fn thin_rule(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)) }) }) }
+
+/// What is in an open section.
+fn section() -> ui.Box { ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0, specified: true } } }
+
+/// A field that looks like plain text until the pointer is over it.
+fn quiet_field(mut v: ui.View<Msg>, key: str, align: ui.TextAlign, face: u8) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0, focus_for: v.scope_id().child(key)
+        color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 3.0), text_align: .Some(align), font: ui.Font.sized(13.0, face) })
+}
+
+/// Return and leaving the field just drawn record what was typed there.
+fn ends_typing(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
+        match ev.kind {
+            .Key { key, .. } if key is .Enter => .Send(act(.Typed))
+            .Blur => .Send(act(.Typed))
+            _ => .Pass
+        }
+    }
+}
+
+/// A double-click on the name just drawn sets its value back.
+fn resets(mut v: ui.View<Msg>, title: str, back: Msg) {
+    let twice = back.clone()
+    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+        match ev.kind { .Down { clicks, .. } => if clicks == 2 { .Send(twice.clone()) } else { .Take }, _ => .Pass }
+    }
+    v.on_click(back.clone())  // Return, Space and VoiceOver; a single click is taken above
+    v.describe_label("Reset ${std.text.lower(title)}")
 }

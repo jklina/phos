@@ -2,10 +2,7 @@ namespace phos
 
 /// A photo open in Edit, 6000 by 4000.
 fn mask_desk() -> State {
-    let s = State { access: .Allowed }
-    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..5], [])
-    tell(mut s, .Go { to: .Edit })
-    s.set_steps([])
+    let s = large(5)
     let _ = s.set_image(s.desk.key, 9, false)
     s
 }
@@ -104,16 +101,16 @@ test "a mask's sliders, number and name are undone like the others" {
     mask_do(mut s, .Slide { dial: .Set { ix: 0 }, to: -0.8, last: true })
     assert s.desk.steps.len() == 3 && last_step(s) == "Depth: Exposure -0.8" && s.desk.edit.p == Edit.new().p
     mask_do(mut s, .Name { text: "  Shore \n" })
-    mask_do(mut s, .Typed)
+    edit(mut s, .Typed)
     assert s.desk.edit.masks[0].name == "Shore" && last_step(s) == "Rename mask"
     mask_do(mut s, .Name { text: "   " })
-    mask_do(mut s, .Typed)
+    edit(mut s, .Typed)
     assert s.desk.edit.masks[0].name == "Shore"
     mask_do(mut s, .Type { dial: .Set { ix: 1 }, text: "40" })
     mask_do(mut s, .Invert)
     assert last_step(s) == "Shore: Invert" && s.desk.edit.masks[0].set[1] == 40.0 && s.desk.steps[s.desk.steps.len() - 2].label == "Shore: Contrast +40"
     mask_do(mut s, .Type { dial: .Far, text: "9e99" })
-    mask_do(mut s, .Typed)
+    edit(mut s, .Typed)
     assert s.desk.edit.masks[0].far == 100.0
     mask_do(mut s, .Slide { dial: .Near, to: 100.0, last: true })
     assert s.desk.edit.masks[0].near == 98.0

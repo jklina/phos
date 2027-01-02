@@ -1,11 +1,7 @@
 namespace phos
 
 /// A picture of one color.
-priv fn plain_image(c: [u8; 3]) -> u32 needs { Native } {
-    let px: Vec<u8> = []
-    for _ in 0..32 * 32 { for v in [c[0], c[1], c[2], 255u8] { px.push(v) } }
-    Native.image_put(px.view_of(), 32, 32)
-}
+priv fn plain_image(c: [u8; 3]) -> u32 needs { Native } { Native.image_put(flat(c[0], c[1], c[2], 32, 32), 32, 32) }
 
 /// The middle of it with `e`.
 priv fn spot_px(image: u32, e: Edit) -> Vec<u8> needs { Native } {
@@ -141,29 +137,24 @@ test "clipped counts blacks, and whites with any color at its end" {
 // ---- the mode ----
 
 priv fn spot_desk() -> State {
-    let s = State { access: .Allowed }
-    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..3], [])
-    tell(mut s, .Go { to: .Edit })
-    s.set_steps([])
+    let s = large(3)
     let _ = s.set_image(3, 9, false)
     s.todo.clear()
     s
 }
 
-priv fn act_on(mut s: State, move m: EditMsg) { tell(mut s, .Edit { do: move m }) }
-
 priv fn drag_over(mut s: State, x: f32, y: f32, to_x: f32, to_y: f32) {
     let see = s.stage().see
-    act_on(mut s, .Drag { kind: .Start, x, y, from_x: x, from_y: y, w: see.w, h: see.h })
-    act_on(mut s, .Drag { kind: .Move, x: to_x, y: to_y, from_x: x, from_y: y, w: see.w, h: see.h })
-    act_on(mut s, .Drag { kind: .End, x: to_x, y: to_y, from_x: x, from_y: y, w: see.w, h: see.h })
+    edit(mut s, .Drag { kind: .Start, x, y, from_x: x, from_y: y, w: see.w, h: see.h })
+    edit(mut s, .Drag { kind: .Move, x: to_x, y: to_y, from_x: x, from_y: y, w: see.w, h: see.h })
+    edit(mut s, .Drag { kind: .End, x: to_x, y: to_y, from_x: x, from_y: y, w: see.w, h: see.h })
 }
 
 test "a click measures the spot, a drag still pans, and lights stay where they are" {
     let s = spot_desk()
     s.desk.folds = [true; 12]
     assert s.lamp_spot(LAMP_X) is .Some(_)
-    act_on(mut s, .Spot { of: .Mixer })
+    edit(mut s, .Spot { of: .Mixer })
     assert s.picking() && s.lamp_spot(LAMP_X) is .None
     let see = s.stage().see
     // Where the lamp's ring was.
@@ -174,7 +165,7 @@ test "a click measures the spot, a drag still pans, and lights stay where they a
     s.todo.clear()
     drag_over(mut s, 100.0, 100.0, 180.0, 100.0)
     assert s.todo.is_empty()
-    act_on(mut s, .Zoom { to: 2.0 })
+    edit(mut s, .Zoom { to: 2.0 })
     let was = s.desk.pan_x
     drag_over(mut s, 300.0, 100.0, 200.0, 100.0)
     assert s.desk.pan_x > was && s.todo.is_empty() && s.picking()
@@ -195,60 +186,60 @@ test "what is measured lies where the photo shows it, and has nothing in it from
 
 test "choosing a spot ends by its button, and when another tool opens" {
     let s = spot_desk()
-    act_on(mut s, .Spot { of: .Mixer })
-    act_on(mut s, .Spot { of: .Neutral })
+    edit(mut s, .Spot { of: .Mixer })
+    edit(mut s, .Spot { of: .Neutral })
     assert s.desk.spot is .Neutral
-    act_on(mut s, .Spot { of: .Neutral })
+    edit(mut s, .Spot { of: .Neutral })
     assert !s.picking()
     for m in [EditMsg.Crop, EditMsg.Mend, EditMsg.Original] {
-        act_on(mut s, .Spot { of: .Neutral })
+        edit(mut s, .Spot { of: .Neutral })
         assert s.picking()
-        act_on(mut s, m.clone())
+        edit(mut s, m.clone())
         assert !s.picking()
-        if s.cropping() { act_on(mut s, .CropEnd { keep: false }) }
+        if s.cropping() { edit(mut s, .CropEnd { keep: false }) }
     }
-    act_on(mut s, .Mend)
-    act_on(mut s, .Spot { of: .Neutral })
+    edit(mut s, .Mend)
+    edit(mut s, .Spot { of: .Neutral })
     assert s.picking() && !s.desk.mending
     tell(mut s, .Move { way: .Right, extend: false })
     assert !s.picking()
-    act_on(mut s, .Crop)
-    act_on(mut s, .Spot { of: .Neutral })
+    edit(mut s, .Crop)
+    edit(mut s, .Spot { of: .Neutral })
     assert !s.picking()
 }
 
 test "a picked gray is one step, and a spot that won't do says why" {
     let s = spot_desk()
-    act_on(mut s, .Spot { of: .Neutral })
+    edit(mut s, .Spot { of: .Neutral })
     s.spot_found(.Neutral, [0u8, 0, 0, 255], 4.0)
     assert s.picking() && s.spot_text().contains("too dark")
     s.spot_found(.Neutral, [255u8, 255, 255, 255], 0.0)
     assert s.picking() && s.spot_text().contains("burnt out") && s.desk.steps.len() == 1
     s.spot_found(.Neutral, [120u8, 128, 140, 255], 0.0)
     assert !s.picking() && s.desk.steps.len() == 2 && s.desk.edit.p[TEMP] > 0.0 && s.desk.edit.p[TINT] != 0.0 && s.to_say.is_empty()
-    act_on(mut s, .Undo)
+    edit(mut s, .Undo)
     assert s.desk.edit.is_plain()
-    act_on(mut s, .Spot { of: .Mixer })
+    edit(mut s, .Spot { of: .Mixer })
     let mix = s.desk.mix
     s.spot_found(.Mixer, [120u8, 120, 121, 255], 0.0)
     assert s.picking() && s.desk.mix == mix && s.spot_text().contains("gray")
     s.spot_found(.Mixer, [60u8, 150, 60, 255], 0.0)
     assert !s.picking() && s.desk.mix == 3 && s.desk.edit.is_plain()
     // A red wall can't become gray.
-    act_on(mut s, .Spot { of: .Neutral })
+    edit(mut s, .Spot { of: .Neutral })
     s.spot_found(.Neutral, [180u8, 30, 30, 255], 0.0)
     assert s.to_say.starts_with("As gray as")
 }
 
 test "marks change no edit, and only the edited side of the window has them" {
     let s = spot_desk()
-    act_on(mut s, .Marks)
+    edit(mut s, .Marks)
     assert s.todo.is_empty() && s.desk.edit.is_plain() && s.desk.steps.len() == 1
-    act_on(mut s, .Compare)
+    edit(mut s, .Compare)
     assert s.shot(1.0, false) is .Some(a) && a.marks && s.shot(1.0, true) is .Some(b) && !b.marks
-    act_on(mut s, .Spot { of: .Mixer })
+    edit(mut s, .Spot { of: .Mixer })
     assert s.shot(1.0, false) is .Some(c) && !c.marks
-    act_on(mut s, .Crop)
+    edit(mut s, .Crop)
     assert s.shot(1.0, false) is .Some(d) && !d.marks
     tell(mut s, .Go { to: .Presets })
     assert s.shot(1.0, false) is .Some(e) && !e.marks

@@ -249,11 +249,17 @@ pub const MASK_DISTANCE: u32 = 1
 pub const MASK_COLOR: u32 = 2
 
 /// How far off everything in the edited picture is, 0 for the nearest and 255 for the farthest. Empty without a depth map.
-pub fn distance_picture(image: u32, e: Edit, g: Geometry, w: u32, h: u32) -> Vec<u8> needs { Native } { gray_picture(image, e.recipe(g, 0), w, h, MASK_DISTANCE) }
+pub fn distance_picture(image: u32, e: Edit, g: Geometry, w: u32, h: u32) -> Vec<u8> needs { Native } { gray_picture(image, e.recipe(g, 0), w, h, Tile { w, h }, MASK_DISTANCE) }
 
-fn gray_picture(image: u32, r: Recipe, w: u32, h: u32, what: u32) -> Vec<u8> needs { Native } {
-    let px: Vec<u8> = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0)
-    if Native.mask_pixels(image, r, w, h, Tile { w, h }, what, mut px) == 0 { return [] }
+/// Part of a picture of `what`, as RGBA. Empty when it can't be drawn.
+fn mask_px(image: u32, r: Recipe, w: u32, h: u32, part: Tile, what: u32) -> Vec<u8> needs { Native } {
+    let px: Vec<u8> = Vec.filled<u8>(part.w.to_u64() * part.h.to_u64() * 4, 0)
+    if Native.mask_pixels(image, r, w, h, part, what, mut px) == 0 { return [] }
+    px
+}
+
+fn gray_picture(image: u32, r: Recipe, w: u32, h: u32, part: Tile, what: u32) -> Vec<u8> needs { Native } {
+    let px = mask_px(image, r, w, h, part, what)
     [px[i * 4] for i in 0..px.len() / 4]
 }
 

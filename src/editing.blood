@@ -170,7 +170,6 @@ pub enum EditMsg {
     Shape { ix: u64 }
     /// Width (0) or height (1) of the custom shape, as typed.
     Ratio { ix: u64, text: str }
-    RatioTyped
     /// From landscape to portrait and back.
     Swap
     Angle { to: f64 }
@@ -355,14 +354,31 @@ pub fn State.set_steps(mut s: State, move steps: Vec<Step>) {
 
 // ---- opening and leaving ----
 
+/// Ends whatever was going on with the open photo.
+priv fn State.leave_photo(mut s: State) {
+    s.wrap_up()
+    s.end_mend()
+    s.end_spot()
+    s.end_masks()
+}
+
+/// Puts the other tools away before one is taken up. A new tool has to be added here and to `hands_free`.
+fn State.lay_down(mut s: State) {
+    s.end_mend()
+    s.end_spot()
+    s.disarm()
+    s.desk.original = false
+    s.desk.point = .None
+}
+
+/// Whether the photo is open in Edit with no tool on it.
+pub fn State.hands_free(s: State) -> bool { s.screen is .Edit && !s.cropping() && !s.desk.mending && !s.picking() }
+
 pub fn State.go(mut s: State, to: Screen) {
     s.menu = .None
     if !(to is .Library) && s.active == 0 { return }
     if s.screen is .Edit && !(to is .Edit) {
-        s.wrap_up()
-        s.end_mend()
-        s.end_spot()
-        s.end_masks()
+        s.leave_photo()
     }
     if to is .Presets && !(s.screen is .Presets) {
         s.shelf.original = false
@@ -386,9 +402,7 @@ pub fn State.follow(mut s: State) {
         if want == 0 { s.screen = .Library }
         return
     }
-    s.wrap_up()
-    s.end_mend()
-    s.end_spot()
+    s.leave_photo()
     if s.desk.image != 0 { s.todo.push(.DropImage { image: s.desk.image }) }
     s.desk.image = 0
     s.desk.rough = false
@@ -411,7 +425,6 @@ pub fn State.follow(mut s: State) {
         s.screen = .Library
         return
     }
-    s.end_masks()
     s.todo.push(.OpenPhoto { key: want })
     s.film_reveal()
 }
@@ -499,6 +512,9 @@ pub fn State.zoomed(s: State) -> bool { s.zoom_now() > 1.0 && s.screen is .Edit 
 /// The open photo's place: the whole picture is `w` by `h` points, and the part in view is `see`.
 @derive(Copy)
 pub struct Stage { pub w: f32, pub h: f32, pub see: ui.Rect }
+
+/// A place on the visible part of the photo, in points, as a part of the whole picture, 0-1.
+pub fn Stage.place(st: Stage, x: f32, y: f32) -> (f64, f64) { (((x + st.see.x) / st.w).to_f64(), ((y + st.see.y) / st.h).to_f64()) }
 
 pub fn State.stage_size(s: State) -> ui.Size {
     ui.Size { w: std.num.max(80.0, s.win.w - s.panel_w()), h: std.num.max(80.0, s.win.h - TOP_H - TOOLS_H - (if s.cropping() { TURNS_H } else { 0.0 }) - FILM_H) }
@@ -640,13 +656,6 @@ fn State.reset_one(mut s: State, ix: u64) {
     s.commit("Reset ${std.text.lower(setting_title(ix))}")
 }
 
-/// Sets both, as one step.
-fn State.set_balance(mut s: State, temp: f64, tint: f64, label: str) {
-    s.slide(TEMP, temp)
-    s.slide(TINT, tint)
-    s.commit(label)
-}
-
 /// A setting, or for rays that follow the photo's light, where that is.
 pub fn State.value_of(s: State, ix: u64) -> f64 {
     if (ix == RAYS_X || ix == RAYS_Y) && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .Some((x, y)) { return std.f64.round((if ix == RAYS_X { x } else { y }).to_f64() * 100.0) }
@@ -655,14 +664,10 @@ pub fn State.value_of(s: State, ix: u64) -> f64 {
 
 priv fn State.start_crop(mut s: State) {
     if s.cropping() || s.desk.key == 0 { return }
-    s.end_mend()
-    s.end_spot()
-    s.disarm()
+    s.lay_down()
     s.desk.crop_from = .Some(s.desk.edit.clone())
     s.desk.shape = .Free
     s.desk.across = false
-    s.desk.original = false
-    s.desk.point = .None
 }
 
 priv fn State.end_crop(mut s: State, keep: bool) {
@@ -745,7 +750,7 @@ priv fn State.drag(mut s: State, kind: ui.DragKind, x: f32, y: f32, from_x: f32,
 /// Where the handle of the lamp (`LAMP_X`) or of the rays (`RAYS_X`) is on the visible part of the photo,
 /// in points. Shown while its section is open. One outside the photo is shown at its edge.
 pub fn State.lamp_spot(s: State, ix: u64) -> Option<(f32, f32)> {
-    if !(s.screen is .Edit) || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.cropping() || s.desk.mending || s.picking() || s.desk.original || s.desk.image == 0 || !(s.desk.masking.arm is .None) || !(s.mask_ix() is .None) { return .None }
+    if !s.hands_free() || !s.desk.folds[if ix == LAMP_X { 8 } else { 9 }] || s.desk.original || s.desk.image == 0 || !(s.desk.masking.arm is .None) || !(s.mask_ix() is .None) { return .None }
     let .Some(a) = s.asset(s.desk.key) else { return .None }
     if ix == RAYS_X && s.desk.edit.p[RAYS_PLACED] == 0.0 && s.desk.sun is .None { return .None }
     let (x, y) = s.desk.edit.geometry(a.w, a.h, false).from_photo(s.value_of(ix) / 100.0, s.value_of(ix + 1) / 100.0)
@@ -785,9 +790,8 @@ priv fn State.grab_lamp(mut s: State, x: f32, y: f32, ix: u64) -> Option<Grab> {
 }
 
 priv fn State.lamp_to(mut s: State, ix: u64, x: f32, y: f32) {
-    let .Some(a) = s.asset(s.desk.key) else { return }
-    let st = s.stage()
-    let (u, v) = s.desk.edit.geometry(a.w, a.h, false).to_photo(((x + st.see.x) / st.w).to_f64(), ((y + st.see.y) / st.h).to_f64())
+    let .Some(f) = s.ground() else { return }
+    let (u, v) = f.photo(x, y)
     s.desk.edit.set(ix, u * 100.0)
     s.desk.edit.set(ix + 1, v * 100.0)
 }
@@ -852,10 +856,8 @@ pub fn State.shown_percent(s: State) -> Option<u64> {
 /// Goes on with the line to `(x, y)`, in points on the visible part of the photo.
 priv fn State.brush_to(mut s: State, x: f32, y: f32) {
     let .Some(a) = s.asset(s.desk.key) else { return }
-    let st = s.stage()
     let g = s.desk.edit.geometry(a.w, a.h, false)
-    let at_x = ((x + st.see.x) / st.w).to_f64()
-    let at_y = ((y + st.see.y) / st.h).to_f64()
+    let (at_x, at_y) = s.stage().place(x, y)
     let (u, v) = g.to_photo(at_x, at_y)
     let long = std.num.max(std.num.max(a.w, a.h), 1).to_f64()
     let r = std.f64.clamp((s.desk.brush / 2.0).to_f64() * s.brush_point(at_x, at_y), 0.0005, 0.5)
@@ -1273,7 +1275,6 @@ pub fn State.on_edit(mut s: State, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
             }
             s.desk.ratio_typing = .Some((ix, text))
         }
-        .RatioTyped => {}
         .Swap => if s.cropping() { s.swap_shape() }
         .Angle { to } => if s.cropping() { s.desk.edit.angle = std.f64.clamp(std.f64.round(to * 10.0) / 10.0, -ANGLE_MAX, ANGLE_MAX) }
         .Vertical { to } => if s.cropping() { s.desk.edit.vertical = std.f64.clamp(std.f64.round(to), -100.0, 100.0) }

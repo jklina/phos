@@ -31,11 +31,16 @@ pub fn mix_setting(color: u64, part: u64) -> u64 { MIXER + color * 3 + part }
 
 // ---- the sections ----
 
+/// `Desk.folds` with one section open.
+fn only_open(ix: u64) -> [bool; 12] {
+    let out = [false; 12]
+    out[ix] = true
+    out
+}
+
 /// Opens a section, which closes the others, or closes it.
 fn State.fold(mut s: State, ix: u64) {
-    let open = !s.desk.folds[ix]
-    s.desk.folds = [false; 12]
-    s.desk.folds[ix] = open
+    s.desk.folds = if s.desk.folds[ix] { [false; 12] } else { only_open(ix) }
     s.desk.point = .None
 }
 

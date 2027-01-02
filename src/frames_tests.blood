@@ -212,11 +212,11 @@ test "several photos share a width once their frames have one shape, and a long 
     out(mut s, .Size { to: .Long { px: 1080 } })
     out(mut s, .Frame { to: Frame { shape: 2, ..s.out.frame } })
     assert s.out.span == .Wide { px: 1080 } && !s.by_long()
-    for i in 0u64..3 { assert s.sizes_of(i).1 == (1080u32, 1350u32) }
+    for i in 0u64..3 { assert (s.sizes_of(i).1.w, s.sizes_of(i).1.h) == (1080u32, 1350u32) }
     out(mut s, .Type { wide: false, text: "1000" })
-    assert s.out.span == .High { px: 1000 } && s.sizes_of(1).1 == (800u32, 1000u32)
+    assert s.out.span == .High { px: 1000 } && (s.sizes_of(1).1.w, s.sizes_of(1).1.h) == (800u32, 1000u32)
     out(mut s, .Frame { to: Frame { shape: AS_PHOTO, ..s.out.frame } })
-    assert s.out.span == .Long { px: 1000 } && s.sizes_of(1).1.0 == 1000
+    assert s.out.span == .Long { px: 1000 } && s.sizes_of(1).1.w == 1000
     // The estimate goes by the photos in the files, as frames take next to nothing.
     out(mut s, .Size { to: .Own })
     let l = s.out.laid(s.own_size())

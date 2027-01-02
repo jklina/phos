@@ -573,13 +573,17 @@ pub fn Edit.from_text(text: str) -> Edit fails { std.json.Bad } {
 
 // ---- parts that go together ----
 
-/// `e` with everything but crop, straighten, perspective, rotate, flip, repairs and masks taken from `from`.
-pub fn Edit.with_looks(e: Edit, from: Edit) -> Edit {
-    Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, vertical: e.vertical, horizontal: e.horizontal, repairs: e.repairs.clone(), masks: e.masks.clone(), ..from.clone() }
-}
+/// `e` with everything from `from` but what belongs to one photo: crop, perspective and so on, repairs and masks.
+pub fn Edit.with_looks(e: Edit, from: Edit) -> Edit { e.with_groups(from, groups_at_first()) }
+
+/// What of `e` can be a preset: nothing of the photo it was made on.
+pub fn Edit.as_preset(e: Edit) -> Edit { Edit { preset: "", strength: 100.0, ..Edit.new().with_looks(e) } }
 
 /// Only the crop, straighten, perspective, rotate and flip of `e`: the photo without adjustments, repairs and masks.
-pub fn Edit.shape_only(e: Edit) -> Edit { Edit { repairs: [], masks: [], ..e.with_looks(Edit.new()) } }
+pub fn Edit.shape_only(e: Edit) -> Edit { Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, vertical: e.vertical, horizontal: e.horizontal, ..Edit.new() } }
+
+/// The same with its repairs.
+pub fn Edit.unadjusted(e: Edit) -> Edit { Edit { repairs: e.repairs.clone(), ..e.shape_only() } }
 
 /// "None", "Custom", a preset's name, or "Golden Hour + teal" when there is a look.
 pub fn Edit.summary(e: Edit) -> str {

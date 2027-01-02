@@ -123,8 +123,7 @@ priv fn mixer_graph(s: State, mut v: ui.View<Msg>, w: f32) {
     v.stack("graph", ui.Box { style: ring(mut v, v.scope_id().child("graph")), ..fixed(w, MIX_H) }) { mut v =>
         v.rect("back", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(BG)), radius: 4.0 }), ..ui.Box.fill() })
         v.row("hues", ui.Box { align: .End, ..ui.Box.fill() }) { mut v =>
-            let stops = stops_of(SHADOW_HUE)
-            for i in 0..stops.len() - 1 { v.rect("part$i", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(stops[i]), to: rgb(stops[i + 1]) }) }), ..fixed(w / (stops.len() - 1).to_f32(), 6.0) }) }
+            color_strip(mut v, stops_of(SHADOW_HUE), w, 6.0)
         }
         v.decorative()
         v.canvas("line", ui.Size { w, h: MIX_H }) { mut g, _now =>

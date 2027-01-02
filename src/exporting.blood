@@ -545,9 +545,11 @@ pub fn State.proof_geometry(s: State) -> (Geometry, Edit) {
 
 /// The previewed picture's own size in pixels, and the one it gets.
 pub fn State.own_size(s: State) -> (u32, u32) { s.proof_geometry().0.pixels(most_pixels(s.out.format)) }
+/// How its file is laid out.
+pub fn State.proof_laid(s: State) -> Laid { s.out.laid(s.own_size()) }
 /// That of its file, with the frame, and the largest that can be.
 pub fn State.new_size(s: State) -> (u32, u32) {
-    let l = s.out.laid(s.own_size())
+    let l = s.proof_laid()
     (l.w, l.h)
 }
 pub fn State.full_size(s: State) -> (u32, u32) {
@@ -583,7 +585,7 @@ priv fn State.reframe(mut s: State, to: Frame) {
 priv fn State.move_stamp(mut s: State, x: f64, y: f64, dx: f64, dy: f64, snap: bool) {
     let (mw, mh) = (s.out.proof.stamp[0], s.out.proof.stamp[1])
     if mw == 0 { return }
-    let f = s.out.finish(s.out.laid(s.own_size()))
+    let f = s.out.finish(s.proof_laid())
     s.out.stamp.x = moved(x, dx, f.room_w, mw, snap)
     s.out.stamp.y = moved(y, dy, f.room_h, mh, snap)
     s.prove()
@@ -645,12 +647,11 @@ priv fn State.want_colors(mut s: State) {
     for i in first..end { if s.needs_colors(s.out.keys[i]) { s.pool.renew(s.out.keys[i]) } }
 }
 
-/// The own size of photo `i` of the export, and the one it gets.
-pub fn State.sizes_of(s: State, i: u64) -> ((u32, u32), (u32, u32)) {
+/// The own size of photo `i` of the export, and how its file is laid out.
+pub fn State.sizes_of(s: State, i: u64) -> ((u32, u32), Laid) {
     let key = s.out.keys[i]
     let own = if key == s.out.proof.key { s.own_size() } else { whole_pixels(s.size_of(s.asset(key) ?? Asset {}), most_pixels(s.out.format)) }
-    let l = s.out.laid(own)
-    (own, (l.w, l.h))
+    (own, s.out.laid(own))
 }
 
 /// Has the preview made again when something about the files changed.
@@ -661,13 +662,13 @@ fn State.prove(mut s: State) {
         // Kept, as there can be thousands and the window asks with every frame.
         let all = 0.0f64
         for i in 0..s.out.keys.len() {
-            let l = s.out.laid(s.sizes_of(i).0)
+            let l = s.sizes_of(i).1
             all += l.pw.to_f64() * l.ph.to_f64()
         }
         s.out.proof.all = all
         s.out.proof.all_of = .Some(of)
     }
-    let l = s.out.laid(s.own_size())
+    let l = s.proof_laid()
     let want = Asked { laid: l, finish: s.out.finish(l), what: s.out.stamp.what(), format: s.out.file_format(), edit: s.edit_of(s.out.proof.key) }
     if s.out.proof.asked is .Some(was) && was == want { return }
     s.out.proof.asked = .Some(want)
@@ -715,7 +716,7 @@ priv fn State.proof_event(mut s: State, ev: NativeEvent) {
         let (w, h) = size_in(n)
         s.out.proof.w = w
         s.out.proof.h = h
-        let l = s.out.laid(s.own_size())
+        let l = s.proof_laid()
         s.out.proof.area = l.pw.to_f64() * l.ph.to_f64()
         s.out.proof.bytes = [0; 6]
         s.look_at(s.out.proof.x, s.out.proof.y)
@@ -785,7 +786,7 @@ priv fn State.look_at(mut s: State, x: f64, y: f64) {
 pub fn State.proof_stamp(s: State) -> Option<ui.Rect> {
     let (mw, mh) = (s.out.proof.stamp[0], s.out.proof.stamp[1])
     let .Some(st) = s.proof_stage() else { return .None }
-    let l = s.out.laid(s.own_size())
+    let l = s.proof_laid()
     // While another size is on its way the two don't fit together.
     if mw == 0 || l.w != s.out.proof.w || l.h != s.out.proof.h || s.out.stamp.what().is_empty() { return .None }
     let (x, y) = s.out.finish(l).mark_at(mw, mh)

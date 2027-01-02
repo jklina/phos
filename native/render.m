@@ -133,7 +133,7 @@ static float grain_at(float2 p) {
 }
 
 static float curve_at(constant float *curve, float x) {
-    float at = clamp(x, 0., 1.) * 1023;
+    float at = clamp(x, 0., 1.) * (CURVE_STEPS - 1);
     uint i = min(uint(at), 1022u);
     return mix(curve[i], curve[i + 1], at - i);
 }
@@ -499,7 +499,7 @@ static float3 settled(constant Job &j, texture2d<float> img, texture2d<float> de
     // 12. Contrast
     c = OWN(contrast) > 0 ? mix(c, c * c * (3 - 2 * c), OWN(contrast)) : mix(c, .5 + (c - .5) * .55, -OWN(contrast));
     // 13. Curve
-    c = float3(curve_at(curve, c.r), curve_at(curve + 1024, c.g), curve_at(curve + 2048, c.b));
+    c = float3(curve_at(curve, c.r), curve_at(curve + CURVE_STEPS, c.g), curve_at(curve + CURVE_STEPS * 2, c.b));
     // 13b. Fade
     c += j.fade * (.16 * (1 - c) * (1 - c) - .05 * c * c);
     // 14. Color mixer
@@ -855,7 +855,7 @@ static id<MTLTexture> cube_texture(uint32_t n) {
 
 static id<MTLLibrary> shader_made(BOOL masks, NSError **e) {
     MTLCompileOptions *how = [MTLCompileOptions new];
-    how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS), @"MASKS": @(masks), @"SL_MASKS": @(SL_MASKS)};
+    how.preprocessorMacros = @{@"HDR_STOPS": @(HDR_STOPS), @"MASKS": @(masks), @"SL_MASKS": @(SL_MASKS), @"CURVE_STEPS": @(CURVE_STEPS)};
     return [g_dev newLibraryWithSource:SHADER options:how error:e];
 }
 
@@ -1838,6 +1838,16 @@ void sl_surface_drop(uint32_t slot) {
 
 static void free_pixels(void *info, const void *data, size_t size) { free((void *)data); }
 
+CGImageRef sl_picture(uint8_t *px, size_t w, size_t h) {
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, px, w * h * 4, free_pixels);
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef out = CGImageCreate(w, h, 8, 32, w * 4, srgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big,
+                                   data, NULL, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(srgb);
+    CGDataProviderRelease(data);
+    return out;
+}
+
 static CGImageRef draw_strips(drawing d, BOOL (^stopped)(void)) {
     uint32_t w = d.w, h = d.h;
     size_t row = (size_t)w * 4;
@@ -1850,13 +1860,7 @@ static CGImageRef draw_strips(drawing d, BOOL (^stopped)(void)) {
         if (ok) [to getBytes:px + row * y bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, MIN(h - y, STRIP)) mipmapLevel:0];
     }
     if (!ok) { free(px); return NULL; }
-    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, px, row * h, free_pixels);
-    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGImageRef out = CGImageCreate(w, h, 8, 32, row, srgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big,
-                                   data, NULL, false, kCGRenderingIntentDefault);
-    CGColorSpaceRelease(srgb);
-    CGDataProviderRelease(data);
-    return out;
+    return sl_picture(px, w, h);
 }
 
 // Makes the depth map and keeps it, for when the photo is drawn again.

@@ -66,33 +66,32 @@ priv fn out_part(s: State, mut v: ui.View<Msg>, i: u64) {
             }
         }
     }
-    v.rect("rule$i", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)) }) })
+    thin_rule(mut v, "rule$i")
 }
 
 /// What is chosen in one of `OUT_PARTS`, in a few words.
 pub fn part_sum(s: State, i: u64) -> str {
-    let o = s.out.clone()
     match i {
-        0 => "${FORMATS[o.format]}${if keeps_all(o.format) { "" } else if o.exact() { ", lossless" } else { ", ${number(o.quality)}%" }}"
+        0 => "${FORMATS[s.out.format]}${if keeps_all(s.out.format) { "" } else if s.out.exact() { ", lossless" } else { ", ${number(s.out.quality)}%" }}"
         1 => {
-            if o.keys.len() < 2 {
+            if s.out.keys.len() < 2 {
                 let (w, h) = s.new_size()
                 return "${count(w)} × ${count(h)}"
             }
-            match o.span { .Own => "Original", .Long { px } => "${count(px)} on the long edge", .Wide { px } => "${count(px)} wide", .High { px } => "${count(px)} high" }
+            match s.out.span { .Own => "Original", .Long { px } => "${count(px)} on the long edge", .Wide { px } => "${count(px)} wide", .High { px } => "${count(px)} high" }
         }
         2 => {
-            if !o.frame.on { return "Off" }
-            let ink = match o.frame.ink { .White => "White", .Black => "Black", .Own => "Own color", .Photo { role } => ROLES[role] }
-            let shape = match o.frame.shape { 0 => "as the photo", 1 => "square", _ => FRAME_SHAPES[o.frame.shape] }
-            "$ink, $shape, ${o.frame.width}%"
+            if !s.out.frame.on { return "Off" }
+            let ink = match s.out.frame.ink { .White => "White", .Black => "Black", .Own => "Own color", .Photo { role } => ROLES[role] }
+            let shape = match s.out.frame.shape { 0 => "as the photo", 1 => "square", _ => FRAME_SHAPES[s.out.frame.shape] }
+            "$ink, $shape, ${s.out.frame.width}%"
         }
         3 => {
-            if !o.stamp.on { return "Off" }
-            let what = o.stamp.what()
-            if what.is_empty() { if o.stamp.picture { "No picture" } else { "No text" } } else if o.stamp.picture { last_name(what) } else { what }
+            if !s.out.stamp.on { return "Off" }
+            let what = s.out.stamp.what()
+            if what.is_empty() { if s.out.stamp.picture { "No picture" } else { "No text" } } else if s.out.stamp.picture { last_name(what) } else { what }
         }
-        _ => "${if std.text.trim(o.copyright).is_empty() { "No copyright" } else { "Copyright" }}, ${if o.place { "location" } else { "no location" }}"
+        _ => "${if std.text.trim(s.out.copyright).is_empty() { "No copyright" } else { "Copyright" }}, ${if s.out.place { "location" } else { "no location" }}"
     }
 }
 
@@ -141,7 +140,7 @@ priv fn format_card(s: State, mut v: ui.View<Msg>, i: u64, most: u64) {
     let on = s.out.format == i
     let w = (INSIDE - 14.0) / 3.0
     let bytes = s.weight(i)
-    let st = v.style(ui.Style { bg: .Some(rgb(if on { RAISE2 } else { RAISE })), hover_bg: .Some(rgb(RAISE2)), border_w: 1.5, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 7.0, focus_for: v.scope_id().index(i) })
+    let st = card_style(mut v, v.scope_id().index(i), on)
     v.col_ix(i, ui.Box { gap: 3.0, pad: ui.Insets.xy(10.0, 6.0), style: st, ..fixed(w, 56.0) }) { mut v =>
         v.on_click(send_out(.Format { ix: i }))
         words(mut v, FORMATS[i], 13.0, ui.FACE_SEMIBOLD, TEXT)
@@ -315,7 +314,8 @@ priv fn shapes(s: State, mut v: ui.View<Msg>, well: ui.StyleId) {
     v.scroll("shapes", ui.Box { w: .Fill, h: pt(std.num.min(rows, 5).to_f32() * 21.0 + 13.0), style: well }) { mut v =>
         v.col("rows", ui.Box { h: .Hug, gap: 5.0, pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
             for i in 0..n {
-                let ((w, h), (to_w, to_h)) = s.sizes_of(i)
+                let ((w, h), l) = s.sizes_of(i)
+                let (to_w, to_h) = (l.w, l.h)
                 v.row_ix(i, ui.Box { h: pt(16.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                     small(mut v, "${count(w)} × ${count(h)}", MUTED)
                     words(mut v, if to_w == w && to_h == h { "as it is" } else { "${count(to_w)} × ${count(to_h)}" }, 12.0, ui.FACE_SEMIBOLD, TEXT)

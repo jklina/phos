@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #import "marks.h"
+#import "render.h"
 
 extern void phos_finish(const uint8_t *px, size_t len, uint64_t stride, uint32_t w, uint32_t h, const uint8_t *mark, size_t mark_len,
                         uint32_t mw, uint32_t mh, const sl_finish *f, uint8_t *out, size_t out_len);
@@ -165,20 +166,6 @@ static CGContextRef draw_picture(CGImageRef img, const sl_finish *f) {
     return cx;
 }
 
-static void free_pixels(void *info, const void *data, size_t size) { free((void *)data); }
-
-// A picture of px, which it frees, as sl_draw_whole makes them.
-static CGImageRef picture_of(uint8_t *px, size_t w, size_t h) CF_RETURNS_RETAINED;
-static CGImageRef picture_of(uint8_t *px, size_t w, size_t h) {
-    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, px, w * h * 4, free_pixels);
-    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGImageRef out = CGImageCreate(w, h, 8, 32, w * 4, srgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big,
-                                   data, NULL, false, kCGRenderingIntentDefault);
-    CGColorSpaceRelease(srgb);
-    CGDataProviderRelease(data);
-    return out;
-}
-
 uint32_t sl_finished(SLFinish *finish, CGImageRef picture, CGImageRef stops, BOOL saving, CGImageRef *whole, CGImageRef *light, uint32_t *mark) {
     if (!finish) { *whole = CGImageRetain(picture); *light = CGImageRetain(stops); return 0; }
     const sl_finish *f = &finish->how;
@@ -203,7 +190,7 @@ uint32_t sl_finished(SLFinish *finish, CGImageRef picture, CGImageRef stops, BOO
         CFDataRef px = CGDataProviderCopyData(CGImageGetDataProvider(picture));
         phos_finish(CFDataGetBytePtr(px), CFDataGetLength(px), CGImageGetBytesPerRow(picture), w, h, drawn, (size_t)mw * mh * 4, mw, mh, f, out, size);
         CFRelease(px);
-        *whole = picture_of(out, f->w, f->h);
+        *whole = sl_picture(out, f->w, f->h);
     }
     size_t lw = (f->w + 1) / 2, lh = (f->h + 1) / 2;
     uint8_t *dim = out && stops ? malloc(lw * lh * 4) : NULL;
@@ -212,7 +199,7 @@ uint32_t sl_finished(SLFinish *finish, CGImageRef picture, CGImageRef stops, BOO
         phos_finish_stops(CFDataGetBytePtr(px), CFDataGetLength(px), (uint32_t)CGImageGetWidth(stops), (uint32_t)CGImageGetHeight(stops), w, h,
                           drawn, (size_t)mw * mh * 4, mw, mh, f, dim, lw * lh * 4);
         CFRelease(px);
-        *light = picture_of(dim, lw, lh);
+        *light = sl_picture(dim, lw, lh);
     }
     CGContextRelease(cx);
     return wrong;

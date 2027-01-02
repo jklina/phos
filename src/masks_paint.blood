@@ -2,7 +2,7 @@
 namespace phos
 
 /// The masks' tiles, which share one picture, and what it was last made from.
-struct MaskTiles { slot: ui.ExternalSlot, of: Option<TilesOf> = .None, areas: Vec<Area> = [], spread_of: Option<(u32, Edit)> = .None, spread_key: u32 = 0 }
+struct MaskTiles { slot: ui.ExternalSlot, of: Option<TilesOf> = .None, areas: Vec<Area> = [], seen: Vec<Mask> = [], spread_of: Option<(u32, Edit)> = .None, spread_key: u32 = 0 }
 
 /// Where one mask acts, as gray pixels.
 priv struct Area { mask: Mask, px: Vec<u8> }
@@ -58,7 +58,7 @@ fn paint_masks(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut t: Mask
         r.invalidate(ui.app.MAIN)
     }
     let ready = depth == DEPTH_READY
-    let shape = Edit { repairs: s.desk.edit.repairs.clone(), ..s.desk.edit.shape_only() }
+    let shape = s.desk.edit.unadjusted()
     let g = shape.geometry(a.w, a.h, false)
     if chosen && ready && !(t.spread_of is .Some(was) && was.0 == s.desk.image && was.1 == shape) {
         let (w, h) = g.fit(220)
@@ -66,9 +66,16 @@ fn paint_masks(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut t: Mask
         t.spread_of = .Some((s.desk.image, shape.clone()))
         r.invalidate(ui.app.MAIN)
     }
-    let now = TilesOf { image: s.desk.image, edit: shape, masks: [Mask { on: m.on, ..m.area_only() } for m in s.desk.edit.masks], depth: ready, w: s.panel_w() - 32.0, scale }
-    if t.of is .Some(was) && was == now && !s.desk.masking.tiles.is_none() { return }
-    if !(t.of is .Some(was) && was.image == now.image && was.edit == now.edit && was.depth == now.depth && was.w == now.w && was.scale == now.scale) { t.areas = [] }
+    let wide = s.panel_w() - 32.0
+    let same = t.of is .Some(was) && was.image == s.desk.image && was.edit == shape && was.depth == ready && was.w == wide && was.scale == scale
+    // With every turn of the window's loop, so nothing is copied: what was painted can be long.
+    if same && t.seen == s.desk.edit.masks && !s.desk.masking.tiles.is_none() { return }
+    let now = TilesOf { image: s.desk.image, edit: shape, masks: [Mask { on: m.on, ..m.area_only() } for m in s.desk.edit.masks], depth: ready, w: wide, scale }
+    if t.of is .Some(was) && was == now && !s.desk.masking.tiles.is_none() {
+        t.seen = s.desk.edit.masks.clone()
+        return
+    }
+    if !same { t.areas = [] }
     let tw = px(mask_tile_w(now.w) * scale)
     let th = px(MASK_TILE_H * scale)
     // The picture is as large as it takes to fill the tile, which shows its middle.
@@ -97,6 +104,7 @@ fn paint_masks(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut t: Mask
     s.desk.masking.tiles = ui.ImageId.external(t.slot)
     s.desk.masking.tiles_of = [m.id for m in s.desk.edit.masks]
     t.of = .Some(move now)
+    t.seen = s.desk.edit.masks.clone()
     r.invalidate(ui.app.MAIN)
 }
 
@@ -105,9 +113,8 @@ priv fn area_of(image: u32, e: Edit, g: Geometry, m: Mask, w: u32, h: u32, part:
     lay_brushes(image, one)
     let r = one.recipe(g, 0)
     r.show_mask(one, 1)
-    let px: Vec<u8> = Vec.filled<u8>(part.w.to_u64() * part.h.to_u64() * 4, UNKNOWN)
-    let _ = Native.mask_pixels(image, r, w, h, part, MASK_AREA, mut px)
-    [px[i * 4] for i in 0..px.len() / 4]
+    let px = gray_picture(image, r, w, h, part, MASK_AREA)
+    if px.is_empty() { Vec.filled<u8>(part.w.to_u64() * part.h.to_u64(), UNKNOWN) } else { px }
 }
 
 /// Puts a `w` by `h` gray picture with round corners on the sheet.
@@ -151,8 +158,8 @@ fn take_spot(mut s: State, mask: u32, x: f64, y: f64) needs { Native } {
 
 /// The average of a part of what masks go by, 0-1.
 priv fn mean_of(image: u32, r: Recipe, w: u32, h: u32, part: Tile, what: u32) -> Option<[f64; 3]> needs { Native } {
-    let px: Vec<u8> = Vec.filled<u8>(part.w.to_u64() * part.h.to_u64() * 4, 0)
-    if Native.mask_pixels(image, r, w, h, part, what, mut px) == 0 { return .None }
+    let px = mask_px(image, r, w, h, part, what)
+    if px.is_empty() { return .None }
     let sum: [f64; 3] = [0.0; 3]
     let n = px.len() / 4
     for i in 0..n { for c in 0u64..3 { sum[c] += px[i * 4 + c].to_f64() } }

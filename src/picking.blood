@@ -22,11 +22,9 @@ fn State.start_spot(mut s: State, of: Spot) {
     let stop = s.desk.spot == of
     s.end_spot()
     if stop || s.cropping() || s.desk.image == 0 || !(s.screen is .Edit) { return }
-    s.end_mend()
+    s.lay_down()
     s.end_masks()  // what it finds is for the whole photo
     s.menu = .None
-    s.desk.original = false
-    s.desk.point = .None
     s.desk.spot = of
 }
 
@@ -38,10 +36,10 @@ fn State.end_spot(mut s: State) {
 }
 
 /// The end of a drag while choosing: one that stayed where it began is the click.
-fn State.click_spot(mut s: State, x: f32, y: f32, from_x: f32, from_y: f32) {
-    if std.f32.hypot(x - from_x, y - from_y) > SPOT_SLIP { return }
-    let st = s.stage()
-    s.todo.push(.Measure { of: s.desk.spot, x: ((from_x + st.see.x) / st.w).to_f64(), y: ((from_y + st.see.y) / st.h).to_f64() })
+fn State.click_spot(mut s: State, to_x: f32, to_y: f32, from_x: f32, from_y: f32) {
+    if std.f32.hypot(to_x - from_x, to_y - from_y) > SPOT_SLIP { return }
+    let (x, y) = s.stage().place(from_x, from_y)
+    s.todo.push(.Measure { of: s.desk.spot, x, y })
 }
 
 /// Moves the mark by keyboard, by a part of what is seen of the photo; it starts in the middle.
@@ -82,7 +80,7 @@ pub fn Edit.before_mixer(e: Edit) -> Edit {
 
 /// The picture as white balance gets it in step 7, but `ev` stops brighter: only what comes before it.
 pub fn Edit.before_balance(e: Edit, ev: f64) -> Edit {
-    let out = Edit { crop: e.crop, angle: e.angle, rot: e.rot, flip: e.flip, vertical: e.vertical, horizontal: e.horizontal, repairs: e.repairs.clone(), ..Edit.new() }
+    let out = e.unadjusted()
     for ix in [CLARITY, DEHAZE, SHARPEN, NOISE, FOG, FOG_START, CLOUD, CLOUD_HEIGHT] { out.p[ix] = e.p[ix] }
     out.set(EXPOSURE, ev)
     out
@@ -103,7 +101,7 @@ pub fn mean_light(px: [u8]) -> [f64; 3] {
 // ---- the mixer ----
 
 /// Hue in degrees, saturation and value.
-priv fn hue_of(c: [f64; 3]) -> (f64, f64, f64) {
+pub fn hue_of(c: [f64; 3]) -> (f64, f64, f64) {
     let hi = std.f64.max(c[0], std.f64.max(c[1], c[2]))
     let d = hi - std.f64.min(c[0], std.f64.min(c[1], c[2]))
     if d <= 0.0 { return (0.0, 0.0, hi) }
@@ -183,7 +181,9 @@ pub fn State.spot_found(mut s: State, of: Spot, px: [u8], ev: f64) {
     let now = balanced(light, temp, tint)
     let far = std.f64.max(now[0], std.f64.max(now[1], now[2])) / std.f64.max(std.f64.min(now[0], std.f64.min(now[1], now[2])), 0.0000001)
     if far > 1.05 { s.to_say = "As gray as Temperature and Tint can make it" }
-    s.set_balance(temp, tint, "White balance from a spot")
+    s.slide(TEMP, temp)
+    s.slide(TINT, tint)
+    s.commit("White balance from a spot")
 }
 
 // ---- clipping ----
@@ -207,7 +207,7 @@ pub fn clipped(px: [u8]) -> (f32, f32) {
 pub const CLIP_LEAST: f32 = 0.0005
 
 /// Whether clipped areas are marked on the photo now. Not while something is drawn on it or chosen from it.
-pub fn State.marking(s: State) -> bool { s.desk.marks && s.screen is .Edit && !s.cropping() && !s.desk.mending && !s.picking() && s.mask_shown() == 0 }
+pub fn State.marking(s: State) -> bool { s.desk.marks && s.hands_free() && s.mask_shown() == 0 }
 
 /// "Shadows: 3% clipped"
 pub fn clip_text(name: str, part: f32) -> str {

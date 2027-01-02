@@ -97,14 +97,12 @@ pub fn read_cube(file: [u8]) -> Table fails { Refused } {
     let solid = size3 != 0.0
     let size = if solid { size3 } else { size1 }
     if size == 0.0 { fail .Because { why: "It doesn’t look like a .cube LUT." } }
-    if !(size >= 2.0) || size > if solid { 129.0 } else { 16_000_000.0 } || std.f64.floor(size) != size { fail .Because { why: "Its table size isn’t supported." } }
+    if !(size >= 2.0) || size > table_most(solid).to_f64() || std.f64.floor(size) != size { fail .Because { why: "Its table size isn’t supported." } }
     let n = size.to_u64()
     if rgb.len() != 3 * if solid { n * n * n } else { n } { fail .Because { why: "It is incomplete: some color rows are missing." } }
     let ends: Vec<f32> = []
     for v in range { ends.push(v.to_f32()) }
-    for i in 0u64..3u64 {
-        if !(ends[i] < ends[i + 3]) || !std.f32.is_finite(ends[i]) || !std.f32.is_finite(ends[i + 3]) { fail .Because { why: "Its color range isn’t valid." } }
-    }
+    if !range_is_good(ends) { fail .Because { why: "Its color range isn’t valid." } }
     Table { dims: if solid { 3 } else { 1 }, n: n.to_u32(), range: ends, rgb }
 }
 
@@ -252,12 +250,23 @@ const LIGHTROOM: [str; 20] = ["Exposure2012", "Contrast2012", "Highlights2012", 
     "IncrementalTemperature", "IncrementalTint", "Vibrance", "Saturation", "Clarity2012", "Dehaze", "Sharpness", "LuminanceSmoothing",
     "PostCropVignetteAmount", "GrainAmount", "SplitToningShadowHue", "SplitToningShadowSaturation", "SplitToningHighlightHue", "SplitToningHighlightSaturation"]
 
+/// Empty for what Lightroom doesn't have.
 priv fn lightroom_key(ix: u64) -> str {
     if ix < MIXER { return LIGHTROOM[ix].clone() }
-    if ix >= SHADOW_LUM { return GRADING_LUM[ix - SHADOW_LUM].clone() }
-    if ix >= MIDTONE_HUE { return GRADING[ix - MIDTONE_HUE].clone() }
+    if ix >= MIDTONE_HUE && ix <= OVERALL_AMOUNT { return GRADING[ix - MIDTONE_HUE].clone() }
+    if ix >= SHADOW_LUM && ix <= OVERALL_LUM { return GRADING_LUM[ix - SHADOW_LUM].clone() }
+    if ix >= NEAR_LIGHT { return "" }
     let part = match (ix - MIXER) % 3 { 0 => "Hue", 1 => "Saturation", _ => "Luminance" }
     "${part}Adjustment${COLORS[(ix - MIXER) / 3]}"
+}
+
+/// The most entries a color table can have: along each side of a cube, or in a plain list. For every file with one.
+pub fn table_most(solid: bool) -> u64 { if solid { 129 } else { 16_000_000 } }
+
+/// Whether the three starts of a table's range are below its three ends.
+pub fn range_is_good(r: [f32]) -> bool {
+    for i in 0u64..3 { if !(r[i] < r[i + 3]) || !std.f32.is_finite(r[i]) || !std.f32.is_finite(r[i + 3]) { return false } }
+    true
 }
 
 pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
@@ -269,10 +278,10 @@ pub fn read_xmp(file: [u8]) -> Found fails { Refused } {
     if s.plain.is_empty() && s.lists.is_empty() { fail .Because { why: "It has no Lightroom settings in it." } }
     let e = Edit.new()
     let used = false
-    for ix in 0..=OVERALL_LUM {
-        // Lightroom has no depth light, and no fade, bloom or halation.
-        if (ix >= NEAR_LIGHT && ix < MIDTONE_HUE) || (ix > OVERALL_AMOUNT && ix < SHADOW_LUM) { continue }
-        let x = s.number(lightroom_key(ix))
+    for ix in 0..SETTINGS {
+        let key = lightroom_key(ix)
+        if key.is_empty() { continue }
+        let x = s.number(key)
         if !std.f64.is_finite(x) { continue }
         used = true
         if is_hue(ix) && !s.on([lightroom_key(ix + 1)]) { continue }  // it writes the hue of colors it doesn't use

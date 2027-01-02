@@ -193,11 +193,8 @@ pub fn from_hex(text: str) -> Option<u32> {
 pub struct Hue { pub h: f64, pub s: f64, pub v: f64 }
 
 pub fn hue_from(rgb: u32) -> Hue {
-    let (r, g, b) = (((rgb >> 16) & 255).to_f64(), ((rgb >> 8) & 255).to_f64(), (rgb & 255).to_f64())
-    let top = std.f64.max(r, std.f64.max(g, b))
-    let d = top - std.f64.min(r, std.f64.min(g, b))
-    let h = if d == 0.0 { 0.0 } else if top == r { (g - b) / d } else if top == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
-    Hue { h: (if h < 0.0 { h + 6.0 } else { h }) * 60.0, s: if top == 0.0 { 0.0 } else { d / top * 100.0 }, v: top / 2.55 }
+    let (h, s, v) = hue_of([((rgb >> 16) & 255).to_f64(), ((rgb >> 8) & 255).to_f64(), (rgb & 255).to_f64()])
+    Hue { h, s: s * 100.0, v: v / 2.55 }
 }
 
 pub fn Hue.rgb(c: Hue) -> u32 {
@@ -297,6 +294,7 @@ priv fn put(from: [u8], at: u64, mut out: [u8], to: u64, n: u64) {
 
 /// `out` gets `f.w` by `f.h` pixels: the frame with the photo `px`, `pw` by `ph`, in it, and the watermark on that.
 /// The watermark's own colors have been multiplied with how solid they are.
+@export("phos_finish")
 pub fn finish(px: [u8], stride: u64, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) {
     let rgb = if f.ink == 0 { f.rgb } else { colors_of(px, pw, ph, stride)[(f.ink - 1).to_u64()] }
     let row = f.w.to_u64() * 4
@@ -333,6 +331,7 @@ pub fn finish(px: [u8], stride: u64, pw: u32, ph: u32, mark: [u8], mw: u32, mh: 
 }
 
 /// The same for how much brighter than white the photo is, a picture of half the size. The frame isn't, and nor is the watermark.
+@export("phos_finish_stops")
 pub fn finish_stops(px: [u8], sw: u32, sh: u32, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) {
     let w = ((f.w + 1) / 2).to_u64()
     let h = ((f.h + 1) / 2).to_u64()
@@ -369,13 +368,7 @@ pub fn finish_stops(px: [u8], sw: u32, sh: u32, pw: u32, ph: u32, mark: [u8], mw
     }
 }
 
-/// The three for `native/marks.m`.
-@export("phos_finish")
-pub fn finish_picture(px: [u8], stride: u64, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) { finish(px, stride, pw, ph, mark, mw, mh, f, mut out) }
-
-@export("phos_finish_stops")
-pub fn finish_light(px: [u8], sw: u32, sh: u32, pw: u32, ph: u32, mark: [u8], mw: u32, mh: u32, f: Finish, mut out: [u8]) { finish_stops(px, sw, sh, pw, ph, mark, mw, mh, f, mut out) }
-
+/// For `native/marks.m`, like `finish` and `finish_stops`.
 @export("phos_colors")
 pub fn picture_colors(px: [u8], w: u32, h: u32, stride: u64, mut out: [u32]) {
     let found = colors_of(px, w, h, stride)

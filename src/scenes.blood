@@ -141,7 +141,7 @@ fn stage_spot(mut s: State, scene: str) {
 /// it acts, and "editmasks" has four and the whole photo chosen.
 fn stage_masks(mut s: State, scene: str) {
     let see = s.stage().see
-    s.desk.folds = [true, false, false, false, false, false, false, false, false, false, false, false]
+    s.desk.folds = only_open(0)
     if scene == "editmaskmenu" {
         s.menu = .Mask
         return
@@ -224,7 +224,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
     on(mut s, .Go { to: .Edit }, mut cmds)
     if scene == "edit" || scene == "editagain" || scene.starts_with("editspot") || scene.starts_with("editmask") {
-        if scene == "editagain" { s.desk.folds = [false, false, false, false, true, false, false, false, false, false, false, false] }
+        if scene == "editagain" { s.desk.folds = only_open(4) }
         return
     }
     if scene == "editcropshape" {
@@ -235,7 +235,7 @@ priv fn stage_edit(mut s: State, scene: str) {
         return
     }
     if scene == "editcrop" {
-        s.desk.folds = [false, false, true, false, false, false, false, false, false, false, false, false]
+        s.desk.folds = only_open(2)
         step(mut s, .Crop)
         step(mut s, .Shape { ix: 3 })
         step(mut s, .Angle { to: 4.0 })
@@ -258,12 +258,12 @@ priv fn stage_edit(mut s: State, scene: str) {
         }
         step(mut s, .Settle { ix: CLOUD, to: 50.0 })
         step(mut s, .Settle { ix: LAMP, to: 80.0 })
-        s.desk.folds = [false, false, false, false, false, false, false, false, true, false, false, false]
+        s.desk.folds = only_open(8)
         step(mut s, .Compare)
         return
     }
     if scene == "editlook" || scene == "editlut" || scene.starts_with("editfilm") {
-        s.desk.folds = [false, false, true, false, false, false, false, false, false, false, false, false]
+        s.desk.folds = only_open(2)
         for (name, film) in [("editfilm", "film-portra-400"), ("editfilmslide", "film-velvia-100"), ("editfilmsilver", "film-tri-x-400")] {
             if scene == name && stock_of(film) is .Some(i) { step(mut s, .PickLook { ix: i + 1 }) }
         }
@@ -275,7 +275,7 @@ priv fn stage_edit(mut s: State, scene: str) {
         return
     }
     if scene == "edittones" {
-        s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]
+        s.desk.folds = only_open(3)
         step(mut s, .Settle { ix: FADE, to: 60.0 })
         step(mut s, .Settle { ix: MIDTONE_AMOUNT, to: 40.0 })
         step(mut s, .Settle { ix: OVERALL_AMOUNT, to: 20.0 })
@@ -286,7 +286,7 @@ priv fn stage_edit(mut s: State, scene: str) {
         return
     }
     if scene == "editfog" || scene == "editcloud" || scene == "editlamp" {
-        s.desk.folds = [false, false, false, false, false, false, false, scene != "editlamp", scene == "editlamp", false, false, false]
+        s.desk.folds = only_open(if scene == "editlamp" { 8 } else { 7 })
         if scene == "editfog" { step(mut s, .Settle { ix: FOG, to: 60.0 }) } else if scene == "editcloud" { step(mut s, .Settle { ix: CLOUD, to: 50.0 }) } else {
             step(mut s, .Settle { ix: LAMP, to: 80.0 })
             step(mut s, .Settle { ix: LAMP_X, to: 62.0 })
@@ -295,19 +295,19 @@ priv fn stage_edit(mut s: State, scene: str) {
         return
     }
     if scene == "editrays" {
-        s.desk.folds = [false, false, false, false, false, false, false, false, false, true, false, false]
+        s.desk.folds = only_open(9)
         step(mut s, .Settle { ix: RAYS, to: 60.0 })
         step(mut s, .Settle { ix: RAYS_SHADOWS, to: 50.0 })
         return
     }
     if scene == "editglow" {
-        s.desk.folds = [false, false, false, false, false, false, false, false, false, false, true, false]
+        s.desk.folds = only_open(10)
         step(mut s, .Settle { ix: BLOOM, to: 40.0 })
         step(mut s, .Settle { ix: HALATION, to: 40.0 })
         return
     }
     if scene.starts_with("editdepth") {
-        s.desk.folds = [false, false, false, false, false, false, true, false, false, false, false, false]
+        s.desk.folds = only_open(6)
         step(mut s, .Settle { ix: NEAR_LIGHT, to: 40.0 })
         step(mut s, .Settle { ix: NEAR_WARMTH, to: 40.0 })
         step(mut s, .Settle { ix: FAR_LIGHT, to: -70.0 })
@@ -348,7 +348,7 @@ priv fn stage_edit(mut s: State, scene: str) {
     step(mut s, .Undo)
     step(mut s, .Redo)
     step(mut s, .Compare)
-    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]
+    s.desk.folds = only_open(3)
     if scene == "editzoom" {
         step(mut s, .Zoom { to: 2.0 })
         step(mut s, .Pan { dx: 120.0, dy: -300.0 })

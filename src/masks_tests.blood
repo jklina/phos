@@ -21,7 +21,7 @@ fn mask_picture(image: u32, e: Edit, g: Geometry, id: u32, w: u32, h: u32) -> Ve
     lay_brushes(image, e)
     let r = e.recipe(g, 0)
     r.show_mask(e, id)
-    gray_picture(image, r, w, h, MASK_AREA)
+    gray_picture(image, r, w, h, Tile { w, h }, MASK_AREA)
 }
 
 fn masked(move masks: Vec<Mask>) -> Edit {

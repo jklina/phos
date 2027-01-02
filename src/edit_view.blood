@@ -413,12 +413,7 @@ priv fn crop_tools(s: State, mut v: ui.View<Msg>) {
 priv fn turning(mut v: ui.View<Msg>, key: str, label: str, shown: str, value: f64, t: Track, send: f64 -> EditMsg) {
     if key != "angle" && t.w > 100.0 { v.spacer("$key-gap", pt(12.0), pt(1.0)) }
     v.row("$key-name", ui.Box { w: .Hug, h: pt(24.0), align: .Center, style: ring(mut v, v.scope_id().child("$key-name")) }) { mut v => words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT) }
-    let back = act(send(0.0))
-    v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
-        match ev.kind { .Down { clicks, .. } => if clicks == 2 { .Send(back.clone()) } else { .Take }, _ => .Pass }
-    }
-    v.on_click(act(send(0.0)))  // Return, Space and VoiceOver; a single click is taken above
-    v.describe_label("Reset ${std.text.lower(label)}")
+    resets(mut v, label, act(send(0.0)))
     slider(mut v, key, label, value.to_f32(), t) { x, _last => act(send(x.to_f64())) }
     v.row("$key-value", ui.Box { w: pt(34.0), justify: .End }) { mut v => words(mut v, shown, 13.0, ui.FACE_REGULAR, TEXT) }
 }
@@ -429,13 +424,7 @@ priv fn ratio_side(s: State, mut v: ui.View<Msg>, ix: u64) {
     let shown = if s.desk.ratio_typing is .Some((i, text)) && i == ix { text } else { number(s.desk.ratio[ix]) }
     let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 5.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 2.0), text_align: .Some(.Center), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child(key) })
     v.field(key, if ix == 0 { "Shape width" } else { "Shape height" }, shown, ui.FieldSpec { w: pt(44.0), h: pt(22.0), style: st }) { move text => act(.Ratio { ix, text }) }
-    v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
-        match ev.kind {
-            .Key { key, .. } if key is .Enter => .Send(act(.RatioTyped))
-            .Blur => .Send(act(.RatioTyped))
-            _ => .Pass
-        }
-    }
+    ends_typing(mut v)
 }
 
 /// "4.0°"
@@ -566,7 +555,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
         v.describe_label(SECTIONS[i])
         v.describe(if open { ui.EXPANDED } else { 0u8 }, s.desk.edit.changed_text(i))
         if open {
-            v.col("in$i", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 16.0, specified: true } }) { mut v =>
+            v.col("in$i", section()) { mut v =>
                 match i {
                     0 => {
                         for ix in EXPOSURE..=BLACKS { adjust(s, mut v, ix, w) }
@@ -600,7 +589,7 @@ priv fn sections(s: State, mut v: ui.View<Msg>, w: f32) {
                 }
             }
         }
-        v.rect("rule$i", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)) }) })
+        thin_rule(mut v, "rule$i")
     }
 }
 
@@ -611,11 +600,7 @@ fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
     v.col("set$ix", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
         v.row("top", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
             v.row("label", ui.Box { w: .Fill, h: pt(24.0), align: .Center, style: ring(mut v, v.scope_id().child("label")) }) { mut v => words(mut v, label, 13.0, ui.FACE_REGULAR, TEXT) }
-            v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
-                match ev.kind { .Down { clicks, .. } => if clicks == 2 { .Send(act(.ResetOne { ix })) } else { .Take }, _ => .Pass }
-            }
-            v.on_click(act(.ResetOne { ix }))  // Return, Space and VoiceOver; a single click is taken above
-            v.describe_label("Reset ${std.text.lower(setting_title(ix))}")
+            resets(mut v, setting_title(ix), act(.ResetOne { ix }))
             number_box(s, mut v, ix, value)
         }
         let t = Track { min: setting_min(ix).to_f32(), max: setting_max(ix).to_f32(), step: if ix == EXPOSURE { 0.05 } else { 1.0 }, w, zero: 0.0, stops: stops_of(ix) }
@@ -626,16 +611,9 @@ fn adjust(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
 /// The number of a setting, which can be typed.
 fn number_box(s: State, mut v: ui.View<Msg>, ix: u64, value: f64) {
     let typing = s.desk.typing is .Some(t) && t == ix
-    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(ui.Color.clear()), hover_border: .Some(rgb(0x707070)), radius: 4.0, focus_for: v.scope_id().child("value")
-        color: .Some(rgb(TEXT)), pad: ui.Insets.xy(5.0, 3.0), text_align: .Some(.Right), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let st = quiet_field(mut v, "value", .Right, ui.FACE_REGULAR)
     v.field("value", "${setting_title(ix)} value", if typing { s.desk.typed } else { number(value) }, ui.FieldSpec { w: pt(52.0), h: pt(24.0), style: st }) { move text => act(.Type { ix, text }) }
-    v.on_input_masked(ui.InputMask.of(.Key).with(.Blur)) { move ev =>
-        match ev.kind {
-            .Key { key, .. } if key is .Enter => .Send(act(.Typed))
-            .Blur => .Send(act(.Typed))
-            _ => .Pass
-        }
-    }
+    ends_typing(mut v)
 }
 
 priv fn lamp(s: State, mut v: ui.View<Msg>, w: f32) {

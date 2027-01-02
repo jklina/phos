@@ -1,22 +1,12 @@
 namespace phos
 
-priv fn graded() -> State {
-    let s = State { access: .Allowed }
-    s.set_library([Asset { key: i + 1, w: 1200, h: 800 } for i in 0u32..3], [])
-    tell(mut s, .Go { to: .Edit })
-    s.set_steps([])
-    s
-}
-
-priv fn grade_step(mut s: State, move m: EditMsg) { tell(mut s, .Edit { do: move m }) }
-
 test "one section is open at a time, or none" {
-    let s = graded()
+    let s = desk_of(3)
     for i in 0..SECTIONS.len() {
-        if !s.desk.folds[i] { grade_step(mut s, .Fold { ix: i }) }
+        if !s.desk.folds[i] { edit(mut s, .Fold { ix: i }) }
         assert [k for k in 0..SECTIONS.len() if s.desk.folds[k]] == [i]
     }
-    grade_step(mut s, .Fold { ix: 11 })
+    edit(mut s, .Fold { ix: 11 })
     assert !s.desk.folds.to_vec().contains(true)
 }
 
@@ -26,30 +16,30 @@ test "the nearest color is found around the whole circle" {
 }
 
 test "a drag on red's other end moves red, and stops at the top" {
-    let s = graded()
+    let s = desk_of(3)
     s.desk.mix_part = 2
-    grade_step(mut s, .MixDrag { kind: .Start, x: 0.99, y: 0.5, from_y: 0.5 })
-    grade_step(mut s, .MixDrag { kind: .Move, x: 0.5, y: 0.505, from_y: 0.5 })
+    edit(mut s, .MixDrag { kind: .Start, x: 0.99, y: 0.5, from_y: 0.5 })
+    edit(mut s, .MixDrag { kind: .Move, x: 0.5, y: 0.505, from_y: 0.5 })
     assert s.desk.edit.is_plain()
-    grade_step(mut s, .MixDrag { kind: .Move, x: 0.5, y: 1.4, from_y: 0.5 })
-    grade_step(mut s, .MixDrag { kind: .End, x: 0.5, y: 1.4, from_y: 0.5 })
+    edit(mut s, .MixDrag { kind: .Move, x: 0.5, y: 1.4, from_y: 0.5 })
+    edit(mut s, .MixDrag { kind: .End, x: 0.5, y: 1.4, from_y: 0.5 })
     assert s.desk.edit.p[mix_setting(0, 2)] == 100.0 && s.desk.steps.len() == 2 && s.desk.edit.changed_in(MIXER_SECTION) == [0]
-    grade_step(mut s, .MixFlat { x: 0.995, y: 0.3 })
+    edit(mut s, .MixFlat { x: 0.995, y: 0.3 })
     assert s.desk.steps.len() == 2
-    grade_step(mut s, .MixFlat { x: 0.995, y: 0.99 })
+    edit(mut s, .MixFlat { x: 0.995, y: 0.99 })
     assert s.desk.edit.is_plain()
 }
 
 test "a wheel keeps its color in the middle, stays in its range, and undo takes back both" {
-    let s = graded()
+    let s = desk_of(3)
     s.desk.zone = 3
-    for (kind, x, y) in [(ui.DragKind.Start, 0.3f64, 0.3f64), (.Move, -2.0, 0.0), (.Move, 0.0, 0.0), (.End, 0.0, 0.0)] { grade_step(mut s, .Wheel { kind, x, y }) }
+    for (kind, x, y) in [(ui.DragKind.Start, 0.3f64, 0.3f64), (.Move, -2.0, 0.0), (.Move, 0.0, 0.0), (.End, 0.0, 0.0)] { edit(mut s, .Wheel { kind, x, y }) }
     assert s.desk.edit.p[OVERALL_HUE] == 270.0 && s.desk.edit.p[OVERALL_AMOUNT] == 0.0
-    for (kind, x, y) in [(ui.DragKind.Start, -0.5f64, 0.5f64), (.Move, -2.0, 2.0), (.End, -2.0, 2.0)] { grade_step(mut s, .Wheel { kind, x, y }) }
+    for (kind, x, y) in [(ui.DragKind.Start, -0.5f64, 0.5f64), (.Move, -2.0, 2.0), (.End, -2.0, 2.0)] { edit(mut s, .Wheel { kind, x, y }) }
     assert s.desk.edit.p[OVERALL_HUE] == 315.0 && s.desk.edit.p[OVERALL_AMOUNT] == 100.0
     let (x, y) = s.desk.edit.handle(3)
     assert std.f64.abs(x + 0.7071) < 0.001 && std.f64.abs(y - 0.7071) < 0.001
-    grade_step(mut s, .Undo)
+    edit(mut s, .Undo)
     assert s.desk.edit.p[OVERALL_HUE] == 270.0 && s.desk.edit.p[OVERALL_AMOUNT] == 0.0
 }
 

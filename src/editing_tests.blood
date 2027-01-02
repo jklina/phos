@@ -156,7 +156,7 @@ test "a shape can be typed, and every shape can stand or lie" {
     // Nonsense leaves it as it was.
     for t in ["", "-3", "x", "0"] { edit(mut s, .Ratio { ix: 1, text: t.clone() }) }
     assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001 && s.desk.ratio_typing == .Some((1u64, "0"))
-    edit(mut s, .RatioTyped)
+    edit(mut s, .Typed)
     assert s.desk.ratio_typing is .None
     edit(mut s, .Swap)
     assert std.f64.abs(crop_ratio(s) - 1.0 / 2.39) < 0.000001 && s.desk.ratio == [1.0, 2.39]
@@ -325,16 +325,16 @@ test "zoom draws only the part in view, whatever the crop and rotation" {
 }
 
 /// Edit with a photo large enough to zoom in far.
-priv fn large() -> State {
+priv fn large(n: u32) -> State {
     let s = State { access: .Allowed }
-    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..5], [])
+    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..n], [])
     tell(mut s, .Go { to: .Edit })
     s.set_steps([])
     s
 }
 
 test "zoom slides from the whole photo to 300 percent, and its middle stays put" {
-    let s = large()
+    let s = large(5)
     let _ = s.set_image(5, 9, false)
     let fit = s.stage().w
     for to in [1.05f32, 1.5, 2.75, 4.0] {
@@ -369,7 +369,7 @@ test "a photo smaller than its place at 300 percent can't be zoomed" {
 }
 
 test "pinching zooms where the pointer is, and only on the photo" {
-    let s = large()
+    let s = large(5)
     let pinch = NativeEvent { kind: EV_PINCH, status: 1_500_000, count: 700, total: 300 }
     let under = s.under(700.0, 300.0)
     // The middle of the window is the middle of the picture.

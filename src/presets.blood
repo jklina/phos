@@ -329,7 +329,7 @@ priv fn State.name_is_good(mut s: State, name: str, fold: str, id: u32) -> bool 
 pub fn State.create_preset(mut s: State, move name: str, move fold: str, mut cmds: ui.Cmds<Msg>) {
     if !s.name_is_good(name, fold, 0) { return }
     let id = s.next_preset()
-    let edit = Edit { preset: "", strength: 100.0, ..Edit.new().with_looks(s.desk.edit) }
+    let edit = s.desk.edit.as_preset()
     s.todo.push(.SavePreset { id, name: name.clone(), kind: 0, text: edit.to_text(), look: 0, table: .None })
     s.say("Saved $name", mut cmds)
     s.presets.push(Preset { id, name: move name, fold: move fold, edit: move edit })
