@@ -1,0 +1,613 @@
+/// Masks on the Edit screen: which one the panel is about, and what its controls and the photo's handles do. Pure, like
+/// `editing.blood`; what a mask is, is in `masks.blood`.
+namespace phos
+
+/// What the Edit screen remembers about masks. The masks themselves are in the edit.
+pub struct Masking {
+    /// The mask the sliders act on, 0 for the whole photo. One that is gone counts as the whole photo.
+    pub at: u32 = 0
+    /// The one whose tile the pointer is over.
+    pub over: u32 = 0
+    /// Shows on the photo where the chosen one acts.
+    pub show: bool = false
+    /// The brush takes away instead of painting.
+    pub erase: bool = false
+    /// Which parts of its panel are open: where it acts, light, color.
+    pub folds: [bool; 3] = [true, true, true]
+    /// The kind the next drag on the photo makes.
+    pub arm: Option<MaskKind> = .None
+    /// The name or the number being typed.
+    pub naming: Option<str> = .None
+    pub typing: Option<(MaskDial, str)> = .None
+    /// The mask from before a drag, and whether the drag made it.
+    pub was: Option<Mask> = .None
+    pub fresh: bool = false
+    /// What `Native.depth_want` said when a mask was chosen, and how much of the picture lies at each distance, nearest first, 0-1.
+    pub depth: u32 = DEPTH_READY
+    pub spread: Vec<f32> = []
+    /// Pictures of where each mask acts, one image for all tiles; `tiles_of` are the masks in it.
+    pub tiles: ui.ImageId = ui.ImageId.none()
+    pub tiles_of: Vec<u32> = []
+}
+
+/// A slider of a mask: one of `MASK_SETS`, or what it goes by.
+@derive(Copy, Eq, Show)
+pub enum MaskDial { Set { ix: u64 }, Feather, Reach, Near, Far, Low, High }
+
+pub enum MaskMsg {
+    /// Starts one: an area by drawing it on the photo, the others at once.
+    Add { kind: MaskKind }
+    /// Puts the one to be drawn in the middle.
+    Middle
+    /// Makes mask `id` the one the sliders act on, 0 for the whole photo.
+    Pick { id: u32 }
+    /// The same by its place among the tiles.
+    Nth { n: u64 }
+    Over { id: u32 }
+    Out { id: u32 }
+    Fold { ix: u64 }
+    Show
+    /// Paints from now on, or takes away.
+    Erase { on: bool }
+    Invert
+    Hide
+    Twin
+    Drop
+    /// Moves it, by keyboard, in parts of the picture.
+    Nudge { dx: f64, dy: f64 }
+    /// Esc: gives up drawing one, or goes back to the whole photo.
+    Back
+    Name { text: str }
+    Slide { dial: MaskDial, to: f64, last: bool }
+    Type { dial: MaskDial, text: str }
+    Reset { dial: MaskDial }
+}
+
+/// What of a mask is being dragged on the photo.
+@derive(Copy, Eq)
+pub enum MaskGrip { Paint, New, Move, Turn, Feather, Wide, High }
+
+// ---- its sliders ----
+
+/// The least distance between the two ends of a range.
+pub const RANGE_LEAST: f64 = 2.0
+
+pub fn MaskDial.title(d: MaskDial) -> str {
+    match d { .Set { ix } => setting_title(MASK_SETS[ix]), .Feather => "Feather", .Reach => "Reach", .Near => "Nearest", .Far => "Farthest", .Low => "Darkest", .High => "Lightest" }
+}
+
+pub fn Mask.dial(m: Mask, d: MaskDial) -> f64 {
+    match d { .Set { ix } => m.set[ix], .Feather => m.feather, .Reach => m.reach, .Near => m.near, .Far => m.far, .Low => m.low, .High => m.high }
+}
+
+pub fn Mask.dial_range(m: Mask, d: MaskDial) -> (f64, f64) {
+    match d { .Set { ix } => (setting_min(MASK_SETS[ix]), setting_max(MASK_SETS[ix])), .Feather => (m.feather_min(), m.feather_max()), _ => (0.0, 100.0) }
+}
+
+/// Sets a slider. The ends of a range stay apart.
+pub fn Mask.turn_dial(mut m: Mask, d: MaskDial, to: f64) {
+    if !std.f64.is_finite(to) { return }
+    match d {
+        .Set { ix } => m.set[ix] = to
+        .Feather => m.feather = to
+        .Reach => m.reach = to
+        .Near => m.near = std.f64.min(to, m.far - RANGE_LEAST)
+        .Far => m.far = std.f64.max(to, m.near + RANGE_LEAST)
+        .Low => m.low = std.f64.min(to, m.high - RANGE_LEAST)
+        .High => m.high = std.f64.max(to, m.low + RANGE_LEAST)
+    }
+    m = m.held()
+}
+
+// ---- lookups ----
+
+/// The place in the edit of the mask the sliders act on, none for the whole photo.
+pub fn State.mask_ix(s: State) -> Option<u64> { if s.desk.masking.at == 0 { .None } else { s.desk.edit.mask(s.desk.masking.at) } }
+
+pub fn State.mask_kind(s: State) -> Option<MaskKind> { if s.mask_ix() is .Some(i) { .Some(s.desk.edit.masks[i].kind) } else { .None } }
+
+/// Whether anything of a mask may be drawn on the photo, or started there.
+priv fn State.can_mask(s: State) -> bool { s.hands_free() && s.desk.image != 0 && !s.desk.original }
+
+/// The mask whose area the photo shows now, 0 for none.
+pub fn State.mask_shown(s: State) -> u32 {
+    if !s.can_mask() || !(s.desk.grab is .None | .Mask { .. } | .Pan { .. }) { return 0 }
+    let id = if s.desk.masking.over != 0 { s.desk.masking.over } else if s.desk.masking.show && s.desk.masking.arm is .None { s.desk.masking.at } else { 0 }
+    if s.desk.edit.mask(id) is .Some(_) { id } else { 0 }
+}
+
+/// Whether what is shown has to wait for the depth map.
+pub fn State.mask_waits(s: State) -> bool { if s.desk.edit.mask(s.mask_shown()) is .Some(i) { s.desk.edit.masks[i].deep() } else { false } }
+
+/// Whether a click on the photo takes the mask's color, brightness or distance from there.
+pub fn State.mask_takes(s: State) -> bool { s.can_mask() && !s.comparing() && s.desk.masking.arm is .None && s.mask_kind() is .Some(k) && !k.placed() && !(k is .Brush) }
+
+/// Whether a drag on the photo paints.
+pub fn State.mask_paints(s: State) -> bool { s.can_mask() && !s.comparing() && s.desk.masking.arm is .None && s.mask_kind() is .Some(.Brush) }
+
+/// Whether the chosen mask has handles on the photo.
+pub fn State.mask_held(s: State) -> bool { s.can_mask() && s.desk.masking.arm is .None && s.mask_kind() is .Some(k) && k.placed() }
+
+/// What is said on the photo.
+pub fn State.mask_text(s: State) -> str {
+    if !s.can_mask() { return "" }
+    if s.desk.masking.arm is .Some(k) { return if k is .Linear { "Drag from where it should be full to where it should end. Return puts it in the middle." } else { "Drag outward from the center. Return puts it in the middle." } }
+    if s.mask_paints() && s.mask_ix() is .Some(i) {
+        let n = s.desk.edit.masks[i].line.len()
+        if n >= SPOTS_MOST * 4 { return "There is no room for more in this mask. Add another to go on." }
+        if n == 0 { return "Paint on the photo. [ and ] change the size." }
+    }
+    if s.desk.masking.show && s.mask_takes() && (s.desk.masking.depth == DEPTH_READY || !(s.mask_kind() is .Some(.Depth))) { return "Click the photo to take hold of something else" }
+    ""
+}
+
+// ---- where it lies ----
+
+/// Turns places on the visible part of the photo, in points, into places on the photo, and back.
+@derive(Copy)
+pub struct Ground { pub g: Geometry, pub st: Stage, pub wide: f64, pub high: f64 }
+
+/// `wide` and `high` are the photo's sides in long edges.
+pub fn State.ground(s: State) -> Option<Ground> {
+    let .Some(a) = s.asset(s.desk.key) else { return .None }
+    let long = std.num.max(std.num.max(a.w, a.h), 1).to_f64()
+    .Some(Ground { g: s.desk.edit.geometry(a.w, a.h, false), st: s.stage(), wide: a.w.to_f64() / long, high: a.h.to_f64() / long })
+}
+
+pub fn Ground.photo(f: Ground, x: f32, y: f32) -> (f64, f64) {
+    let (a, b) = f.st.place(x, y)
+    f.g.to_photo(a, b)
+}
+
+pub fn Ground.screen(f: Ground, u: f64, v: f64) -> (f32, f32) {
+    let (x, y) = f.g.from_photo(u, v)
+    (x.to_f32() * f.st.w - f.st.see.x, y.to_f32() * f.st.h - f.st.see.y)
+}
+
+/// From one place to another, in long edges.
+priv fn Ground.way(f: Ground, from: (f64, f64), to: (f64, f64)) -> (f64, f64) { ((to.0 - from.0) * f.wide, (to.1 - from.1) * f.high) }
+
+/// The place on the photo that is `p`, `q` along and across mask `m`, in long edges from its middle.
+pub fn Ground.at(f: Ground, m: Mask, p: f64, q: f64) -> (f64, f64) {
+    let a = m.angle * std.f64.PI / 180.0
+    (m.x + (p * std.f64.cos(a) - q * std.f64.sin(a)) / f.wide, m.y + (p * std.f64.sin(a) + q * std.f64.cos(a)) / f.high)
+}
+
+/// The same the other way around.
+pub fn Ground.within(f: Ground, m: Mask, u: f64, v: f64) -> (f64, f64) {
+    let a = m.angle * std.f64.PI / 180.0
+    let (x, y) = f.way((m.x, m.y), (u, v))
+    (x * std.f64.cos(a) + y * std.f64.sin(a), y * std.f64.cos(a) - x * std.f64.sin(a))
+}
+
+priv fn degrees_of(x: f64, y: f64) -> f64 { std.f64.atan2(y, x) * 180.0 / std.f64.PI }
+
+/// A mask around a place in view, as large as suits what is in view, and level as the picture is turned now.
+priv fn Ground.usual(f: Ground, kind: MaskKind, x: f32, y: f32) -> Mask {
+    let see = f.st.see
+    let here = f.photo(x, y)
+    let m = Mask { x: here.0, y: here.1, ..Mask.new(kind) }
+    let across = f.way(f.photo(0.0, y), f.photo(see.w, y))
+    let down = f.way(f.photo(x, 0.0), f.photo(x, see.h))
+    let wide = std.f64.hypot(across.0, across.1)
+    let high = std.f64.hypot(down.0, down.1)
+    if kind is .Linear {
+        m.feather = std.f64.round(18.0 * std.f64.max(wide, high))
+        m.angle = degrees_of(down.1, -down.0)
+    } else {
+        m.w = 0.3 * wide
+        m.h = 0.3 * high
+        m.angle = degrees_of(across.0, across.1)
+    }
+    m.held()
+}
+
+/// The mask a drag draws.
+priv fn Ground.drawn(f: Ground, kind: MaskKind, from_x: f32, from_y: f32, x: f32, y: f32) -> Mask {
+    let m = f.usual(kind, from_x, from_y)
+    let (from, to) = (f.photo(from_x, from_y), f.photo(x, y))
+    let (dx, dy) = f.way(from, to)
+    if kind is .Linear {
+        m.x = (from.0 + to.0) / 2.0
+        m.y = (from.1 + to.1) / 2.0
+        m.feather = std.f64.round(std.f64.hypot(dx, dy) * 50.0)
+        m.angle = degrees_of(dy, -dx)
+    } else {
+        let (p, q) = f.within(m, to.0, to.1)
+        m.w = std.f64.max(std.f64.abs(p), 0.02)
+        m.h = std.f64.max(std.f64.abs(q), 0.02)
+    }
+    m.held()
+}
+
+/// How far the grip that turns an oval is beyond its side, in points.
+pub const GRIP_OUT: f32 = 30.0
+priv const GRIP_NEAR: f32 = 14.0
+priv const EDGE_NEAR: f32 = 8.0
+
+/// The handles of a radial mask on the screen: right, left, bottom, top, then the one that turns it.
+pub fn Ground.grips(f: Ground, m: Mask) -> Vec<(MaskGrip, f32, f32)> {
+    let out: Vec<(MaskGrip, f32, f32)> = []
+    for (grip, p, q) in [(MaskGrip.Wide, m.w, 0.0f64), (.Wide, -m.w, 0.0f64), (.High, 0.0f64, m.h), (.High, 0.0f64, -m.h)] {
+        let (u, v) = f.at(m, p, q)
+        let (x, y) = f.screen(u, v)
+        out.push((grip, x, y))
+    }
+    let (cx, cy) = f.screen(m.x, m.y)
+    let (_, x, y) = out[0]
+    let far = std.f32.max(std.f32.hypot(x - cx, y - cy), 0.001)
+    out.push((.Turn, x + (x - cx) / far * GRIP_OUT, y + (y - cy) / far * GRIP_OUT))
+    out
+}
+
+/// What of the mask is under the pointer: the nearest handle, then its lines.
+pub fn Ground.grip_at(f: Ground, m: Mask, x: f32, y: f32) -> Option<MaskGrip> {
+    let best: Option<MaskGrip> = .None
+    let least = GRIP_NEAR
+    let spots: Vec<(MaskGrip, f32, f32)> = if m.kind is .Radial { f.grips(m) } else { [] }
+    let (cx, cy) = f.screen(m.x, m.y)
+    spots.push((.Move, cx, cy))
+    for (grip, px, py) in spots {
+        let d = std.f32.hypot(x - px, y - py)
+        if d < least { least = d
+            best = .Some(grip) }
+    }
+    if !(best is .None) { return best }
+    let (u, v) = f.photo(x, y)
+    let (p, q) = f.within(m, u, v)
+    // Lines are as near as the spot on them straight across.
+    let lines: Vec<(MaskGrip, f64, f64)> = []
+    let soft = m.feather / 100.0
+    if m.kind is .Linear { for (grip, to) in [(MaskGrip.Turn, 0.0f64), (.Feather, soft), (.Feather, -soft)] { lines.push((grip, p, to)) } } else {
+        let r = std.f64.max(std.f64.hypot(p / m.w, q / m.h), 0.000001)
+        lines.push((.Feather, p / r * (1.0 - soft), q / r * (1.0 - soft)))
+    }
+    least = EDGE_NEAR
+    for (grip, lp, lq) in lines {
+        let (lu, lv) = f.at(m, lp, lq)
+        let (lx, ly) = f.screen(lu, lv)
+        let d = std.f32.hypot(x - lx, y - ly)
+        if d < least { least = d
+            best = .Some(grip) }
+    }
+    best
+}
+
+/// The mask `m` after its `grip` was dragged from one place on the screen to another.
+pub fn Ground.pulled(f: Ground, m: Mask, grip: MaskGrip, from_x: f32, from_y: f32, x: f32, y: f32) -> Mask {
+    let out = m.clone()
+    let (u, v) = f.photo(x, y)
+    let (p, q) = f.within(m, u, v)
+    match grip {
+        .New => return Mask { id: m.id, name: m.name.clone(), ..f.drawn(m.kind, from_x, from_y, x, y) }
+        .Move => {
+            // By how far the pointer went, as it rarely starts right in the middle.
+            let (cx, cy) = f.screen(m.x, m.y)
+            let (to_u, to_v) = f.photo(cx + x - from_x, cy + y - from_y)
+            out.x = to_u
+            out.y = to_v
+        }
+        .Turn => {
+            let (was_u, was_v) = f.photo(from_x, from_y)
+            let (was_p, was_q) = f.within(m, was_u, was_v)
+            out.angle = std.f64.round(m.angle + degrees_of(p, q) - degrees_of(was_p, was_q))
+        }
+        .Feather => out.feather = std.f64.round(if m.kind is .Linear { std.f64.abs(q) * 100.0 } else { 100.0 - 100.0 * std.f64.hypot(p / m.w, q / m.h) })
+        .Wide => out.w = std.f64.abs(p)
+        .High => out.h = std.f64.abs(q)
+        .Paint => {}
+    }
+    out.held()
+}
+
+// ---- adding, choosing and changing ----
+
+/// Records a change of the chosen mask, named like "Sky: Exposure -0.8".
+priv fn State.mask_commit(mut s: State, what: str) {
+    let .Some(i) = s.mask_ix() else { return }
+    s.commit("${s.desk.edit.masks[i].name}: $what")
+}
+
+priv fn State.dial_commit(mut s: State, d: MaskDial) {
+    let .Some(i) = s.mask_ix() else { return }
+    let v = s.desk.edit.masks[i].dial(d)
+    let plus = if v > 0.0 && s.desk.edit.masks[i].dial_range(d).0 < 0.0 { "+" } else { "" }
+    s.mask_commit("${d.title()} $plus${number(v)}")
+}
+
+/// Gives up drawing a mask.
+fn State.disarm(mut s: State) { s.desk.masking.arm = .None }
+
+/// Records a name or number that was being typed.
+fn State.end_mask_typing(mut s: State) {
+    if s.desk.masking.naming.take() is .Some(text) && s.mask_ix() is .Some(i) {
+        let name = mask_name(std.text.trim(text))
+        if !name.is_empty() && name != s.desk.edit.masks[i].name {
+            s.desk.edit.masks[i].name = name
+            s.commit("Rename mask")
+        }
+    }
+    if s.desk.masking.typing.take() is .Some((d, _)) { s.dial_commit(d) }
+}
+
+/// Back to the whole photo, with nothing half done: another photo is opened, or Edit is left.
+fn State.end_masks(mut s: State) {
+    s.desk.masking.at = 0
+    s.desk.masking.over = 0
+    s.desk.masking.show = false
+    s.desk.masking.arm = .None
+    s.desk.masking.was = .None
+    if s.desk.grab is .Mask { .. } { s.desk.grab = .None }
+}
+
+/// Puts a new mask on the photo and chooses it. It isn't recorded yet.
+priv fn State.put_mask(mut s: State, move m: Mask) {
+    let id = s.desk.edit.mask_id()
+    s.desk.edit.masks.push(Mask { id, name: s.desk.edit.mask_title(m.kind), ..m })
+    s.desk.masking.at = id
+    s.desk.masking.arm = .None
+}
+
+/// Records a new mask.
+priv fn State.added(mut s: State, kind: MaskKind) { s.commit("Add ${std.text.lower(kind.title())} mask") }
+
+priv fn State.add_mask(mut s: State, kind: MaskKind, mut cmds: ui.Cmds<Msg>) {
+    s.menu = .None
+    if s.cropping() || s.desk.image == 0 || !(s.screen is .Edit) { return }
+    if s.desk.edit.masks.len() >= MASKS_MOST {
+        s.say("A photo can have $MASKS_MOST masks", mut cmds)
+        return
+    }
+    s.lay_down()
+    s.desk.masking.over = 0
+    if kind.placed() {
+        s.desk.masking.arm = .Some(kind)
+        return
+    }
+    s.desk.masking.show = true
+    if kind is .Brush { s.desk.masking.erase = false }
+    // Depth starts with the nearer half, as where things are may not be known yet; color and brightness with what is in the middle.
+    s.put_mask(if kind is .Depth { Mask { far: 50.0, ..Mask.new(.Depth) } } else { Mask.new(kind) })
+    if kind is .Brush | .Depth {
+        s.added(kind)
+        return
+    }
+    s.desk.masking.fresh = true
+    let see = s.stage().see
+    s.take_spot(see.w / 2.0, see.h / 2.0)
+}
+
+/// Has the chosen mask take its color, brightness or distance from a place on the visible part of the photo.
+priv fn State.take_spot(mut s: State, x: f32, y: f32) {
+    let (at_x, at_y) = s.stage().place(x, y)
+    s.todo.push(.TakeSpot { mask: s.desk.masking.at, x: at_x, y: at_y })
+}
+
+/// The end of a drag that held nothing: one that stayed where it began is a click.
+fn State.click_mask(mut s: State, x: f32, y: f32, from_x: f32, from_y: f32) {
+    if s.mask_takes() && std.f32.hypot(x - from_x, y - from_y) <= SPOT_SLIP { s.take_spot(from_x, from_y) }
+}
+
+/// How far around a brightness or a distance a mask reaches at first, and the end it is then held to.
+priv const SPOT_LIGHT: f64 = 16.0
+priv const SPOT_FAR: f64 = 12.0
+
+/// What is at a place of the picture, 0-1: its color before any editing, and how far off it is, 0 to 1. None of them when that isn't known.
+pub fn State.spot_taken(mut s: State, mask: u32, x: f64, y: f64, color: Option<[f64; 3]>, away: Option<f64>) {
+    let fresh = s.desk.masking.fresh
+    s.desk.masking.fresh = false
+    let .Some(i) = s.desk.edit.mask(mask) else { return }
+    let .Some(f) = s.ground() else { return }
+    let m = s.desk.edit.masks[i].clone()
+    let (u, v) = f.g.to_photo(x, y)
+    if m.kind is .Depth {
+        let .Some(d) = away else { return }
+        m.near = std.f64.round(std.f64.max(d * 100.0 - SPOT_FAR, 0.0))
+        m.far = std.f64.round(std.f64.min(d * 100.0 + SPOT_FAR, 100.0))
+    } else if color is .Some(c) {
+        m.color = c
+        if m.kind is .Light {
+            let l = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) * 100.0
+            m.low = std.f64.round(std.f64.max(l - SPOT_LIGHT, 0.0))
+            m.high = std.f64.round(std.f64.min(l + SPOT_LIGHT, 100.0))
+        }
+    }
+    m.x = u
+    m.y = v
+    s.desk.edit.masks[i] = m.held()
+    let kind = m.kind.title()
+    s.commit(if fresh { "Add ${std.text.lower(kind)} mask" } else { "${m.name}: ${if m.kind is .Depth { "Distance" } else { kind }} from a spot" })
+}
+
+/// Takes hold of the mask under the pointer, or starts the one to be drawn.
+fn State.grab_mask(mut s: State, x: f32, y: f32) -> Option<Grab> {
+    let .Some(f) = s.ground() else { return .None }
+    if s.desk.masking.arm is .Some(kind) && s.can_mask() {
+        s.put_mask(f.drawn(kind, x, y, x, y))
+        let .Some(i) = s.mask_ix() else { return .None }
+        s.desk.masking.was = .Some(s.desk.edit.masks[i].clone())
+        s.desk.masking.fresh = true
+        return .Some(.Mask { grip: .New })
+    }
+    if s.mask_paints() && s.mask_ix() is .Some(i) {
+        s.desk.masking.was = .Some(s.desk.edit.masks[i].clone())
+        s.desk.masking.fresh = false
+        s.paint_to(i, x, y, true)
+        return .Some(.Mask { grip: .Paint })
+    }
+    if !s.mask_held() { return .None }
+    let .Some(i) = s.mask_ix() else { return .None }
+    let .Some(grip) = f.grip_at(s.desk.edit.masks[i], x, y) else { return .None }
+    s.desk.masking.was = .Some(s.desk.edit.masks[i].clone())
+    s.desk.masking.fresh = false
+    .Some(.Mask { grip })
+}
+
+/// The brush goes on to a place on the visible part of the photo, or starts a stroke there.
+priv fn State.paint_to(mut s: State, i: u64, x: f32, y: f32, starts: bool) {
+    s.desk.hover = .Some((x, y))
+    let .Some(f) = s.ground() else { return }
+    let n = s.desk.edit.masks[i].line.len()
+    if n >= SPOTS_MOST * 4 { return }
+    let (at_x, at_y) = f.st.place(x, y)
+    let (u, v) = f.g.to_photo(at_x, at_y)
+    let r = std.f64.clamp((s.desk.brush / 2.0).to_f64() * s.brush_point(at_x, at_y), 0.0005, SPOT_MOST)
+    if !starts && n > 0 {
+        let (dx, dy) = f.way((s.desk.edit.masks[i].line[n - 4], s.desk.edit.masks[i].line[n - 3]), (u, v))
+        if std.f64.hypot(dx, dy) < r / 4.0 { return }
+    }
+    let how = (if starts { 0.0 } else { GOES_ON }) + (if s.desk.masking.erase { ERASES } else { 0.0 })
+    let (at_u, at_v) = (kept(u, -1.0, 2.0, 100000.0, -1.0), kept(v, -1.0, 2.0, 100000.0, -1.0))
+    for z in [at_u, at_v, kept(r, 0.0005, SPOT_MOST, 100000.0, 0.0005), how] { s.desk.edit.masks[i].line.push(z) }
+}
+
+fn State.drag_mask(mut s: State, grip: MaskGrip, kind: ui.DragKind, x: f32, y: f32, from_x: f32, from_y: f32) {
+    if kind is .Cancel {
+        s.drop_drag()
+        return
+    }
+    // What was there isn't needed on the way, and can be long.
+    if grip is .Paint && !(kind is .End) {
+        if kind is .Move && s.mask_ix() is .Some(i) { s.paint_to(i, x, y, false) }
+        return
+    }
+    let .Some(was) = s.desk.masking.was.clone() else { return }
+    let .Some(i) = s.desk.edit.mask(was.id) else { return }
+    let .Some(f) = s.ground() else { return }
+    let fresh = s.desk.masking.fresh
+    if grip is .Paint {
+        s.desk.masking.was = .None
+        if s.desk.edit.masks[i].line.len() > was.line.len() { s.mask_commit(if s.desk.masking.erase { "Erase" } else { "Paint" }) }
+        return
+    }
+    s.desk.edit.masks[i] = f.pulled(was, grip, from_x, from_y, x, y)
+    if !(kind is .End) { return }
+    s.desk.masking.was = .None
+    s.desk.masking.fresh = false
+    if fresh {
+        // A click instead of a drag.
+        if std.f32.hypot(x - from_x, y - from_y) <= SPOT_SLIP { s.desk.edit.masks[i] = Mask { id: was.id, name: was.name.clone(), ..f.usual(was.kind, from_x, from_y) } }
+        s.added(was.kind)
+        return
+    }
+    s.mask_commit(match grip { .Turn => "Turn", .Feather => "Feather ${number(s.desk.edit.masks[i].feather)}", .Wide | .High => "Size", _ => "Move" })
+}
+
+/// Gives up a drag that isn't over, such as when another mask is chosen by keyboard.
+priv fn State.drop_drag(mut s: State) {
+    let .Some(was) = s.desk.masking.was.take() else { return }
+    if s.desk.edit.mask(was.id) is .Some(i) {
+        if s.desk.masking.fresh { s.desk.edit.masks.retain { m => m.id != was.id } } else { s.desk.edit.masks[i] = was }
+    }
+    s.desk.masking.fresh = false
+    if s.desk.grab is .Mask { .. } { s.desk.grab = .None }
+}
+
+priv fn State.pick_mask(mut s: State, id: u32) {
+    s.drop_drag()
+    s.end_spot()
+    s.desk.masking.at = id
+    s.desk.masking.arm = .None
+    s.desk.masking.over = 0
+    s.menu = .None
+    if id == 0 { s.desk.masking.show = false }
+    s.desk.point = .None
+}
+
+pub fn State.on_mask(mut s: State, move m: MaskMsg, mut cmds: ui.Cmds<Msg>) {
+    if s.desk.key == 0 { return }
+    match m {
+        .Add { kind } => s.add_mask(kind, mut cmds)
+        .Middle => {
+            let .Some(kind) = s.desk.masking.arm else { return }
+            let .Some(f) = s.ground() else { return }
+            s.put_mask(f.usual(kind, f.st.see.w / 2.0, f.st.see.h * if kind is .Linear { 0.4 } else { 0.5 }))
+            s.added(kind)
+        }
+        .Pick { id } => s.pick_mask(if s.desk.edit.mask(id) is .Some(_) { id } else { 0 })
+        .Nth { n } => if n == 0 { s.pick_mask(0) } else if n <= s.desk.edit.masks.len() { s.pick_mask(s.desk.edit.masks[n - 1].id) }
+        .Over { id } => s.desk.masking.over = id
+        // The next tile may have been entered before this one was left.
+        .Out { id } => if s.desk.masking.over == id { s.desk.masking.over = 0 }
+        .Fold { ix } => if ix < 3 { s.desk.masking.folds[ix] = !s.desk.masking.folds[ix] }
+        .Back => if !(s.desk.masking.arm is .None) { s.disarm() } else { s.pick_mask(0) }
+        _ => {
+            let .Some(i) = s.mask_ix() else { return }
+            s.change_mask(move m, i)
+        }
+    }
+}
+
+/// The messages that are about the chosen mask, `i` of the edit.
+priv fn State.change_mask(mut s: State, move m: MaskMsg, i: u64) {
+    match m {
+        .Show => {
+            s.desk.masking.show = !s.desk.masking.show
+            s.desk.original = false
+        }
+        .Erase { on } => s.desk.masking.erase = on
+        .Invert => {
+            s.desk.edit.masks[i].inverted = !s.desk.edit.masks[i].inverted
+            s.mask_commit("Invert")
+        }
+        .Hide => {
+            s.desk.edit.masks[i].on = !s.desk.edit.masks[i].on
+            s.mask_commit(if s.desk.edit.masks[i].on { "Show again" } else { "Hide" })
+        }
+        .Twin => {
+            if s.desk.edit.masks.len() >= MASKS_MOST { return }
+            let twin = s.desk.edit.masks[i].clone()
+            twin.id = s.desk.edit.mask_id()
+            twin.name = "${twin.name} copy"
+            if twin.kind.placed() {
+                twin.x += 0.04
+                twin.y += 0.04
+            }
+            s.desk.edit.masks.push(twin.held())
+            s.desk.masking.at = twin.id
+            s.commit("Duplicate mask")
+        }
+        .Drop => {
+            let id = s.desk.edit.masks[i].id
+            s.desk.edit.masks.retain { x => x.id != id }
+            s.pick_mask(0)
+            s.commit("Delete mask")
+        }
+        .Nudge { dx, dy } => {
+            let .Some(f) = s.ground() else { return }
+            if !s.mask_held() { return }
+            let at = s.desk.edit.masks[i].clone()
+            let (x, y) = f.g.from_photo(at.x, at.y)
+            let (u, v) = f.g.to_photo(x + dx, y + dy)
+            at.x = u
+            at.y = v
+            s.desk.edit.masks[i] = at.held()
+            s.mask_commit("Move")
+        }
+        .Name { text } => s.desk.masking.naming = .Some(text)
+        .Slide { dial, to, last } => {
+            s.turn_mask(i, dial, to)
+            if last { s.dial_commit(dial) }
+        }
+        .Type { dial, text } => {
+            if s.desk.masking.typing is .Some((was, _)) && was != dial { s.end_mask_typing() }
+            let v = std.num.parse_f64(std.text.trim(text)) ?? std.f64.NAN
+            if std.f64.is_finite(v) { s.turn_mask(i, dial, v) }
+            s.desk.masking.typing = .Some((dial, text))
+        }
+        .Reset { dial } => {
+            let to = Mask.new(s.desk.edit.masks[i].kind).dial(dial)
+            if s.desk.edit.masks[i].dial(dial) == to { return }
+            s.turn_mask(i, dial, to)
+            s.mask_commit("Reset ${std.text.lower(dial.title())}")
+        }
+        _ => {}
+    }
+}
+
+priv fn State.turn_mask(mut s: State, i: u64, dial: MaskDial, to: f64) {
+    s.desk.original = false
+    // What it does can't be judged while the rest is gray.
+    if dial is .Set { .. } { s.desk.masking.show = false }
+    s.desk.edit.masks[i].turn_dial(dial, to)
+}

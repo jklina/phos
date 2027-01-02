@@ -22,6 +22,8 @@
 <p class="lead">Press <kbd>E</kbd> or double-click a photo to edit it. Everything is saved as you go, and the original is never changed.</p>
 <nav class="toc" aria-label="On this page"><p>On this page</p><ul>
 <li><a href="#sliders">Sliders</a></li>
+<li><a href="#balance">White balance and picking colors</a></li>
+<li><a href="#clipping">Clipped shadows and highlights</a></li>
 <li><a href="#raw">RAW photos</a></li>
 <li><a href="#hdr">HDR</a></li>
 <li><a href="#film">Film</a></li>
@@ -29,19 +31,26 @@
 <li><a href="#undo">Undo and start over</a></li>
 <li><a href="#crop">Crop and straighten</a></li>
 <li><a href="#depth">Light and depth</a></li>
+<li><a href="#masks">Masks: change part of a photo</a></li>
 <li><a href="#repair">Repair</a></li>
 <li><a href="#copy">Copy edits to other photos</a></li>
 </ul></nav>
 <p>Phos starts from the photo as it looks in Apple Photos, including edits you made there. If the original is only in iCloud, Photos downloads it.</p>
 <h2 id="sliders"><a href="#sliders">Sliders</a></h2>
-<p>The controls are on the right, in sections you can open and close. You can also click a number and type. Double-click a slider’s name to reset it.</p>
-<dl><div><dt>Light</dt><dd>Exposure, contrast, highlights, shadows, whites and blacks, and HDR on photos that have it</dd></div><div><dt>Color</dt><dd>Temperature, tint, vibrance and saturation</dd></div><div><dt>Look</dt><dd>A <a href="#film">film</a> or a .cube file you imported, and how strong it is</dd></div><div><dt>Curve</dt><dd>Click to add a point, drag to move it, double-click to remove it</dd></div><div><dt>Color mixer</dt><dd>Hue, saturation and brightness for each of eight colors</dd></div><div><dt>Toning</dt><dd>A color for the shadows and one for the highlights</dd></div><div><dt>Depth light, Fog, Lamp, Light rays</dt><dd>See <a href="#depth">light and depth</a></dd></div><div><dt>Detail and effects</dt><dd>Clarity, dehaze, sharpening, noise reduction, vignette and grain</dd></div></dl>
+<p>The controls are on the right, in sections. Opening one closes the others. Small marks beside Curve, Color mixer and Grading show what they changed while they are closed. You can also click a number and type. Double-click a slider’s name to reset it.</p>
+<dl><div><dt>Light</dt><dd>Exposure, contrast, highlights, shadows, whites, blacks and fade, and HDR on photos that have it</dd></div><div><dt>Color</dt><dd>Temperature, tint, vibrance and saturation</dd></div><div><dt>Look</dt><dd>A <a href="#film">film</a> or a .cube file you imported, and how strong it is</dd></div><div><dt>Curve</dt><dd>Click to add a point, drag to move it, double-click to remove it. All changes the whole photo; Red, Green and Blue change one color</dd></div><div><dt>Color mixer</dt><dd>Hue, saturation and luminance (brightness) for each of eight colors. <b>Curve</b> shows all eight at once: drag a color’s point up or down, double-click it to set it back</dd></div><div><dt>Grading</dt><dd>A color wheel each for the shadows, the midtones, the highlights and the whole photo (Global). Drag the handle around for the color and outward for more of it; double-click the wheel to take it off. <b>Luminance</b> makes that part brighter or darker</dd></div><div><dt>Depth light, Fog, Lamp, Light rays</dt><dd>See <a href="#depth">light and depth</a></dd></div><div><dt>Detail and effects</dt><dd>Clarity, dehaze, sharpening, noise reduction, vignette and grain. <b>Bloom</b> puts a soft glow around bright parts, and <b>Halation</b> a warm red one along their edges</dd></div></dl>
+<h2 id="balance"><a href="#balance">White balance and picking colors</a></h2>
+<p>If a photo looks too warm, cool, green or pink, click <b>Pick gray</b> under <b>Color</b> or press <kbd>W</kbd>, then click something in the photo that should be gray or white. Temperature and Tint are set so that it is.</p>
+<p>The eyedropper under <b>Color mixer</b>, or <kbd>I</kbd>, finds the right one of the eight colors: click a color in the photo. Grays have none, so there Phos asks for another spot.</p>
+<p>While you choose, you can still drag a zoomed photo. Without a mouse, move the mark with the arrow keys and press <kbd>Return</kbd>. <kbd>Esc</kbd>, <b>Cancel</b> or the same button again stops it.</p>
+<h2 id="clipping"><a href="#clipping">Clipped shadows and highlights</a></h2>
+<p>The triangles in the corners of the histogram fill when parts of the photo have turned plain black (left) or reached the brightest value in a color (right), so detail is lost there. Click one or press <kbd>J</kbd> to mark those parts, blue for shadows and red for highlights. The marks are only on your screen, never in exports.</p>
 <h2 id="raw"><a href="#raw">RAW photos</a></h2>
 <p>RAW photos have a <b>RAW</b> badge in the Library. Phos edits them from the RAW file itself, so lowering <b>Highlights</b> or <b>Exposure</b> can bring back a sky that looks blown out.</p>
 <p>Phos uses the picture from Apple Photos instead if you edited the photo there, if your macOS doesn’t know the camera, or if the camera cropped its JPEG to another shape.</p>
 <h2 id="hdr"><a href="#hdr">HDR</a></h2>
 <p>Photos from many phones, and RAW photos, hold light that is brighter than white. On a screen that can show it, such as the one in a MacBook Pro, those parts glow in Edit. <b>HDR</b> under <b>Light</b> sets how much; 0 turns it off. You only see it on photos that have such light.</p>
-<p>The glow is off while you crop, repair or compare, and in the Library and Presets. JPEG files <a href="presets.html#export">keep it</a> when you export.</p>
+<p>The glow is off while you crop, repair, compare, pick a color or mark clipping, and in the Library and Presets. JPEG files <a href="presets.html#export">keep it</a> when you export.</p>
 <h2 id="film"><a href="#film">Film</a></h2>
 <p>Under <b>Look</b> you can put a photo on one of 19 films, such as Portra 400, Velvia 100, Kodachrome 64 or Tri-X 400. Phos works out how the film’s layers take up the light and how the picture is printed, with grain, and a soft glow around bright things. Zoom in to see the grain.</p>
 <p>A film goes on top of your other settings. <b>Amount</b> sets how much of it you get. At 100% a photo has no HDR glow, as paper has none either.</p>
@@ -53,7 +62,8 @@
 <p><kbd>⌘Z</kbd> undoes and <kbd>⇧⌘Z</kbd> redoes. <b>History</b>, at the end of the sections, lists the steps for this photo. Click one to go back to it. The last 200 are kept, even after you quit.</p>
 <p><b>Reset</b> removes all edits from the photo.</p>
 <h2 id="crop"><a href="#crop">Crop and straighten</a></h2>
-<p>Press <kbd>R</kbd> or click <b>Crop</b>. Drag the corners, or drag inside to move the frame. <b>Shape</b> keeps it square, 3:2 and so on. <b>Straighten</b> turns the photo a little, and <b>Rotate</b> and <b>Flip</b> do the rest.</p>
+<p>Press <kbd>R</kbd> or click <b>Crop</b>. Drag the corners, or drag inside to move the frame. <b>Shape</b> keeps it square, 3:2 and so on, or <b>Custom</b> for a shape you type. The button next to it swaps portrait and landscape. <b>Straighten</b> turns the photo a little, and <b>Rotate</b> and <b>Flip</b> do the rest.</p>
+<p><b>Vertical</b> and <b>Horizontal</b> correct perspective. Drag <b>Vertical</b> to the right when buildings lean back because you looked up at them. The photo always fills the frame. Double-click the name of a slider to set it back to 0.</p>
 <p>Click <b>Done</b> or press <kbd>Return</kbd> to keep the crop, or <kbd>Esc</kbd> to leave it as it was. You can change it again later.</p>
 <figure><img class="shot" src="img/crop.jpg" width="2000" height="1235" loading="lazy" alt="Cropping a photo of a lake, with shape, straighten, rotate and flip below it"><figcaption>Cropping, with the shape and angle below the photo.</figcaption></figure>
 <h2 id="depth"><a href="#depth">Light and depth</a></h2>
@@ -66,6 +76,13 @@
 </ul>
 <figure><img class="shot" src="img/depth.jpg" width="2000" height="1235" loading="lazy" alt="Compare with depth light: on the right side of the line the mountains are darker and the boathouse is brighter"><figcaption>Depth light in Compare: darker mountains, a brighter boathouse.</figcaption></figure>
 <p>It’s an estimate. Glass, mirrors, thin branches and hair can come out wrong when a slider is far up. On some photos it doesn’t work at all, and Phos says so.</p>
+<h2 id="masks"><a href="#masks">Masks: change part of a photo</a></h2>
+<p>The top of the panel says what the sliders change: the whole photo, or one mask. To add a mask, click <b>Add mask</b> or press <kbd>M</kbd>, and choose a kind:</p>
+<dl><div><dt>Linear</dt><dd>Fades out along a line, for skies and water. Drag on the photo from where it should be full to where it should end</dd></div><div><dt>Radial</dt><dd>An oval. Drag outward from its center</dd></div><div><dt>Brush</dt><dd>Whatever you paint over. <b>Erase</b> or <kbd>B</kbd> takes away again, and <kbd>[</kbd> and <kbd>]</kbd> change the brush size</dd></div><div><dt>Depth</dt><dd>Everything between two distances</dd></div><div><dt>Color</dt><dd>Everything in the color you click in the photo</dd></div><div><dt>Brightness</dt><dd>Only the light or the dark parts</dd></div></dl>
+<figure><img class="shot" src="img/mask.jpg" width="2000" height="1235" loading="lazy" alt="A linear mask over the sky: a solid line between two dashed ones on the photo, and the mask’s own sliders on the right"><figcaption>A linear mask that darkens the sky. Its own sliders are on the right.</figcaption></figure>
+<p>Each mask has its own exposure, contrast, highlights, shadows, temperature and saturation, on top of those of the whole photo. Curves, films, fog and the rest always work on the whole photo.</p>
+<p>Drag the dot of a linear or radial mask to move it, its solid line or the outer handle to turn it, and its dashed line to make the edge softer. The arrow keys move it too. <b>Only at this distance</b> keeps any mask to what is near or far, such as a linear mask that darkens the sky but not the tree in front of it.</p>
+<p>Point at a mask’s picture to see where it acts. The buttons beside its name show that too, turn the mask inside out, hide it, copy it or delete it. Click <b>Whole</b> to go back to the whole photo. A photo can have up to 8 masks.</p>
 <h2 id="repair"><a href="#repair">Repair</a></h2>
 <p>Repair removes things from a photo.</p>
 <ol>
@@ -82,7 +99,8 @@
 </ul>
 <p><b>Generate</b> isn’t in the download. It needs a copy you <a href="https://github.com/jklina/phos#build-it">build yourself</a>, a Mac with 24 GB of memory and another 8 GB download. Without it, Repair uses Quick.</p>
 <h2 id="copy"><a href="#copy">Copy edits to other photos</a></h2>
-<p>Press <kbd>⌘C</kbd> on an edited photo, select others, and press <kbd>⌘V</kbd>. Crop, rotation and repairs aren’t copied, as they belong to one photo.</p>
+<p>Press <kbd>⌘C</kbd> on an edited photo, select others, and press <kbd>⌘V</kbd>. Crop, rotation, perspective, masks and repairs aren’t copied, as they belong to one photo.</p>
+<p>To copy only a part, such as the colors, press <kbd>⇧⌘V</kbd> or click <b>Paste some edits…</b> and tick what you want. The rest of each photo’s edit stays. The crop and masks can be copied this way too, and land at the same place in each photo. Phos remembers what you ticked.</p>
 <p>To keep edits for later, click <b>Save as preset</b>.</p>
 <nav class="more" aria-label="Previous and next page"><a href="import.html" rel="prev"><span>Previous</span>Import photos</a><a class="next" href="presets.html" rel="next"><span>Next</span>Presets and export</a></nav>
 </main></div>

@@ -1,0 +1,219 @@
+/// The frame and the watermark in the export dialog, and the strip of photos under its preview.
+namespace phos
+
+/// A name without its folders.
+fn last_name(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    parts[parts.len() - 1].clone()
+}
+
+/// `text`, cut off after `most` letters. Wide ones, such as Chinese, count twice.
+fn shortened(text: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.chars(text) {
+        n += std.text.char_width(c)
+        if n > most { return "$out…" }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+/// A button as a card, lit when it is chosen.
+fn card_style(mut v: ui.View<Msg>, id: ui.Id, on: bool) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(if on { RAISE2 } else { RAISE })), hover_bg: .Some(rgb(RAISE2)), border_w: 1.5, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 7.0, focus_for: id })
+}
+
+fn frame_part(s: State, mut v: ui.View<Msg>) {
+    let f = s.out.frame
+    let w = (INSIDE - 24.0) / 5.0
+    v.row("shapes", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        for i in 0..FRAME_SHAPES.len() {
+            let on = f.on && f.shape == i
+            v.col_ix(i, ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, 7.0), style: card_style(mut v, v.scope_id().index(i), on), ..fixed(w, 54.0) }) { mut v =>
+                v.on_click(send_out(.Frame { to: Frame { shape: i, ..f } }))
+                shape_icon(mut v, i)
+                small(mut v, FRAME_SHAPES[i], TEXT)
+            }
+            v.describe_label("${if i == AS_PHOTO { "Shape of the photo" } else { FRAME_SHAPES[i] }}, shape of the file")
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+    v.col("width", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        name_row(mut v, "label", "Width", "${f.width}%")
+        slider(mut v, "slider", "Frame width", f.width.to_f32(), Track { min: 0.0, max: FRAME_MAX.to_f32(), step: 1.0, w: INSIDE, zero: 0.0, unit: "%" }) { x, _last => send_out(.Frame { to: Frame { width: x.to_u32(), ..f } }) }
+    }
+    let many = s.out.keys.len() > 1
+    let name = match f.ink { .White => "White", .Black => "Black", .Own => "#${hex(f.own)}", .Photo { role } => "${ROLES[role]}${if many { ", each photo’s own" } else { ", from the photo" }}" }
+    v.col("color", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        name_row(mut v, "label", "Color", name)
+        v.row("list", ui.Box { h: pt(30.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+            swatch(mut v, "white", "White", .Some(0xffffff), f.on && f.ink is .White, .Frame { to: Frame { ink: .White, ..f } })
+            swatch(mut v, "black", "Black", .Some(0), f.on && f.ink is .Black, .Frame { to: Frame { ink: .Black, ..f } })
+            between_swatches(mut v, "a")
+            for role in 0..ROLES.len() {
+                let rgb: Option<u32> = if s.out.proof.colors is .Some(c) { .Some(c[role]) } else { .None }
+                swatch(mut v, "photo$role", "${ROLES[role]} color of the photo", rgb, f.on && f.ink == .Photo { role }, .Frame { to: Frame { ink: .Photo { role }, ..f } })
+            }
+            between_swatches(mut v, "b")
+            swatch(mut v, "own", "Another color", if f.ink is .Own { .Some(f.own) } else { .None }, f.on && f.ink is .Own, .Frame { to: Frame { ink: .Own, ..f } }, true)
+        }
+        if f.ink is .Own { own_color(s, mut v) }
+    }
+}
+
+priv fn between_swatches(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x4a4a4a)) }), ..fixed(1.0, 22.0) }) }
+
+/// The shape of a file, small. The photo's own has the photo in it.
+priv fn shape_icon(mut v: ui.View<Msg>, i: u64) {
+    let (a, b) = (FRAME_RATIOS[i].0.to_f32(), FRAME_RATIOS[i].1.to_f32())
+    let h = if i == AS_PHOTO { 14.0 } else { std.num.min(18.0, 18.0 * b / a) }
+    let w = if i == AS_PHOTO { 20.0 } else { h * a / b }
+    v.col("icon", ui.Box { h: pt(18.0), align: .Center, justify: .Center }) { mut v =>
+        let line = v.style(ui.Style { border_w: 1.5, border: .Some(rgb(TEXT)), radius: 2.0 })
+        v.col("box", ui.Box { align: .Center, justify: .Center, style: line, ..fixed(w, h) }) { mut v =>
+            if i == AS_PHOTO { v.rect("photo", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(MUTED)) }), ..fixed(12.0, 6.0) }) }
+        }
+    }
+    v.decorative()
+}
+
+/// A round button in a color, with a ring around it when it is chosen. Without a color it isn't known yet.
+fn swatch(mut v: ui.View<Msg>, key: str, label: str, color: Option<u32>, on: bool, msg: ExportMsg, plus: bool = false) {
+    let id = v.scope_id().child(key)
+    let round = v.style(ui.Style { corners: .Capsule, border_w: 2.0, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), focus_for: id })
+    v.col(key, ui.Box { align: .Center, justify: .Center, style: round, ..fixed(30.0, 30.0) }) { mut v =>
+        v.on_click(send_out(msg.clone()))
+        let fill = v.style(ui.Style { bg: .Some(rgb(color ?? RAISE)), corners: .Capsule, border_w: 1.0, border: .Some(rgb(0x6a6a6a)) })
+        v.col("fill", ui.Box { align: .Center, justify: .Center, style: fill, ..fixed(22.0, 22.0) }) { mut v => if plus && color is .None { glyph(mut v, "plus", "plus", 14.0, 10.0, TEXT) } }
+    }
+    v.describe_label(label)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// A color of the user's own, by three sliders or as a code.
+priv fn own_color(s: State, mut v: ui.View<Msg>) {
+    let c = s.out.own
+    let w = INSIDE - 84.0
+    let rows: Vec<(str, f64, f32, Vec<u32>)> = [
+        ("Hue", c.h, 359.0, [0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000])
+        ("Saturation", c.s, 100.0, [Hue { s: 0.0, ..c }.rgb(), Hue { s: 100.0, ..c }.rgb()])
+        ("Brightness", c.v, 100.0, [0, Hue { v: 100.0, ..c }.rgb()])
+    ]
+    for i in 0..rows.len() {
+        let (name, value, max, stops) = rows[i].clone()
+        v.row(name, ui.Box { h: pt(24.0), align: .Center }) { mut v =>
+            v.row("label", ui.Box { w: pt(84.0), h: .Fill, align: .Center }) { mut v => words(mut v, name, 13.0, ui.FACE_REGULAR, TEXT) }
+            slider(mut v, "slider", "$name of the frame", std.f64.round(value).to_f32(), Track { min: 0.0, max, step: 1.0, w, zero: 0.0, stops }) { x, _last => send_out(.OwnPart { which: i, to: x.to_f64() }) }
+        }
+    }
+    v.row("code", ui.Box { h: pt(30.0), align: .Center }) { mut v =>
+        v.row("label", ui.Box { w: pt(84.0), h: .Fill, align: .Center }) { mut v => words(mut v, "Color code", 13.0, ui.FACE_REGULAR, TEXT) }
+        let st = field_style(mut v, v.scope_id().child("field"))
+        v.field("field", "Color code, such as #c9b79c", s.out.own_text ?? "#${hex(s.out.frame.own)}", ui.FieldSpec { w: pt(96.0), h: pt(30.0), style: st }) { move text => send_out(.OwnType { text }) }
+        v.on_input_masked(ui.InputMask.of(.Blur)) { move ev => if ev.kind is .Blur { .Send(send_out(.OwnTyped)) } else { .Pass } }
+    }
+}
+
+priv const PLACES: [str; 9] = ["Top left", "Top center", "Top right", "Middle left", "Middle center", "Middle right", "Bottom left", "Bottom center", "Bottom right"]
+
+fn stamp_part(s: State, mut v: ui.View<Msg>) {
+    let m = s.out.stamp.clone()
+    v.row("kind", ui.Box { h: pt(30.0), gap: 2.0, pad: ui.Insets.all(2.0), style: v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 8.0 }) }) { mut v =>
+        for (key, label, picture) in [("text", "Text", false), ("image", "Image", true)] {
+            button(mut v, key, label, ButtonLook { fill: true, plain: m.picture != picture, lit: m.picture == picture, h: 26.0 }, send_out(.Stamp { to: Stamp { picture, ..m.clone() } }))
+        }
+    }
+    if m.picture {
+        v.row("file", ui.Box { h: pt(30.0), align: .Center, gap: 10.0 }) { mut v =>
+            v.row("name", ui.Box { h: .Fill, align: .Center }) { mut v => words(mut v, if m.file.is_empty() { "No picture yet" } else { shortened(last_name(m.file), 24) }, 13.0, ui.FACE_REGULAR, if m.file.is_empty() { MUTED } else { TEXT }) }
+            button(mut v, "choose", "Choose…", ButtonLook { h: 28.0 }, send_out(.ChooseStamp))
+            v.describe_label("Choose a picture for the watermark")
+        }
+    } else {
+        v.row("what", ui.Box { h: pt(30.0), align: .Center, gap: 6.0 }) { mut v =>
+            let st = field_style(mut v, v.scope_id().child("text"), if m.text.is_empty() { MUTED } else { TEXT })
+            v.field("text", "Watermark text, such as © 2027 Your Name", m.text, ui.FieldSpec { h: pt(30.0), style: st }) { move text => send_out(.Stamp { to: Stamp { text, ..m.clone() } }) }
+            swatch(mut v, "white", "White text", .Some(0xffffff), !m.black, .Stamp { to: Stamp { black: false, ..m.clone() } })
+            swatch(mut v, "black", "Black text", .Some(0), m.black, .Stamp { to: Stamp { black: true, ..m.clone() } })
+        }
+    }
+    v.row("how", ui.Box { h: .Hug, gap: 16.0 }) { mut v =>
+        v.col("place", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x1a1a1a)), radius: 7.0 }), ..fixed(84.0, 84.0) }) { mut v =>
+            for j in 0u64..3 {
+                v.row_ix(j, ui.Box { h: pt(28.0) }) { mut v =>
+                    for i in 0u64..3 {
+                        let (x, y) = (i.to_f64() / 2.0, j.to_f64() / 2.0)
+                        let on = m.x == x && m.y == y
+                        v.col_ix(i, ui.Box { align: .Center, justify: .Center, style: ring(mut v, v.scope_id().index(i)), ..fixed(28.0, 28.0) }) { mut v =>
+                            v.on_click(send_out(.Stamp { to: Stamp { x, y, ..m.clone() } }))
+                            let d = if on { 10.0 } else { 6.0 }
+                            v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(if on { 0xf2f2f2 } else { 0x5e5e5e })), corners: .Capsule }), ..fixed(d, d) })
+                        }
+                        v.describe_label("${PLACES[j * 3 + i]} of the photo")
+                        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                    }
+                }
+            }
+        }
+        v.col("sliders", ui.Box { h: .Hug }) { mut v =>
+            let w = INSIDE - 100.0
+            name_row(mut v, "size", "Size", "${m.size}%")
+            slider(mut v, "size_to", "Watermark size", m.size.to_f32(), Track { min: MARK_MIN.to_f32(), max: MARK_MAX.to_f32(), step: 1.0, w, zero: MARK_MIN.to_f32(), unit: "%" }) { x, _last => send_out(.Stamp { to: Stamp { size: x.to_u32(), ..m.clone() } }) }
+            name_row(mut v, "strength", "Opacity", "${m.strength}%")
+            slider(mut v, "strength_to", "Watermark opacity", m.strength.to_f32(), Track { min: STRENGTH_MIN.to_f32(), max: 100.0, step: 1.0, w, zero: STRENGTH_MIN.to_f32(), unit: "%" }) { x, _last => send_out(.Stamp { to: Stamp { strength: x.to_u32(), ..m.clone() } }) }
+        }
+    }
+    if m.on && m.what().is_empty() { quiet(mut v, "none", if m.picture { "Without a picture nothing is added." } else { "Without a text nothing is added." }, MUTED) } else { quiet(mut v, "tip", "You can also drag it on the photo.", MUTED) }
+}
+
+/// Lies over the watermark in the preview, to drag it. `dx`, `dy` is where the picture starts in the view.
+fn stamp_handle(s: State, mut v: ui.View<Msg>, at: ui.Rect, dx: f32, dy: f32, room: ui.Size) {
+    // A little around it, as the letters can be tiny.
+    let l = std.num.max(at.x + dx - 5.0, 0.0)
+    let t = std.num.max(at.y + dy - 5.0, 0.0)
+    let r = std.num.min(at.x + at.w + dx + 5.0, room.w)
+    let b = std.num.min(at.y + at.h + dy + 5.0, room.h)
+    if r - l < 1.0 || b - t < 1.0 { return }
+    let mw = s.out.proof.stamp[0]
+    let step = std.f64.max(1.0, std.f64.round((mw.to_f32() / at.w * 4.0).to_f64()))
+    let held = s.out.proof.hold is .Stamp { .. }
+    v.row("stamp", ui.Box { pad: ui.Insets { left: l, top: t, specified: true }, ..ui.Box.fill() }) { mut v =>
+        let edge = if held { rgb(0xffffff) } else { ui.Color.clear() }
+        v.button_box("hit", "", pt(r - l), pt(b - t), v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(edge), hover_border: .Some(rgb(0xffffff)), radius: 3.0, focus_for: v.scope_id().child("hit") }), .Noop)
+        v.describe_label("Watermark. The arrow keys move it.")
+        v.on_drag { ev => .Some(send_out(if ev.kind is .Start { .TakeStamp } else if ev.kind is .End || ev.kind is .Cancel { .DropStamp } else { .DragStamp { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y } })) }
+        for (key, x, y) in [(ui.KeyIn.Left, -1.0f64, 0.0f64), (ui.KeyIn.Right, 1.0f64, 0.0f64), (ui.KeyIn.Up, 0.0f64, -1.0f64), (ui.KeyIn.Down, 0.0f64, 1.0f64)] {
+            v.on_key(key, ui.Mods {}, send_out(.NudgeStamp { dx: x * step, dy: y * step }))
+            v.on_key(key, ui.Mods { shift: true }, send_out(.NudgeStamp { dx: x * step * 10.0, dy: y * step * 10.0 }))
+        }
+    }
+}
+
+/// Several photos with their frames, to choose the one in the preview. It stays in the middle as far as there are others.
+fn strip(s: State, mut v: ui.View<Msg>) {
+    let (first, end) = s.strip()
+    v.row("strip", ui.Box { h: pt(PROOF_STRIP), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(0x171717)), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, bl: 11.0, br: 0.0 }) }) }) { mut v =>
+        for i in first..end {
+            let key = s.out.keys[i]
+            let on = key == s.out.proof.key
+            let l = s.sizes_of(i).1
+            let box = fit(l.w.to_f64() * 100.0, l.h.to_f64() * 100.0, ui.Size { w: 92.0, h: 58.0 })
+            let k = box.w / l.w.to_f32()
+            v.col_ix(i, ui.Box { align: .Center, justify: .Center, style: ring(mut v, v.scope_id().index(i)), ..fixed(PROOF_CELL, 72.0) }) { mut v =>
+                v.on_click(send_out(.Look { ix: i }))
+                if i > 0 { v.on_key(.Left, ui.Mods {}, send_out(.Look { ix: i - 1 })) }
+                v.on_key(.Right, ui.Mods {}, send_out(.Look { ix: i + 1 }))
+                let around = v.style(ui.Style { border_w: 2.0, border: .Some(if on { rgb(ACCENT) } else { ui.Color.clear() }), radius: 5.0 })
+                v.col("around", ui.Box { align: .Center, justify: .Center, style: around, ..fixed(box.w + 8.0, box.h + 8.0) }) { mut v =>
+                    let bg = if s.out.frame.on { s.frame_rgb(key) ?? PANEL } else { PANEL }
+                    v.col("file", ui.Box { align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(bg)), radius: 2.0, clip_children: true }), ..fixed(box.w, box.h) }) { mut v =>
+                        picture(s, mut v, key, if s.out.frame.on { l.pw.to_f32() * k } else { box.w }, if s.out.frame.on { l.ph.to_f32() * k } else { box.h })
+                    }
+                }
+            }
+            v.describe_image("Photo ${i + 1} of ${grouped(s.out.keys.len())}. Shows it in the preview")
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}

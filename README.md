@@ -18,14 +18,15 @@ It is written in [Blood](https://blood-lang.org), a pre-alpha language, with a t
 - **Cameras.** Connect a camera or card to see what’s new on it, and import all of it or what you select. Phos can also import by itself, and delete photos from the camera once they are in your library, after asking.
 - **Events.** Photos are grouped by when and where they were taken, and named after the place, the date and what they show. Rename, merge or divide them as you like, or pick photos and make your own.
 - **Find.** Search by what is in a photo, such as "coffee". See people, pets, duplicates, similar shots and accidental screenshots together.
-- **Edit.** Light, color, curves, color mixer, toning, detail, grain, crop and straighten, with undo and before-and-after.
+- **Edit.** Light, color, curves, color mixer, color grading, detail, grain, crop, straighten and perspective, with undo and before-and-after.
+- **Masks.** Change only part of a photo: along a line, in an oval, where you brush, or by distance, color or brightness.
 - **RAW files.** Edits start from what the sensor saw, so blown-out highlights can come back. They have a badge in the library.
 - **HDR.** Photos from phones and RAW files show what is brighter than white, on screens that can. JPEG exports keep that, and look normal everywhere else.
 - **Film.** Put a photo on one of 19 films, such as Portra 400, Velvia 100, Kodachrome 64, Vision3 500T and Tri-X 400, or on [a film of your own](docs/film.md). They aren’t filters: light falls on the film’s layers, they develop, and the negative is printed, with its grain and glow.
 - **Edit with depth.** Phos makes a depth map of a photo, an estimate of how far away everything is. With it you can light the foreground and background separately, or add fog, low clouds, light rays or a lamp that fit the scene.
 - **Repair.** Brush over something to remove it. *Quick* is for small spots. *Generate* makes up what could be behind larger things.
-- **Presets.** 16 are built in, besides the films, and you can import Lightroom `.xmp` presets and `.cube` looks.
-- **Export.** JPEG, PNG, WebP or JPEG XL, one photo or many. See the file at 100% next to the photo, with its size, before you save it.
+- **Presets.** 16 are built in, besides the films, and you can import Lightroom `.xmp` presets and `.cube` looks. Your own can be saved as files and shared.
+- **Export.** JPEG, PNG, WebP, JPEG XL, HEIF or TIFF, one photo or many, with a copyright and the location if you want them in. Add a frame, also to make every photo square, and a text or logo as a watermark. See the file at 100% next to the photo, with its size, before you save it.
 - **AI access.** A local MCP server, off until you turn it on, lets an AI app find, sort and edit photos.
 
 | Library | Presets |
@@ -134,7 +135,7 @@ Phos is under the [MIT License](LICENSE). The models and the stock photos aren't
 | Quick repair | LaMa | [Apache 2.0](native/Repair-LICENSE.txt) |
 | Generate | FLUX.2 klein 4B by Black Forest Labs | Apache 2.0 |
 
-Exports are written by encoders of Phos's own, in Blood, in [`codecs/`](codecs). They contain tables and methods from [libwebp](https://github.com/webmproject/libwebp) and [libjxl](https://github.com/libjxl/libjxl), whose BSD licenses are [with them](codecs/LICENSES.txt) and inside the app.
+Exports are written by encoders of Phos's own, in Blood (HEIF and TIFF by macOS), in [`codecs/`](codecs). They contain tables and methods from [libwebp](https://github.com/webmproject/libwebp) and [libjxl](https://github.com/libjxl/libjxl), whose BSD licenses are [with them](codecs/LICENSES.txt) and inside the app.
 
 The photos in the screenshots are stock photos from Unsplash and Pexels, listed in [`credits.json`](mockups/assets/stock/credits.json) and used under those sites' licenses.
 

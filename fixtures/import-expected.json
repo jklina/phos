@@ -1,5 +1,5 @@
 {
- "about": "Results of importing each file with the mockup's importer. invert-1d.cube reports size 64 because the mockup expands 1D tables; storing it another way is fine. An empty name means: use the filename.",
+ "about": "Results of importing each file with the mockup's importer. invert-1d.cube reports size 64 because the mockup expands 1D tables; storing it another way is fine. An empty name means: use the filename. color-grade.xmp was added for Phos itself; the mockup leaves its color curves and grading out.",
  "luts": {
   "identity-17.cube": {
    "size": 17,
@@ -119,6 +119,45 @@
     "m5l": -30
    },
    "curve": null,
+   "left_out": []
+  },
+  "color-grade.xmp": {
+   "name": "Color Grade",
+   "settings": {
+    "contrast": 10,
+    "hiHue": 50,
+    "hiAmt": 12,
+    "midHue": 190,
+    "midAmt": 30,
+    "allHue": 0,
+    "allAmt": 8,
+    "allLum": -5
+   },
+   "curve": null,
+   "red": [
+    [
+     0,
+     0
+    ],
+    [
+     0.2,
+     0.4
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "blue": [
+    [
+     0,
+     0.2
+    ],
+    [
+     1,
+     0.8
+    ]
+   ],
    "left_out": []
   },
   "bad-adobe-profile.xmp": {

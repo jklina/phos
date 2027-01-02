@@ -16,6 +16,8 @@ pub struct Reach {
     over: bool = false
     /// The keyboard was used while it was open.
     keys: bool = false
+    /// The section of Edit that was open.
+    section: Option<u64> = .None
 }
 
 /// Panels and lists that scroll, the innermost first.
@@ -36,9 +38,32 @@ priv fn panels(s: State) -> Vec<ui.Id> {
     }
 }
 
+/// A section that was just opened comes into view whole, or from its heading on.
+priv fn Reach.unfold(mut r: Reach, mut w: ui.Scene<Msg>, s: State) -> bool {
+    if !(s.screen is .Edit) || s.desk.mending { return false }
+    let open = s.desk.folds.to_vec().find_index { x => x }
+    if open == r.section { return false }
+    let list = ui.Id.root().child("root").child("all").child("page").child("edit").child("panel").child("sections")
+    if open is .Some(i) {
+        let .Some(area) = w.rect_of(list) else { return false }
+        let .Some(range) = w.scroll_range_of(list) else { return false }
+        let .Some(head) = w.rect_of(list.child(SECTIONS[i])) else { return false }
+        let .Some(body) = w.rect_of(list.child("in$i")) else { return false }
+        r.section = open
+        let at = w.scroll_of(list)
+        let down = std.num.max(body.y + body.h - area.y - area.h, 0.0)
+        let to = std.num.clamp(at + std.num.min(down, head.y - area.y), 0.0, range.most)
+        let now_ns = w.now_ns
+        return std.f32.abs(to - at) > 0.5 && w.eph.scroll_by(list, to - at, range.most, now_ns)
+    }
+    r.section = open
+    false
+}
+
 /// After each turn: scrolls the panel to the control that got the keyboard. Send what it returns, to
 /// draw that or to give a control the keyboard back.
 pub fn Reach.after(mut r: Reach, mut w: ui.Scene<Msg>, s: State) -> Option<Msg> {
+    if r.unfold(mut w, s) { return .Some(Msg.Noop) }
     let now = w.focused()
     let over = !(s.menu is .None) || !(s.dialog is .None)
     let was = r.over
@@ -105,7 +130,7 @@ pub fn State.news(s: State, mut was: Said) -> str {
 // ---- the menu bar ----
 
 /// Items are numbered from 1, the same as in `sl_menu_bar` in `native/phos.m`.
-pub const MENU_ITEMS: u32 = 40
+pub const MENU_ITEMS: u32 = 43
 
 /// What a menu item does right now, or none when it's grayed out.
 pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
@@ -141,11 +166,14 @@ pub fn State.menu_msg(s: State, item: u32) -> Option<Msg> {
         25 => (s.cropping(), .Edit { do: .Flip })
         26 => (some && !s.cropping(), .Edit { do: .Copy })
         27 => (some && !s.cropping() && s.desk.clip is .Some(_), .Edit { do: .Paste })
+        41 => (some && s.can_paste(), .Edit { do: .PasteAsk })
         28 => (edit && !s.desk.edit.is_plain(), .Edit { do: .Reset })
         29 => (edit, .Ask { dialog: .NewPreset })
         30 => (s.screen is .Presets && some, .Preset { do: .Apply })
         31 => (own, .Preset { do: .Rename { id: s.shelf.chosen } })
         32 => (own, .Preset { do: .Delete { id: s.shelf.chosen } })
+        42 => (own && s.preset_ix(s.shelf.chosen) is .Some(i) && s.presets[i].can_leave(), .Preset { do: .Export { id: s.shelf.chosen } })
+        43 => (s.presets.any { p => p.can_leave() }, .Preset { do: .ExportAll })
         34 => (some && !s.cropping(), .Archive)
         35 => (s.active != 0 && (s.screen is .Edit || s.picked.len() == 1), .Ask { dialog: .Title })
         38 => (s.active != 0 && !s.cropping(), .Edit { do: .Mend })

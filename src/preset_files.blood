@@ -1,0 +1,220 @@
+/// Presets as files: writes and reads `.phospreset`. The format and its messages are in `docs/import.md`. Files come from
+/// anywhere, so nothing in them is trusted.
+namespace phos
+
+pub const PRESET_ENDING: str = "phospreset"
+priv const PRESET_VERSION: u64 = 1
+/// More settings or points than any preset has; a file with more is refused before they are looked at.
+priv const PARTS_MAX: u64 = 1000
+priv const POINTS_MAX: u64 = 256
+
+/// What the file says in place of a look's number, which only means something in this database: its table is in the file
+/// as `lut`, or it is an imported film, which isn't.
+priv const LOOK_HERE: str = "lut"
+priv const LOOK_FILM: str = "film"
+
+// ---- writing ----
+
+/// The file's text and what to say about it, or why there is none.
+pub struct PresetFile { pub text: str = "", pub note: str = "", pub error: str = "", pub lut: bool = false }
+
+/// `table` is that of its look, for one that isn't in the app.
+pub fn preset_file(p: Preset, table: Option<Table>) -> PresetFile {
+    let edit = p.edit.as_preset()
+    let out = PresetFile {}
+    let lut = ""
+    if edit.look is .Some(l) && stock_of(l.id) is .None {
+        let id = LOOK_HERE
+        match table {
+            .Some(t) => if t.dims == FILM {
+                // Its license may ask for a credit, and only its numbers were kept.
+                if p.folder.only_looks() { return PresetFile { error: "A film can’t be exported, as its license may ask for a credit. Share the .phosfilm file it came from." } }
+                id = LOOK_FILM
+                out.note = "Its film, “${l.name}”, isn’t in the file. It has to be imported separately."
+            } else {
+                out.lut = true
+                let range = std.text.join(["$x" for x in t.range], ",")
+                lut = ",\"lut\":{\"dims\":${t.dims},\"n\":${t.n},\"range\":[$range],\"rgb\":\"${std.enc.base64_str(packed(t.rgb), .Standard)}\"}"
+            }
+            .None => {
+                if p.folder.only_looks() { return PresetFile { error: "Its look is missing." } }
+                out.note = "Its look, “${l.name}”, is missing, so it isn’t in the file."
+            }
+        }
+        edit.look = .Some(Look { id, name: l.name.clone(), amount: l.amount })
+    }
+    let only = if p.folder.only_looks() { ",\"only_look\":true" } else { "" }
+    out.text = "{\"phos_preset\":$PRESET_VERSION,\"name\":${std.json.encode(p.name)}$only,\"edit\":${edit.to_text()}$lut}\n"
+    if out.text.len() > FILE_MAX { return PresetFile { error: "Its look is too large for a file." } }
+    out
+}
+
+/// A name for a preset's file, without the ending.
+pub fn preset_file_name(name: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.trim(name).chars() {
+        if n == 60 { break }  // the Mac's limit is 255 bytes
+        if c < 32 || c == '/' || c == ':' || (n == 0 && c == '.') { out.push("-") } else { out.push_char(c) }
+        n += 1
+    }
+    if out.is_empty() { "Preset" } else { out }
+}
+
+// ---- reading ----
+
+/// What a file holds. `film` names an imported film it needs; the look then waits in `edit` for its id.
+pub struct FoundPreset { pub name: str, pub edit: Edit, pub left_out: Vec<str> = [], pub table: Option<Table> = .None, pub film: str = "" }
+
+pub fn read_preset(file: [u8]) -> FoundPreset fails { Refused } {
+    try { unpack(without_mark(file))? } catch {
+        std.json.Bad { .. } | std.Malformed { .. } => fail .Because { why: "The preset file is damaged or incomplete." }
+        Refused.Because { why } => fail .Because { why }
+    }
+}
+
+priv fn unpack(file: [u8]) -> FoundPreset fails { Refused, std.json.Bad, std.Malformed } {
+    let damaged = "The preset file is damaged or incomplete."
+    let newer = "It was made with a newer version of Phos."
+    let doc = std.json.Cursor.new(file)
+    let .Some(version) = doc.opt_u64("phos_preset")? else { fail .Because { why: "It doesn’t look like a preset from Phos." } }
+    if version != PRESET_VERSION { fail .Because { why: newer } }
+    let inside = doc.field("edit")?
+    if inside.u64_or("v", 0)? > EDIT_VERSION { fail .Because { why: newer } }
+
+    // Counted before they are read.
+    let unknown: Vec<str> = []
+    let n: u64 = 0
+    let p = inside.field("p")?
+    while p.next_field()? is .Some(f) {
+        n += 1
+        if n > PARTS_MAX { fail .Because { why: damaged } }
+        let key = f.key_str()?
+        if setting_named(key) is .None { unknown.push(key) }
+    }
+    for key in ["curve", TINT_KEYS[0], TINT_KEYS[1], TINT_KEYS[2]] {
+        let .Some(points) = inside.opt_field(key)? else { continue }
+        n = 0
+        while points.next_elem()? is .Some(_) {
+            n += 1
+            if n > POINTS_MAX { fail .Because { why: damaged } }
+        }
+    }
+
+    let all = Edit.from_text(std.text.from_utf8(inside.raw()?.to_vec())?)?
+    // Whatever isn't written back is something this version doesn't know.
+    let again = all.to_text()
+    let kept_bytes = std.bytes.of_str(again)
+    let kept = std.json.Cursor.new(kept_bytes.view_of())
+    let parts = inside
+    n = 0
+    while parts.next_field()? is .Some(f) {
+        n += 1
+        if n > PARTS_MAX { fail .Because { why: damaged } }
+        let key = f.key_str()?
+        if key != "repairs" && key != "masks" && kept.opt_field(key)? is .None { unknown.push(key) }
+    }
+    if !curve_is_good(all.curve) || (all.tints.any { x => !curve_is_good(x) }) { fail .Because { why: damaged } }
+
+    let edit = Edit { look: .None, ..all.as_preset() }
+    let out: Vec<str> = []
+    let film = ""
+    let table: Option<Table> = .None
+    if all.look is .Some(l) {
+        if !std.f64.is_finite(l.amount) { fail .Because { why: damaged } }
+        let called = tidy(l.name)
+        let look = Look { id: "", name: if called.is_empty() { "Untitled" } else { called }, amount: std.f64.clamp(l.amount, 0.0, 100.0) }
+        if stock_of(l.id) is .Some(i) { edit.look = .Some(Look { id: STOCKS[i].id.clone(), name: STOCKS[i].name.clone(), amount: look.amount }) }
+        else if l.id == LOOK_FILM {
+            film = look.name.clone()
+            edit.look = .Some(look)
+        } else if l.id == LOOK_HERE && doc.opt_field("lut")? is .Some(t) {
+            table = .Some(read_lut(t)?)
+            // One that is only a look goes by the preset's name, as one from a .cube file does.
+            if !doc.bool_or("only_look", false)? { edit.look = .Some(look) }
+        } else { out.push("the look “${look.name}”, which isn’t in the file") }
+    }
+    if !unknown.is_empty() { out.push(unknown_text(unknown)) }
+    if table is .None && edit.is_plain() {
+        if out.is_empty() { fail .Because { why: "It doesn’t change anything." } }
+        fail .Because { why: "There is nothing in it that Phos can use. Left out: ${joined(out)}." }
+    }
+    FoundPreset { name: tidy(doc.str_or("name", "")?), edit, left_out: out, table, film }
+}
+
+/// "fade, glow and 2 more, which this version of Phos doesn’t know".
+priv fn unknown_text(keys: [str]) -> str {
+    let some: Vec<str> = []
+    for i in 0..std.num.min(keys.len(), 3) {
+        let short = ""
+        let n: u64 = 0
+        for c in tidy(keys[i]).chars() { if n < 24 { short.push_char(c) }
+            n += 1 }
+        some.push(short)
+    }
+    let more = if keys.len() > 3 { " and ${keys.len() - 3} more" } else { "" }
+    "${joined(some)}$more, which this version of Phos doesn’t know"
+}
+
+/// From left to right, inside the square.
+priv fn curve_is_good(pts: [CurvePoint]) -> bool {
+    for i in 0..pts.len() {
+        if !(pts[i].x >= 0.0 && pts[i].x <= 1.0 && pts[i].y >= 0.0 && pts[i].y <= 1.0) { return false }
+        if i > 0 && pts[i].x <= pts[i - 1].x { return false }
+    }
+    pts.len() >= 2
+}
+
+priv fn read_lut(at: std.json.Cursor) -> Table fails { Refused, std.json.Bad, std.Malformed } {
+    let damaged = "Its look is damaged."
+    let dims = at.field("dims")?.as_u64()?
+    let n = at.field("n")?.as_u64()?
+    if (dims != 1 && dims != 3) || n < 2 || n > table_most(dims == 3) { fail .Because { why: damaged } }
+    let range: Vec<f32> = []
+    let ends = at.field("range")?
+    while ends.next_elem()? is .Some(x) {
+        if range.len() == 6 { fail .Because { why: damaged } }
+        range.push(x.as_f64()?.to_f32())
+    }
+    if range.len() != 6 || !range_is_good(range) { fail .Because { why: damaged } }
+    let want = 12 * if dims == 3 { n * n * n } else { n }
+    let packed_text = std.bytes.of_str(at.field("rgb")?.as_str()?)
+    let data = std.enc.base64_decode_vec(packed_text.view_of(), .Standard)?
+    if data.len() != want { fail .Because { why: damaged } }
+    let rgb = floats_of(data)
+    for x in rgb { if !std.f32.is_finite(x) { fail .Because { why: damaged } } }
+    Table { dims: dims.to_u32(), n: n.to_u32(), range, rgb }
+}
+
+/// Adds a preset read from a file. `folded` is `name` without case or accents, and `film` the name of the film it needs,
+/// which is used when one of that name was imported.
+pub fn State.add_preset_file(mut s: State, got: FoundPreset, name: str, folded: str, film: str) fails { Refused } {
+    let edit = got.edit.clone()
+    let out = got.left_out.clone()
+    if !got.film.is_empty() {
+        let amount = if edit.look is .Some(l) { l.amount } else { 100.0 }
+        edit.look = .None
+        for p in s.presets { if p.folder is .Stocks && !p.is_built_in() && p.fold == film && p.edit.look is .Some(l) { edit.look = .Some(Look { amount, ..l.clone() }) } }
+        if edit.look is .None { out.push("the film “${got.film}”, which has to be imported separately") }
+        if edit.is_plain() { fail .Because { why: "It only has a film that isn’t in the file: “${got.film}”." } }
+    }
+    s.add_import(name, folded, edit, out, got.table.clone())
+}
+
+// ---- exporting ----
+
+/// Whether it can be saved as a file: the user's own can, but films only as the file they came from.
+pub fn Preset.can_leave(p: Preset) -> bool { !p.is_built_in() && !(p.folder is .Stocks) }
+
+/// Says what became of `n` presets that were to be saved, `done` of them being files now.
+pub fn State.presets_left(mut s: State, n: u64, done: u64, luts: u64, name: str, move snags: Vec<Snag>) {
+    s.sent = move snags
+    s.sent_done = done
+    if !s.sent.is_empty() {
+        s.dialog = .PresetsSent
+        return
+    }
+    let what = if n == 1 { name.clone() } else { "$n presets" }
+    let care = if luts == 0 { "" } else if n == 1 { ". Its LUT is in the file, so check that you may share it" } else { ". LUTs are in the files, so check that you may share them" }
+    s.to_say = "Exported $what$care"
+}

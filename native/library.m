@@ -46,7 +46,7 @@ static NSMutableDictionary<NSNumber *, NSString *> *g_names;
 @class SLAsk;
 static NSMutableDictionary<NSNumber *, SLAsk *> *g_requests;
 static NSMutableArray<SLThumb *> *g_thumbs;
-static NSString *g_info[2];
+static NSString *g_info[3];
 static NSMutableArray<NSNumber *> *g_fresh;  // keys whose names were read this run
 static dispatch_queue_t g_lib_q, g_pix_q;
 static _Atomic double g_added;  // when the photo before the last one was added, or 0
@@ -414,6 +414,56 @@ NSString *sl_item_name(SLItem *it) {
     return n;
 }
 
+// What a photo's file says about itself, a line each: "iso 100". Only what is there.
+static NSString *facts_of(NSData *file) {
+    CGImageSourceRef src = file ? CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL) : NULL;
+    if (!src) return @"";
+    NSDictionary *all = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, CGImageSourceGetPrimaryImageIndex(src), NULL));
+    CFRelease(src);
+    NSDictionary *tiff = all[(id)kCGImagePropertyTIFFDictionary], *exif = all[(id)kCGImagePropertyExifDictionary], *gps = all[(id)kCGImagePropertyGPSDictionary];
+    NSMutableString *out = [NSMutableString new];
+    void (^add)(NSString *, id) = ^(NSString *name, id v) {
+        if ([v isKindOfClass:NSArray.class]) v = [v firstObject];
+        if ([v isKindOfClass:NSNumber.class]) v = isfinite([v doubleValue]) ? [NSString stringWithFormat:@"%.6f", [v doubleValue]] : nil;
+        if (![v isKindOfClass:NSString.class]) return;
+        v = [[v componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@" "];
+        v = [v stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([v length] && [v length] < 1000) [out appendFormat:@"%@ %@\n", name, v];
+    };
+    add(@"make", tiff[(id)kCGImagePropertyTIFFMake]);
+    add(@"model", tiff[(id)kCGImagePropertyTIFFModel]);
+    add(@"lens", exif[(id)kCGImagePropertyExifLensModel]);
+    add(@"iso", exif[(id)kCGImagePropertyExifISOSpeedRatings]);
+    add(@"aperture", exif[(id)kCGImagePropertyExifFNumber]);
+    add(@"seconds", exif[(id)kCGImagePropertyExifExposureTime]);
+    add(@"focal", exif[(id)kCGImagePropertyExifFocalLength]);
+    add(@"focal35", exif[(id)kCGImagePropertyExifFocalLenIn35mmFilm]);
+    // The rest is for the tests, to see what an export has.
+    add(@"taken", exif[(id)kCGImagePropertyExifDateTimeOriginal]);
+    add(@"copyright", tiff[(id)kCGImagePropertyTIFFCopyright]);
+    add(@"lat", gps[(id)kCGImagePropertyGPSLatitude]);
+    add(@"south", gps[(id)kCGImagePropertyGPSLatitudeRef]);
+    add(@"lon", gps[(id)kCGImagePropertyGPSLongitude]);
+    add(@"west", gps[(id)kCGImagePropertyGPSLongitudeRef]);
+    return out;
+}
+
+// The same for a photo of the library, from what is on this Mac: nothing is downloaded. "cloud" when it isn't here.
+static NSString *item_facts(SLItem *it) {
+    if (it->path) return facts_of(sl_item_file(it));
+    PHImageRequestOptions *ro = [PHImageRequestOptions new];
+    ro.version = sl_item_version(it);
+    ro.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    ro.networkAccessAllowed = NO;
+    ro.synchronous = YES;
+    __block NSString *out = @"";
+    [PHImageManager.defaultManager requestImageDataAndOrientationForAsset:it->asset options:ro
+        resultHandler:^(NSData *data, NSString *uti, CGImagePropertyOrientation o, NSDictionary *info) {
+        out = data ? facts_of(data) : [info[PHImageResultIsInCloudKey] boolValue] ? @"cloud\n" : @"";
+    }];
+    return out;
+}
+
 void sl_info_request(uint32_t key) {
     setup();
     // One at a time, skipping all but the newest, so quick selection changes end on the right photo.
@@ -431,11 +481,27 @@ void sl_info_request(uint32_t key) {
         LOCKED(g_info[0] = n; g_info[1] = d);
         sl_push_event((sl_event){.kind = SL_EV_INFO, .status = key});
     });
+    // Needs the photo's file, so only once the selection has stayed on it for a moment.
+    static dispatch_queue_t slow;
+    static dispatch_once_t too;
+    dispatch_once(&too, ^{ slow = sl_queue("phos.facts", QOS_CLASS_UTILITY); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), slow, ^{ @autoreleasepool {
+        SLItem *it = atomic_load(&newest) == key ? sl_item(key) : nil;
+        if (!it) return;
+        NSString *facts = item_facts(it);
+        if (atomic_load(&newest) != key) return;
+        LOCKED(g_info[2] = facts);
+        sl_push_event((sl_event){.kind = SL_EV_INFO, .status = key, .count = 1});
+    } });
+}
+
+uint64_t sl_file_facts(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap) {
+    @autoreleasepool { return sl_put_text(facts_of([NSData dataWithContentsOfFile:sl_text_of(path, len)]), out, cap); }
 }
 
 uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap) {
     NSString *s;
-    LOCKED(s = which < 2 ? g_info[which] : nil);
+    LOCKED(s = which < 3 ? g_info[which] : nil);
     return sl_put_text(s, out, cap);
 }
 

@@ -50,7 +50,7 @@ test "every flat color case matches the mockup within 2" {
                 let with_look = c.opt_field("look")?
                 if with_look is .Some(l) { e.look = .Some(Look { id: "x", name: "x", amount: l.field("amount")?.as_f64()? }) }
                 let r = e.recipe(e.geometry(64, 64, false), if with_look is .Some(_) { table } else { 0 })
-                let px = develop(image, r, curve_table(e.curve.view_of(), CURVE_STEPS).view_of(), 64, 64, Tile { w: 64, h: 64 })
+                let px = develop(image, r, e.curves().view_of(), 64, 64, Tile { w: 64, h: 64 })
                 assert px.len() == 64 * 64 * 4
                 let at: u64 = if c.str_or("sample", "center")? == "corner" { 65 * 4 } else { (32 * 64 + 32) * 4 }
                 let want = c.field("expected")?.field(name)?
@@ -109,7 +109,7 @@ test "detail and geometry match the mockup on a textured picture" {
             let g = e.geometry(1300, 867, false)
             let (w, h) = g.fit(1300)
             assert w.to_u64() == c.field("w")?.as_u64()? && h.to_u64() == c.field("h")?.as_u64()?
-            let px = develop(image, e.recipe(g, 0), curve_table(e.curve.view_of(), CURVE_STEPS).view_of(), w, h, Tile { w, h })
+            let px = develop(image, e.recipe(g, 0), e.curves().view_of(), w, h, Tile { w, h })
             let want = c.field("px")?
             let worst: f64 = 0.0
             for k in 0..60u64 {
@@ -164,7 +164,7 @@ test "every mix of turn, flip and crop puts each pixel in its place" {
             px.push(255)
         }
         let image = Native.image_put(px.view_of(), 40, 24)
-        let line = curve_table(straight_curve().view_of(), CURVE_STEPS)
+        let line = Edit.new().curves()
         let turned = start.clone()
         for rot in 0..4u32 {
             for flip in [false, true] {
@@ -227,6 +227,32 @@ test "a positive angle turns the picture clockwise" {
     assert e.geometry(1000, 1000, true).w == 1000.0 && e.geometry(1000, 1000, false).w == 500.0
 }
 
+test "the picture shows each part of the photo where the geometry says, also with perspective" {
+    provide { Native } {
+        // Red goes from left to right, green from top to bottom.
+        let px: Vec<u8> = []
+        for y in 0u32..240u32 { for x in 0u32..360u32 { for c in [x * 255 / 359, y * 255 / 239, 128u32, 255u32] { px.push(c.to_u8()) } } }
+        let image = Native.image_put(px, 360, 240)
+        let line = Edit.new().curves()
+        for turned in 0u32..8u32 {
+            for (vertical, horizontal) in [(0.0f64, 0.0f64), (90.0f64, 0.0f64), (-35.0f64, 80.0f64)] {
+                let e = Edit { rot: turned % 4, flip: turned >= 4, angle: 6.0, vertical, horizontal, crop: Crop { x: 0.1, y: 0.3, w: 0.7, h: 0.6 }, ..Edit.new() }
+                let g = e.geometry(360, 240, false)
+                let (w, h) = g.fit(200)
+                let got = develop(image, e.recipe(g, 0), line, w, h, Tile { w, h })
+                assert !got.is_empty()
+                for y in [0u32, 17, h / 2, h - 1] { for x in [0u32, 31, w / 2, w - 1] {
+                    let (u, v) = g.to_photo((x.to_f64() + 0.5) / w.to_f64(), (y.to_f64() + 0.5) / h.to_f64())
+                    let i = (y * w + x).to_u64() * 4
+                    assert off_by(got[i], std.f64.clamp(u * 360.0 - 0.5, 0.0, 359.0) * 255.0 / 359.0) <= 2.0
+                    assert off_by(got[i + 1], std.f64.clamp(v * 240.0 - 0.5, 0.0, 239.0) * 255.0 / 239.0) <= 2.0
+                } }
+            }
+        }
+        Native.image_drop(image)
+    }
+}
+
 test "a picture drawn in tiles is the same as in one go" {
     provide { Native } {
         let image = Native.image_put(detail_picture(300, 200).view_of(), 300, 200)
@@ -236,7 +262,7 @@ test "a picture drawn in tiles is the same as in one go" {
         e.angle = 4.0
         let g = e.geometry(300, 200, false)
         let r = e.recipe(g, 0)
-        let curve = curve_table(e.curve.view_of(), CURVE_STEPS)
+        let curve = e.curves()
         let whole = develop(image, r, curve.view_of(), 600, 400, Tile { w: 600, h: 400 })
         for t in [Tile { x: 0, y: 0, w: 350, h: 250 }, Tile { x: 350, y: 0, w: 250, h: 250 }, Tile { x: 100, y: 250, w: 500, h: 150 }] {
             let part = develop(image, r, curve.view_of(), 600, 400, t)
@@ -247,6 +273,13 @@ test "a picture drawn in tiles is the same as in one go" {
             }
         }
         assert develop(image, r, curve.view_of(), 600, 400, Tile { x: 500, w: 200, h: 100 }).is_empty()
+        e.vertical = 70.0
+        e.horizontal = -30.0
+        let tilted = e.recipe(e.geometry(300, 200, false), 0)
+        let all = develop(image, tilted, curve.view_of(), 600, 400, Tile { w: 600, h: 400 })
+        let part = develop(image, tilted, curve.view_of(), 600, 400, Tile { x: 350, y: 250, w: 250, h: 150 })
+        assert all != whole
+        for y in 0u64..150u64 { for x in 0u64..1000u64 { assert part[y * 1000 + x] == all[((y + 250) * 600 + 350) * 4 + x] } }
         Native.image_drop(image)
         assert develop(image, r, curve.view_of(), 600, 400, Tile { w: 600, h: 400 }).is_empty()
     }
@@ -271,7 +304,7 @@ test "grain belongs to the photo: same in place at any size, finer when small" {
     provide { Native } {
         let e = Edit.new()
         e.set(GRAIN, 100.0)
-        let curve = curve_table(e.curve.view_of(), CURVE_STEPS)
+        let curve = e.curves()
         let image = Native.image_put(flat(128, 128, 128, 2600, 1300).view_of(), 2600, 1300)
         let r = e.recipe(e.geometry(2600, 1300, false), 0)
         let big = develop(image, r, curve.view_of(), 2600, 1300, Tile { w: 260, h: 130 })
@@ -315,6 +348,98 @@ test "the curve passes through its points and never overshoots" {
     for v in t { assert v >= 0.0999 && v <= 0.9001 }
 }
 
+/// The middle pixel of a flat picture of `c` with `e` on it.
+priv fn one_color(e: Edit, c: [u8; 3]) -> [u8; 3] needs { Native } {
+    let image = Native.image_put(flat(c[0], c[1], c[2], 8, 8), 8, 8)
+    let px = develop(image, e.recipe(e.geometry(8, 8, false), 0), e.curves(), 8, 8, Tile { w: 8, h: 8 })
+    Native.image_drop(image)
+    [px[144], px[145], px[146]]
+}
+
+test "the curves of red, green and blue change only their color, after the curve of all" {
+    provide { Native } {
+        let to_fifth = [CurvePoint { x: 0.0, y: 0.2 }, CurvePoint { x: 1.0, y: 0.2 }]
+        for k in 1..CURVES.len() {
+            let e = Edit.new()
+            e.set_line(k, to_fifth.to_vec())
+            let c: [u8; 3] = [200, 120, 60]
+            let got = one_color(e, c)
+            for i in 0u64..3u64 { assert off_by(got[i], if i == k - 1 { 51.0 } else { c[i].to_f64() }) <= 1.0 }
+        }
+        // All to a fifth, then green from there to most: the other way around it would be a fifth.
+        let e = Edit { curve: to_fifth.to_vec(), ..Edit.new() }
+        e.set_line(2, [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 0.2, y: 0.9 }, CurvePoint { x: 1.0, y: 1.0 }])
+        let got = one_color(e, [200, 120, 60])
+        assert off_by(got[0], 51.0) <= 1.0 && off_by(got[1], 229.5) <= 1.5 && off_by(got[2], 51.0) <= 1.0
+    }
+}
+
+test "grading's luminance keeps black, white and the order of grays, whatever the four are" {
+    provide { Native } {
+        for a in [-100.0f64, 0.0, 100.0] { for b in [-100.0f64, 0.0, 100.0] { for c in [-100.0f64, 0.0, 100.0] { for d in [-100.0f64, 0.0, 100.0] {
+            let e = Edit.new()
+            for (ix, to) in [(SHADOW_LUM, a), (MIDTONE_LUM, b), (HIGHLIGHT_LUM, c), (OVERALL_LUM, d)] { e.set(ix, to) }
+            assert one_color(e, [0, 0, 0]) == [0u8, 0, 0] && one_color(e, [255, 255, 255]) == [255u8, 255, 255]
+            let last: u8 = 0
+            for i in 0u64..=17u64 {
+                let v = (i * 15).to_u8()
+                let got = one_color(e, [v, v, v])[0]
+                assert got >= last
+                last = got
+            }
+        } } } }
+    }
+}
+
+/// How much brighter gray `v` gets with setting `ix` at 100.
+priv fn lifted(ix: u64, v: u8) -> f64 needs { Native } {
+    let e = Edit.new()
+    e.set(ix, 100.0)
+    one_color(e, [v, v, v])[0].to_f64() - v.to_f64()
+}
+
+test "each luminance works on its own part of the grays" {
+    provide { Native } {
+        assert lifted(SHADOW_LUM, 50) > 15.0 && lifted(SHADOW_LUM, 200) == 0.0
+        assert lifted(MIDTONE_LUM, 128) > 30.0 && lifted(MIDTONE_LUM, 128) > 2.0 * lifted(MIDTONE_LUM, 40)
+        assert lifted(HIGHLIGHT_LUM, 205) > 15.0 && lifted(HIGHLIGHT_LUM, 50) == 0.0
+        assert lifted(OVERALL_LUM, 50) > 10.0 && lifted(OVERALL_LUM, 128) > 25.0 && lifted(OVERALL_LUM, 205) > 10.0
+    }
+}
+
+test "midtone toning leaves black and white alone, and the overall color is in all of them" {
+    provide { Native } {
+        let e = Edit.new()
+        e.set(MIDTONE_HUE, 0.0)
+        e.set(OVERALL_HUE, 240.0)
+        assert one_color(e, [128, 128, 128]) == one_color(Edit.new(), [128, 128, 128])
+        e.set(MIDTONE_AMOUNT, 100.0)
+        assert one_color(e, [0, 0, 0]) == [0u8, 0, 0] && one_color(e, [255, 255, 255]) == [255u8, 255, 255]
+        let mid = one_color(e, [128, 128, 128])
+        assert off_by(mid[0], 128.0 + 0.14 * 255.0) <= 1.5 && off_by(mid[1], 128.0 - 0.14 * 255.0) <= 1.5 && mid[1] == mid[2]
+        e.set(MIDTONE_AMOUNT, 0.0)
+        e.set(OVERALL_AMOUNT, 100.0)
+        assert off_by(one_color(e, [0, 0, 0])[2], 0.12 * 255.0) <= 1.0 && off_by(one_color(e, [255, 255, 255])[0], 0.88 * 255.0) <= 1.0
+    }
+}
+
+test "fade lifts black, lowers white a little, and keeps the order of brightness" {
+    provide { Native } {
+        let e = Edit.new()
+        e.set(FADE, 100.0)
+        assert off_by(one_color(e, [0, 0, 0])[1], 0.16 * 255.0) <= 1.0 && off_by(one_color(e, [255, 255, 255])[1], 0.95 * 255.0) <= 1.0
+        let last: u8 = 0
+        for i in 0u64..16u64 {
+            let v = (i * 17).to_u8()
+            let got = one_color(e, [v, v, v])
+            assert got[0] > last && got[0] == got[2]
+            last = got[0]
+        }
+        e.set(FADE, -5.0)
+        assert e.is_plain()
+    }
+}
+
 test "a 2,500 px preview with everything on: time on the graphics chip" {
     provide { Native } {
         let image = Native.image_put(detail_picture(2500, 1667).view_of(), 2500, 1667)
@@ -330,7 +455,7 @@ test "a 2,500 px preview with everything on: time on the graphics chip" {
         e.look = .Some(Look { id: "x", name: "x", amount: 50.0 })
         let g = e.geometry(2500, 1667, false)
         let (w, h) = g.fit(2500)
-        let curve = curve_table(e.curve.view_of(), CURVE_STEPS)
+        let curve = e.curves()
         let times: Vec<f64> = []
         for _ in 0..40 {
             assert !develop(image, e.recipe(g, look), curve.view_of(), w, h, Tile { w, h }).is_empty()
@@ -371,7 +496,7 @@ test "the fixture LUTs do what their README says, and a 1D LUT is exact" {
         let look = Native.look_put(rgb, 1, 256, [0.0f32, 0.0, 0.0, 1.0, 1.0, 1.0])
         let image = Native.image_put(flat(100, 100, 255, 8, 8), 8, 8)
         let e = Edit { look: .Some(Look { id: "1", name: "x" }), ..Edit.new() }
-        let px = develop(image, e.recipe(e.geometry(8, 8, false), look), curve_table(e.curve, CURVE_STEPS), 8, 8, Tile { w: 8, h: 8 })
+        let px = develop(image, e.recipe(e.geometry(8, 8, false), look), e.curves(), 8, 8, Tile { w: 8, h: 8 })
         assert px[0] > 250 && px[1] < 5 && px[2] == 255
         assert Native.look_put(rgb, 1, 255, [0.0f32, 0.0, 0.0, 1.0, 1.0, 1.0]) == 0
     }

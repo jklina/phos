@@ -1,0 +1,168 @@
+/// Draws what the masks' part of the panel shows, and looks up what is at a spot of the photo.
+namespace phos
+
+/// The masks' tiles, which share one picture, and what it was last made from.
+struct MaskTiles { slot: ui.ExternalSlot, of: Option<TilesOf> = .None, areas: Vec<Area> = [], seen: Vec<Mask> = [], spread_of: Option<(u32, Edit)> = .None, spread_key: u32 = 0 }
+
+/// Where one mask acts, as gray pixels.
+priv struct Area { mask: Mask, px: Vec<u8> }
+
+@derive(Eq)
+priv struct TilesOf { image: u32, edit: Edit, masks: Vec<Mask>, depth: bool, w: f32, scale: f32 }
+
+/// A tile's size in points.
+pub const MASK_TILE_H: f32 = 38.0
+/// How many lie beside each other, and the space between them.
+pub const MASK_TILES: u64 = 4
+pub const MASK_TILE_GAP: f32 = 12.0
+/// From one row to the next: the tile, its outline, its name and some space.
+pub const MASK_ROW: f32 = 70.0
+/// Above a tile, for its outline.
+pub const MASK_TOP: f32 = 4.0
+
+pub fn mask_tile_w(w: f32) -> f32 { std.f32.floor((w - MASK_TILE_GAP * (MASK_TILES - 1).to_f32()) / MASK_TILES.to_f32()) }
+
+/// The rows it takes for the whole photo and `n` masks.
+pub fn mask_rows(n: u64) -> u64 { n / MASK_TILES + 1 }
+
+/// A tile of a mask whose area isn't known yet.
+priv const UNKNOWN: u8 = 0x38
+/// How much of a hidden mask's tile is left.
+priv const HIDDEN: f32 = 0.45
+/// The steps of the picture of distances.
+pub const SPREAD_BINS: u64 = 48
+
+/// What of a mask decides where it acts.
+priv fn Mask.area_only(m: Mask) -> Mask { Mask { id: 1, name: "", on: true, set: [0.0; 6], ..m.clone() } }
+
+/// Brings the tiles and the picture of distances up to date.
+fn paint_masks(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut t: MaskTiles, scale: f32) needs { Native, ui.WindowHost } {
+    let .Some(a) = s.asset(s.desk.key) else { return }
+    if t.spread_key != s.desk.key {
+        t.spread_key = s.desk.key
+        t.spread_of = .None
+        s.desk.masking.spread = []
+    }
+    if !(s.screen is .Edit) || s.desk.image == 0 || s.desk.edit.masks.is_empty() {
+        if s.desk.masking.tiles.is_none() { return }
+        s.desk.masking.tiles = ui.ImageId.none()
+        t.of = .None
+        t.areas = []
+        t.spread_of = .None
+        return
+    }
+    let chosen = !(s.mask_ix() is .None)
+    let depth = if chosen || s.desk.edit.masks.any({ m => m.deep() }) { Native.depth_want(s.desk.image, 1) } else { DEPTH_READY }
+    if depth != s.desk.masking.depth {
+        s.desk.masking.depth = depth
+        r.invalidate(ui.app.MAIN)
+    }
+    let ready = depth == DEPTH_READY
+    let shape = s.desk.edit.unadjusted()
+    let g = shape.geometry(a.w, a.h, false)
+    if chosen && ready && !(t.spread_of is .Some(was) && was.0 == s.desk.image && was.1 == shape) {
+        let (w, h) = g.fit(220)
+        s.desk.masking.spread = spread_of(distance_picture(s.desk.image, shape, g, w, h))
+        t.spread_of = .Some((s.desk.image, shape.clone()))
+        r.invalidate(ui.app.MAIN)
+    }
+    let wide = s.panel_w() - 32.0
+    let same = t.of is .Some(was) && was.image == s.desk.image && was.edit == shape && was.depth == ready && was.w == wide && was.scale == scale
+    // With every turn of the window's loop, so nothing is copied: what was painted can be long.
+    if same && t.seen == s.desk.edit.masks && !s.desk.masking.tiles.is_none() { return }
+    let now = TilesOf { image: s.desk.image, edit: shape, masks: [Mask { on: m.on, ..m.area_only() } for m in s.desk.edit.masks], depth: ready, w: wide, scale }
+    if t.of is .Some(was) && was == now && !s.desk.masking.tiles.is_none() {
+        t.seen = s.desk.edit.masks.clone()
+        return
+    }
+    if !same { t.areas = [] }
+    let tw = px(mask_tile_w(now.w) * scale)
+    let th = px(MASK_TILE_H * scale)
+    // The picture is as large as it takes to fill the tile, which shows its middle.
+    let tall = (g.h / std.f64.max(g.w, 0.001)).to_f32()
+    let w = std.num.max(tw, px(th.to_f32() / tall))
+    let h = std.num.max(th, px(w.to_f32() * tall))
+    let part = Tile { x: (w - tw) / 2, y: (h - th) / 2, w: tw, h: th }
+    let areas: Vec<Area> = []
+    let sheet_w = px(now.w * scale).to_u64()
+    let sheet_h = px(MASK_ROW * mask_rows(now.masks.len()).to_f32() * scale).to_u64()
+    let sheet: Vec<u8> = Vec.filled<u8>(sheet_w * sheet_h * 4, 0)
+    for i in 0..now.masks.len() {
+        let m = now.masks[i].area_only()
+        let area: Vec<u8> = []
+        for x in t.areas { if x.mask == m { area = x.px.clone() } }
+        if area.is_empty() { area = area_of(now.image, now.edit, g, m, w, h, part) }
+        let left = ((i + 1) % MASK_TILES).to_f32() * (mask_tile_w(now.w) + MASK_TILE_GAP) * scale
+        let top = (((i + 1) / MASK_TILES).to_f32() * MASK_ROW + MASK_TOP) * scale
+        lay_tile(mut sheet, sheet_w, sheet_h, left.to_u64(), top.to_u64(), area, tw.to_u64(), th.to_u64(), 3.0 * scale, if now.masks[i].on { 1.0 } else { HIDDEN })
+        areas.push(Area { mask: m, px: area })
+    }
+    t.areas = move areas
+    let ok = false
+    let _ = r.with_window(ui.app.MAIN) { mut win => ok = win.upload_external(t.slot, sheet, sheet_w, sheet_h, .Rgba8) }
+    if !ok { return }
+    s.desk.masking.tiles = ui.ImageId.external(t.slot)
+    s.desk.masking.tiles_of = [m.id for m in s.desk.edit.masks]
+    t.of = .Some(move now)
+    t.seen = s.desk.edit.masks.clone()
+    r.invalidate(ui.app.MAIN)
+}
+
+priv fn area_of(image: u32, e: Edit, g: Geometry, m: Mask, w: u32, h: u32, part: Tile) -> Vec<u8> needs { Native } {
+    let one = Edit { masks: [m.clone()], ..e.clone() }
+    lay_brushes(image, one)
+    let r = one.recipe(g, 0)
+    r.show_mask(one, 1)
+    let px = gray_picture(image, r, w, h, part, MASK_AREA)
+    if px.is_empty() { Vec.filled<u8>(part.w.to_u64() * part.h.to_u64(), UNKNOWN) } else { px }
+}
+
+/// Puts a `w` by `h` gray picture with round corners on the sheet.
+fn lay_tile(mut sheet: Vec<u8>, sheet_w: u64, sheet_h: u64, left: u64, top: u64, area: [u8], w: u64, h: u64, round: f32, much: f32) {
+    for y in 0..h {
+        for x in 0..w {
+            if left + x >= sheet_w || top + y >= sheet_h { continue }
+            let dx = std.f32.max(round - std.f32.min(x.to_f32() + 0.5, w.to_f32() - x.to_f32() - 0.5), 0.0)
+            let dy = std.f32.max(round - std.f32.min(y.to_f32() + 0.5, h.to_f32() - y.to_f32() - 0.5), 0.0)
+            let on = std.f32.clamp(round - std.f32.hypot(dx, dy) + 0.5, 0.0, 1.0) * much
+            let at = ((top + y) * sheet_w + left + x) * 4
+            for c in 0u64..3 { sheet[at + c] = area[y * w + x] }
+            sheet[at + 3] = std.f32.round(255.0 * on).to_u8()
+        }
+    }
+}
+
+/// How much of a picture lies at each distance, 1 for the most.
+pub fn spread_of(distances: [u8]) -> Vec<f32> {
+    let bins = Vec.filled<f32>(SPREAD_BINS, 0.0)
+    if distances.is_empty() { return [] }
+    for d in distances { bins[d.to_u64() * SPREAD_BINS / 256] += 1.0 }
+    let most: f32 = 1.0
+    for b in bins { most = std.f32.max(most, b) }
+    // By the root, or a sky would leave nothing to see of the rest.
+    [std.f32.sqrt(b / most) for b in bins]
+}
+
+/// Looks what is at a place of the picture, 0-1, for a mask to go by.
+fn take_spot(mut s: State, mask: u32, x: f64, y: f64) needs { Native } {
+    let color: Option<[f64; 3]> = .None
+    let away: Option<f64> = .None
+    if s.asset(s.desk.key) is .Some(a) {
+        let (w, h, part) = s.spot_part(x, y)
+        let r = s.desk.edit.recipe(s.desk.edit.geometry(a.w, a.h, false), 0)
+        if mean_of(s.desk.image, r, w, h, part, MASK_COLOR) is .Some(c) { color = .Some(c) }
+        if mean_of(s.desk.image, r, w, h, part, MASK_DISTANCE) is .Some(c) { away = .Some(c[0]) }
+    }
+    s.spot_taken(mask, x, y, color, away)
+}
+
+/// The average of a part of what masks go by, 0-1.
+priv fn mean_of(image: u32, r: Recipe, w: u32, h: u32, part: Tile, what: u32) -> Option<[f64; 3]> needs { Native } {
+    let px = mask_px(image, r, w, h, part, what)
+    if px.is_empty() { return .None }
+    let sum: [f64; 3] = [0.0; 3]
+    let n = px.len() / 4
+    for i in 0..n { for c in 0u64..3 { sum[c] += px[i * 4 + c].to_f64() } }
+    for c in 0u64..3 { sum[c] /= n.to_f64() * 255.0 }
+    .Some(sum)
+}

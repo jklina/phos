@@ -27,7 +27,10 @@ Dark and quiet so the photo is the brightest, most colorful thing on screen. All
 Use the accent for nothing else. Pressed toggles (Pick, Compare) are `raise-2` with a 1.5-point `#d0d0d0` outline and white semibold text, so that they don’t look like the main button.
 
 - Histogram: `#b23a3a`, `#3a9a3a`, `#3a5cc4`, added together where they overlap.
+- Clipping: shadows `#407aff`, highlights `#ff4030`, on the photo and in the histogram's corners: triangles in 22 × 22, outlined in `#707070` while nothing is clipped.
 - Mixer buttons: `#e25454 #e58a3c #dcc63f #55b95a #45bcc0 #4f7fe6 #8f62dc #d256b8`.
+- Curves: white, red `#e05050`, green `#4cc060`, blue `#6f8cff`, 2 wide; those not chosen 1.5 at 45%. Grid `#2c2c2c`, straight line `#5a5a5a`.
+- Grading wheel, clockwise from the top: `#d65a5a #cfc04c #58b868 #50b0be #5b70d8 #c05cc0`.
 - Slider tracks: Temperature `#4f86d8 → #8a8a8a → #e0b040`. Tint `#54a854 → #8a8a8a → #c45ec0`. Hue `#e05050 #d8c840 #4cc060 #44b8c8 #5068e0 #c850c8 #e05050`.
 
 ## Type
@@ -53,7 +56,7 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 |---|---|
 | Top bar | 52 high |
 | Library | sidebar 224, info panel 272, grid fills the rest |
-| Edit | panel 312, tools 48 high, filmstrip thumbnails 64 high |
+| Edit | panel 312, tools 48 high, and 40 more for the sliders under them while cropping; filmstrip thumbnails 64 high |
 | Presets | list 348 wide, two tiles across with 12 between |
 | Histogram | 92 high |
 | Grid | 8 between photos, 12 between rows, 26 for the line under each photo |
@@ -62,6 +65,9 @@ Steps: 4, 8, 12, 16, 24, 32, 48. Corners: 6 for controls, 3 for photos, 8 for th
 | Progress mark | 16 across, between name and count: a ring of 2 that fills, with a pause sign when paused; ten dots while a group waits |
 | Section heading | 40 high |
 | Dialog | 400 wide, 24 padding |
+| Export dialog | Up to 1180 × 760, the settings at the right 336 wide. They come in parts that fold, one open at a time, each with a line that says what is set. Frame and Watermark have a tick, which keeps the settings when it is off |
+| Color to choose | Round, 22, with a ring of 2 around the chosen one |
+| Strip of an export | 84 high, below the preview, with each photo in its frame |
 
 Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset panels become 240, 280 and 264. Set the minimum window size to 900 × 600 and open at 1360 × 840.
 
@@ -70,6 +76,13 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 - **Button:** 32 high, 12 side padding, `raise`. One accent button per area at most. Large (44 high) on Connect only.
 - **Eclipse:** on Connect, behind the tiles, which are `#242424` where it is dark. The icon’s ring, 82% of the shorter side across. Its light goes around clockwise in 24 seconds, 30 pictures a second; it stands still with Reduce Motion.
 - **Slider:** label left, value right in a 52-wide field, track below. Track 3 high in `#5e5e5e`, filled `#e4e4e4` from zero to the value. Handle 14 across, `#f2f2f2`.
+- **Sections of the Edit panel:** opening one closes the others, and it scrolls into view. Closed, Curve, Color mixer and Grading show what they changed at the right of their heading: the curves in 24 × 16, a dot of 8 for each color, four dots for the wheels.
+- **What to change:** the top of the Edit panel, 48 high, with Add mask at the right. Once there are masks, tiles of 61 × 38 below it, four in a row, the whole photo first, each with a name at 12. The chosen one has the outline of a selected photo. A chosen mask takes the place of the sections: its name, five buttons of 28, then Where, Light and Color, which stay open together.
+- **Range:** a track with a handle at each end, under 20 of what there is to choose from: dark to light, or how much of the photo is at each distance.
+- **Mask on the photo:** white lines of 1.5 on a dark edge. Solid is what it is, dashes are where its edge starts or ends. A brush is a ring, as in Repair. Handles 9 across, the middle 12.
+- **Choices in a section:** a segmented control of 32 (28 beside other things) across the panel. A line of 2 under a name says it has changes.
+- **Graph:** as wide as the panel, 232 high for curves and 150 for the mixer, points 11 across in a dark ring, the chosen one in a light one. What the chosen point is at is written in the top left, 12 `#c4c4c4`.
+- **Color wheel:** 168 across with a ring of 7, handle 14, the other wheels' colors as dots of 7. Direction is the color, distance the amount; both as numbers at the right. Each section fits the smallest window without scrolling.
 - **Selected photo:** 3-point accent outline outside the photo. Among several, only the active one has the warm and cool edges.
 - **Check button:** 24 circle, 6 from the top left. Shown on hover, and on every selected photo when several are selected. Always shown in the Presets filmstrip.
 - **RAW badge:** 32 × 16, 6 from the top right, `RAW` at 10 semibold on 85% of the background color. Not on photos too narrow for stars.
@@ -80,4 +93,4 @@ Below 1080 wide: the sidebar slides over the grid, and the info, edit and preset
 
 ## Pictures
 
-`00-connect` · `01-permission` (an old mockup; macOS draws this one) · `02-denied` · `03-importing` · `04-library` · `05-library-multi` · `06-library-empty` · `07-edit` · `08-edit-curve-compare` · `09-edit-look-toning` · `10-edit-crop` · `11-presets` · `12-export` · `13-shortcuts`
+`00-connect` · `01-permission` (an old mockup; macOS draws this one) · `02-denied` · `03-importing` · `04-library` · `05-library-multi` · `06-library-empty` · `07-edit` · `08-edit-curve-compare` · `09-edit-look` · `10-edit-crop` · `11-presets` · `12-export` · `13-shortcuts` · `14-edit-mixer` · `15-edit-grading`

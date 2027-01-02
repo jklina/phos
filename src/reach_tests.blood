@@ -91,7 +91,10 @@ priv fn at_screen(to: Screen) -> State {
 test "every control has a name" {
     let open = at_screen(.Edit)
     open.desk.folds = [true; 12]
-    let all: Vec<State> = [State { access: .NotAsked }, State { access: .Denied }, some_photos(30), at_screen(.Presets), move open]
+    let masked = at_screen(.Edit)
+    masked.desk.edit.masks = [Mask { id: 1, ..Mask.new(.Light) }]
+    masked.desk.masking.at = 1
+    let all: Vec<State> = [State { access: .NotAsked }, State { access: .Denied }, some_photos(30), at_screen(.Presets), move open, move masked]
     let bad = ""
     for s in move all {
         let k = Keys.new(move s)
@@ -107,7 +110,9 @@ test "Tab reaches the whole Edit panel, scrolling it along" {
     s.desk.folds = [true; 12]
     s.desk.folds[11] = false
     let k = Keys.new(move s)
-    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue brightness, button", "Highlight amount", "Lamp depth, button", "Rays shadows, button", "Grain, button", "History, button", "Save as preset", "Library, button", "Light, button"] { assert k.to(name) }
+    let missed = ""
+    for name in ["Exposure, button", "Saturation, button", "Import, button", "Tone curve", "Blue luminance, button", "Shadows color wheel", "Shadow luminance, button", "Lamp depth, button", "Rays shadows, button", "Grain, button", "Bloom, button", "Halation, button", "History, button", "Save as preset", "Library, button", "Light, button"] { if !k.to(name) { missed = name.clone() } }
+    assert missed == ""
 }
 
 test "Return on a photo selects it, and E opens it" {
@@ -147,6 +152,11 @@ test "the export dialog by keyboard" {
     assert k.to("Lossless") && k.ringed()
     k.key(.Space, ui.Mods {})
     assert k.a.s.out.lossless
+    assert k.to("Details: No copyright") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.to("Copyright, such") && k.ringed()
+    assert k.to("Size: ") && k.ringed()
+    k.key(.Space, ui.Mods {})
     let (w, h) = k.a.s.own_size()
     assert k.to("Width") && k.ringed()
     k.key(.Down, ui.Mods { shift: true })
@@ -160,6 +170,43 @@ test "the export dialog by keyboard" {
     assert k.a.s.dialog is .None && k.said().starts_with("Export, button")
 }
 
+test "a frame and a watermark by keyboard alone" {
+    let k = Keys.new(some_photos(30))
+    assert k.to("Export, button")
+    k.key(.Space, ui.Mods {})
+    // The tick works without opening anything.
+    assert k.to("Add a frame") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.out.frame.on && k.a.s.out.open == OUT_FORMAT
+    assert k.to("Frame: White, square, 6%") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.to("4:5, shape") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.to("Frame width") && k.ringed()
+    k.key(.Right, ui.Mods {})
+    assert k.to("Accent color of the photo") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.out.frame == Frame { on: true, shape: 2, width: 7, ink: .Photo { role: 3 } }
+    assert k.to("Watermark: Off")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Watermark text") && k.ringed()
+    assert k.to("Top center of the photo") && k.ringed()
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.out.stamp.on && k.a.s.out.stamp.x == 0.5 && k.a.s.out.stamp.y == 0.0
+    assert k.to("Black text")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Watermark size")
+    k.key(.Right, ui.Mods {})
+    assert k.to("Watermark opacity")
+    k.key(.Left, ui.Mods {})
+    assert k.a.s.out.stamp.black && k.a.s.out.stamp.size == 5 && k.a.s.out.stamp.strength == 79
+    assert k.to("Image, button")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Choose a picture")
+    k.key(.Space, ui.Mods {})
+    assert k.a.s.todo.contains(Todo.ChooseStamp)
+}
+
 test "in the smallest window the export dialog scrolls to what has the keyboard" {
     let s = some_photos(30)
     s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
@@ -168,26 +215,44 @@ test "in the smallest window the export dialog scrolls to what has the keyboard"
     k.key(.Space, ui.Mods {})
     assert k.to("WebP")
     k.key(.Space, ui.Mods {})
+    assert k.to("Frame: Off")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Another color")
+    k.key(.Space, ui.Mods {})
     let choices = ui.Id.root().child("root").child("all").child("dialog").child("center").child("panel").child("both").child("side").child("choices")
-    for name in ["Width", "Height", "Original", "Half"] {
+    for name in ["Square, shape", "Frame width", "Darkest color", "Brightness of the frame", "Color code"] {
         assert k.to(name) && k.ringed()
         assert k.w.rect_of(choices) is .Some(area) && k.w.rect_of(k.w.focused()) is .Some(it) && it.y >= area.y && it.y + it.h <= area.y + area.h
     }
     assert k.w.scroll_of(choices) > 0.0
 }
 
+test "the list of shortcuts leaves room for Done in the smallest window" {
+    let s = some_photos(3)
+    s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
+    s.dialog = .Keys
+    let k = Keys.new(move s)
+    assert k.to("Done, button")
+    assert k.w.rect_of(k.w.focused()) is .Some(it) && it.y > 0.0 && it.y + it.h <= WINDOW_MIN_H
+}
+
 test "the curve and the crop by keyboard" {
     let s = at_screen(.Edit)
-    s.desk.folds = [false, false, false, true, false, false, false, false, false, false, false, false]
+    s.desk.folds = only_open(3)
     let k = Keys.new(move s)
     assert k.to("Tone curve")
     k.key(.Space, ui.Mods {})
     k.key(.Enter, ui.Mods {})
     assert k.a.s.desk.edit.curve.len() == 3 && k.a.s.desk.point == .Some(1)
     k.key(.Up, ui.Mods {})
-    assert std.f64.abs(k.a.s.desk.edit.curve[1].y - 0.52) < 0.001
+    assert std.f64.abs(k.a.s.desk.edit.curve[1].y - 0.51) < 0.001
     k.key(.Delete, ui.Mods {})
     assert k.a.s.desk.edit.curve.len() == 2
+    assert k.to("Curve: Green")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Green curve")
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.desk.edit.curve.len() == 2 && k.a.s.desk.edit.line(2).len() == 3
     k.key(.Char { ch: 'r' }, ui.Mods {})
     k.key(.Left, ui.Mods { shift: true })
     k.key(.Up, ui.Mods { shift: true })
@@ -195,6 +260,30 @@ test "the curve and the crop by keyboard" {
     assert std.f64.abs(c.w - 0.99) < 0.001 && std.f64.abs(c.h - 0.99) < 0.001
     k.key(.Enter, ui.Mods {})
     assert !k.a.s.cropping() && k.a.s.can_undo()
+}
+
+test "a shape of one's own by keyboard, in the smallest window" {
+    let s = at_screen(.Edit)
+    s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
+    let k = Keys.new(move s)
+    k.key(.Char { ch: 'r' }, ui.Mods {})
+    assert k.to("Shape: Freeform")
+    k.key(.Down, ui.Mods {})
+    k.key(.Down, ui.Mods {})
+    for _ in 0u32..11u32 { k.key(.Down, ui.Mods {}) }
+    assert k.said().starts_with("Custom")
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.desk.shape is .Custom && k.a.s.cropping() && k.to("Shape height")
+    k.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    k.w.input_with(mut k.a, .Commit { text: "14" }, see, take)
+    k.turn()
+    // Return ends the number, not the crop.
+    k.key(.Enter, ui.Mods {})
+    assert k.a.s.cropping() && k.a.s.desk.ratio == [7.0, 14.0] && std.f64.abs(k.a.s.desk.edit.crop.w - 0.5) < 0.000001
+    for name in ["Swap portrait and landscape", "Rotate", "Flip", "Cancel", "Done", "Straighten, button", "Reset vertical", "Vertical, button", "Horizontal, button"] {
+        assert k.to(name) && k.ringed()
+        assert k.w.rect_of(k.w.focused()) is .Some(it) && it.x >= 0.0 && it.x + it.w <= k.a.s.film_w() && it.y + it.h <= WINDOW_MIN_H
+    }
 }
 
 test "sliders say their value and move with the arrow keys" {
@@ -305,4 +394,97 @@ test "the lamp and the rays' light are moved by the arrow keys, and only they" {
     assert k.to("Move light rays") && k.ringed()
     k.key(.Left, ui.Mods {})
     assert k.a.s.desk.edit.p[RAYS_X] == 74.0 && k.a.s.desk.edit.p[RAYS] == 50.0 && k.a.s.desk.key == photo
+}
+
+/// Edit with a photo and only section `i` open.
+priv fn section_keys(i: u64) -> Keys {
+    let s = at_screen(.Edit)
+    s.desk.image = 1
+    s.fold(i)
+    Keys.new(move s)
+}
+
+test "the mixer's graph by keyboard" {
+    let k = section_keys(MIXER_SECTION)
+    assert k.to("Show the mixer as: Curve")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Curve of: Luminance")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Luminance by color") && k.ringed()
+    let photo = k.a.s.desk.key
+    k.key(.Right, ui.Mods {})
+    k.key(.Right, ui.Mods {})
+    k.key(.Right, ui.Mods {})
+    assert k.a.s.desk.mix == 0 && k.a.s.desk.key == photo
+    k.key(.Left, ui.Mods {})
+    k.key(.Up, ui.Mods { shift: true })
+    k.key(.Down, ui.Mods {})
+    assert k.a.s.desk.edit.p[mix_setting(7, 2)] == 9.0 && k.said().contains("Magenta 9.")
+    k.key(.Delete, ui.Mods {})
+    assert k.a.s.desk.edit.is_plain()
+}
+
+test "a wheel by keyboard" {
+    let k = section_keys(GRADING_SECTION)
+    assert k.to("Grade: Highlights")
+    k.key(.Space, ui.Mods {})
+    assert k.to("Highlights color wheel") && k.ringed()
+    let photo = k.a.s.desk.key
+    let hue = setting_default(HIGHLIGHT_HUE)
+    k.key(.Up, ui.Mods { shift: true })
+    k.key(.Down, ui.Mods {})
+    k.key(.Right, ui.Mods {})
+    assert k.a.s.desk.edit.p[HIGHLIGHT_AMOUNT] == 4.0 && k.a.s.desk.edit.p[HIGHLIGHT_HUE] == hue + 2.0 && k.a.s.desk.key == photo
+    for _ in 0..6 { k.key(.Left, ui.Mods { shift: true }) }
+    assert k.a.s.desk.edit.p[HIGHLIGHT_HUE] == (hue + 2.0 - 60.0 + 360.0) % 360.0
+    k.key(.Backspace, ui.Mods {})
+    assert k.a.s.desk.edit.is_plain()
+}
+
+test "I picks a color with the keyboard, and Return measures under the mark" {
+    let k = section_keys(0)
+    k.key(.Char { ch: 'i' }, ui.Mods {})
+    assert k.a.s.desk.spot is .Mixer
+    let photo = k.a.s.desk.key
+    k.key(.Right, ui.Mods {})
+    k.key(.Right, ui.Mods { shift: true })
+    k.key(.Up, ui.Mods {})
+    assert k.a.s.desk.key == photo
+    k.a.s.todo.clear()
+    k.key(.Enter, ui.Mods {})
+    let hit = false
+    for t in k.a.s.todo { if t is .Measure { of, x, y } { hit = of is .Mixer && std.f64.abs(x - 0.55) < 0.001 && std.f64.abs(y - 0.49) < 0.001 } }
+    assert hit
+    // What was found opens the mixer, whose button ends it or takes Return for the photo.
+    k.key(.Char { ch: 'i' }, ui.Mods {})
+    assert !k.a.s.picking()
+}
+
+test "in the smallest window each of the three sections fits, and comes into view when it opens" {
+    let list = ui.Id.root().child("root").child("all").child("page").child("edit").child("panel").child("sections")
+    for graph in [false, true] { for i in [CURVE_SECTION, MIXER_SECTION, GRADING_SECTION, 0u64] {
+        let s = at_screen(.Edit)
+        s.win = ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H }
+        s.desk.mix_graph = graph
+        let k = Keys.new(move s)
+        k.send(.Edit { do: .Fold { ix: 0 } })
+        k.turn()
+        k.send(.Edit { do: .Fold { ix: i } })
+        for _ in 0..4 { k.turn() }
+        let .Some(area) = k.w.rect_of(list) else { assert false; return }
+        let .Some(head) = k.w.rect_of(list.child(SECTIONS[i])) else { assert false; return }
+        let .Some(body) = k.w.rect_of(list.child("in$i")) else { assert false; return }
+        assert head.y >= area.y - 0.5 && (i == 0 || body.y + body.h <= area.y + area.h + 0.5)
+        assert body.x + body.w <= area.x + area.w + 0.5
+    } }
+}
+
+test "a closed heading says what its section changed" {
+    let k = section_keys(0)
+    assert k.to("Color mixer, button") && !k.said().contains("changed")
+    for ix in [mix_setting(1, 2), mix_setting(5, 0), OVERALL_LUM] { k.send(.Edit { do: .Settle { ix, to: 20.0 } }) }
+    k.turn()
+    assert k.said().starts_with("Color mixer, button") && k.said().contains("changed: Orange, Blue")
+    assert k.to("Grading, button") && k.said().contains("changed: Global")
+    assert k.to("Curve, button") && !k.said().contains("changed")
 }

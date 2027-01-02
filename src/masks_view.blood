@@ -1,0 +1,410 @@
+/// Masks on the Edit screen: the top of its panel, the panel of one mask, and what is drawn on the photo.
+namespace phos
+
+priv fn do(move m: MaskMsg) -> Msg { act(.Mask { do: move m }) }
+
+priv fn MaskKind.symbol(k: MaskKind) -> str { match k { .Linear => "square.tophalf.filled", .Radial => "circle.dashed", .Depth => "square.3.layers.3d", .Color => "drop", .Light => "sun.max", .Brush => "paintbrush.pointed" } }
+
+/// The key that picks it while the menu is open.
+priv fn MaskKind.letter(k: MaskKind) -> str { match k { .Linear => "L", .Radial => "O", .Depth => "D", .Color => "C", .Light => "G", .Brush => "B" } }
+
+/// The keys of masks. They come before the others, as some of them have another meaning without a mask.
+fn mask_keys(s: State, mut v: ui.View<Msg>) {
+    v.key(.Char { ch: 'm' }, ui.Mods {}, .Open { menu: .Mask })
+    if s.menu is .Mask {
+        for k in MASK_KINDS { for c in std.text.lower(k.letter()).chars() { v.key(.Char { ch: c }, ui.Mods {}, do(.Add { kind: k })) } }
+        return
+    }
+    if !(s.menu is .None) { return }
+    for n in 0..=s.desk.edit.masks.len() { v.key(.Char { ch: 49 + n.to_u32() }, ui.Mods { opt: true }, do(.Nth { n })) }
+    if !(s.desk.masking.arm is .None) {
+        v.key(.Enter, ui.Mods {}, do(.Middle))
+        v.key(.Escape, ui.Mods {}, do(.Back))
+    }
+    if s.mask_ix() is .None { return }
+    v.key(.Escape, ui.Mods {}, do(.Back))
+    v.key(.Char { ch: 's' }, ui.Mods {}, do(.Show))
+    v.key(.Char { ch: 'n' }, ui.Mods {}, do(.Invert))
+    v.key(.Char { ch: 'h' }, ui.Mods {}, do(.Hide))
+    v.key(.Backspace, ui.Mods {}, do(.Drop))
+    v.key(.Delete, ui.Mods {}, do(.Drop))
+    if s.mask_paints() {
+        v.key(.Char { ch: '[' }, ui.Mods {}, act(.Brush { to: s.desk.brush / 1.25 }))
+        v.key(.Char { ch: ']' }, ui.Mods {}, act(.Brush { to: s.desk.brush * 1.25 }))
+        v.key(.Char { ch: 'b' }, ui.Mods {}, do(.Erase { on: !s.desk.masking.erase }))
+    }
+    if !s.mask_held() { return }
+    for (key, dx, dy) in ARROWS {
+        v.key(key, ui.Mods {}, do(.Nudge { dx: dx * 0.01, dy: -dy * 0.01 }))
+        v.key(key, ui.Mods { shift: true }, do(.Nudge { dx: dx * 0.05, dy: -dy * 0.05 }))
+    }
+}
+
+// ---- what to change ----
+
+/// How high the top of the panel is without any masks, with the line under it.
+pub const WHAT_H: f32 = 49.0
+
+/// What the sliders below act on: the whole photo or one of its masks, and the button that adds one.
+fn masks_top(s: State, mut v: ui.View<Msg>, w: f32) {
+    let off = s.cropping() || s.desk.image == 0
+    let open = s.menu is .Mask && !off
+    v.col("what", ui.Box { h: pt(WHAT_H - 1.0), align: .End, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.row("head", ui.Box { h: pt(WHAT_H - 1.0), align: .Center }) { mut v =>
+            words(mut v, "What to change", 13.0, ui.FACE_SEMIBOLD, TEXT)
+            v.describe_heading()
+            v.space()
+            button(mut v, "add", "Add mask", ButtonLook { symbol: "plus", h: 28.0, lit: open, off }, .Open { menu: .Mask })
+        }
+        if open { kinds(mut v) }
+    }
+    if s.desk.edit.masks.is_empty() {
+        thin_rule(mut v, "rule-what")
+        return
+    }
+    tiles(s, mut v, w)
+    thin_rule(mut v, "rule-what")
+}
+
+/// The kinds of masks, each with its key.
+priv fn kinds(mut v: ui.View<Msg>) {
+    let list = v.style(ui.Style {
+        radius: 8.0, border_w: 1.0, bg: .Some(rgb(RAISE)), border: .Some(rgb(FIELD))
+        shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.4, overlay: true
+    })
+    v.col("kinds", ui.Box { w: pt(200.0), h: .Hug, pad: ui.Insets.all(4.0), style: list }) { mut v =>
+        let rows = v.scope_id()
+        for i in 0..MASK_KINDS.len() {
+            let k = MASK_KINDS[i]
+            let item = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(RAISE2)), radius: 5.0, focus_for: rows.index(i) })
+            v.row_ix(i, ui.Box { h: pt(30.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: item }) { mut v =>
+                v.on_click(do(.Add { kind: k }))
+                v.on_key(.Up, ui.Mods {}, Msg.Focus { id: rows.index(if i > 0 { i - 1 } else { 0 }) })
+                v.on_key(.Down, ui.Mods {}, Msg.Focus { id: rows.index(std.num.min(i + 1, MASK_KINDS.len() - 1)) })
+                glyph(mut v, "icon", k.symbol(), 16.0, 12.0, TEXT)
+                words(mut v, k.title(), 13.0, ui.FACE_REGULAR, TEXT)
+                v.space()
+                words(mut v, k.letter(), 13.0, ui.FACE_REGULAR, MUTED)
+            }
+            v.describe_label("${k.title()} mask")
+        }
+    }
+}
+
+/// The whole photo and its masks, each with a picture of where it acts.
+priv fn tiles(s: State, mut v: ui.View<Msg>, w: f32) {
+    let n = s.desk.edit.masks.len()
+    let rows = mask_rows(n)
+    let tw = mask_tile_w(w)
+    let tall = MASK_ROW * rows.to_f32()
+    v.col("tiles", ui.Box { h: pt(tall + 2.0), pad: ui.Insets.xy(16.0 - EDGE, 0.0) }) { mut v =>
+        v.stack("sheet", fixed(w + 2.0 * EDGE, tall)) { mut v =>
+            v.col("rings", ui.Box.fill()) { mut v => tile_rows(mut v, rows, n) { mut v, i =>
+                let id = if i == 0 { 0u32 } else { s.desk.edit.masks[i - 1].id }
+                let on = if s.mask_ix() is .Some(at) { i == at + 1 } else { i == 0 }
+                v.stack("ring", fixed(tw + 2.0 * EDGE, MASK_TILE_H + 2.0 * EDGE)) { mut v =>
+                    if on { chosen_ring(mut v, true) }
+                    v.col("under", ui.Box { pad: ui.Insets.all(EDGE), ..ui.Box.fill() }) { mut v =>
+                        v.col("back", ui.Box { align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 3.0, clip_children: true }), ..fixed(tw, MASK_TILE_H) }) { mut v =>
+                            if id == 0 && s.asset(s.desk.key) is .Some(a) {
+                                let (pw, ph) = s.size_of(a)
+                                let box = fit(pw, ph, ui.Size { w: tw, h: MASK_TILE_H })
+                                picture(s, mut v, s.desk.key, box.w, box.h)
+                            }
+                        }
+                    }
+                }
+            } }
+            if s.desk.masking.tiles_of.len() == n && !s.desk.masking.tiles.is_none() {
+                v.col("areas", ui.Box { pad: ui.Insets { left: EDGE, specified: true }, ..ui.Box.fill() }) { mut v => v.image("image", ui.Size { w, h: tall }, s.desk.masking.tiles) }
+                v.decorative()
+            }
+            v.col("hits", ui.Box.fill()) { mut v => tile_rows(mut v, rows, n) { mut v, i => mask_tile(s, mut v, i, tw) } }
+        }
+    }
+}
+
+priv fn tile_rows(mut v: ui.View<Msg>, rows: u64, n: u64, each: (mut ui.View<Msg>, u64) -> ()) {
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { h: pt(MASK_ROW), gap: MASK_TILE_GAP - 2.0 * EDGE }) { mut v =>
+            for c in 0..MASK_TILES {
+                let i = r * MASK_TILES + c
+                if i <= n { v.col_ix(c, ui.Box { w: .Hug, h: .Hug }) { mut v => each(mut v, i) } }
+            }
+        }
+    }
+}
+
+/// What is clicked and named of one tile. The pointer over it shows where the mask acts.
+priv fn mask_tile(s: State, mut v: ui.View<Msg>, i: u64, tw: f32) {
+    let id = if i == 0 { 0u32 } else { s.desk.edit.masks[i - 1].id }
+    let name = if i == 0 { "Whole" } else { s.desk.edit.masks[i - 1].name.clone() }
+    let hidden = i > 0 && !s.desk.edit.masks[i - 1].on
+    let on = if s.mask_ix() is .Some(at) { i == at + 1 } else { i == 0 }
+    v.col("tile", ui.Box { pad: ui.Insets { top: MASK_TILE_H + 2.0 * EDGE + 2.0, specified: true }, style: ring(mut v, v.scope_id().child("tile")), ..fixed(tw + 2.0 * EDGE, MASK_ROW - 4.0) }) { mut v =>
+        if !s.cropping() { v.on_click(do(.Pick { id })) }
+        let st = v.style(ui.Style { font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) }, color: .Some(rgb(if on { TEXT } else { MUTED })), text_align: .Some(.Center), opacity: if hidden { OFF } else { 1.0 } })
+        v.col("name", ui.Box { w: .Fill, h: pt(16.0), align: if name.len() > 9 { .Start } else { .Center }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.label_styled(name, st) }
+    }
+    let over = s.desk.masking.over == id
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move ev =>
+        match ev.kind {
+            .Move if id != 0 && !over => .Send(do(.Over { id }))
+            .Leave if over => .Send(do(.Out { id }))
+            _ => .Pass
+        }
+    }
+    v.describe_label(if i == 0 { "Whole photo" } else if hidden { "$name mask, hidden" } else { "$name mask" })
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// Under Depth light: the way to everything else by distance.
+fn depth_mask(s: State, mut v: ui.View<Msg>) {
+    hint(mut v, "Brightness and warmth by distance. To change anything else by distance, add a depth mask.")
+    v.spacer("under", .Fill, pt(10.0))
+    v.row("add", ui.Box { h: .Hug }) { mut v => button(mut v, "button", "Add a depth mask", ButtonLook { fill: true, off: s.cropping() }, do(.Add { kind: .Depth })) }
+}
+
+// ---- one mask ----
+
+/// What one mask goes by and what it changes, in place of the sections for the whole photo.
+fn mask_panel(s: State, mut v: ui.View<Msg>, m: Mask, w: f32) {
+    v.row("mask", ui.Box { h: pt(44.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 11.0, right: 12.0, specified: true } }) { mut v =>
+        let st = quiet_field(mut v, "name", .Left, ui.FACE_SEMIBOLD)
+        v.field("name", "Name of the mask", s.desk.masking.naming ?? m.name, ui.FieldSpec { w: .Fill, h: pt(26.0), style: st }) { move text => do(.Name { text }) }
+        ends_typing(mut v)
+        mask_button(mut v, "show", "square.dashed.inset.filled", "Show where it acts", s.desk.masking.show, false, .Show)
+        mask_button(mut v, "invert", "circle.righthalf.filled", "Invert", m.inverted, false, .Invert)
+        mask_button(mut v, "hide", "eye.slash", "Hide", !m.on, false, .Hide)
+        mask_button(mut v, "twin", "plus.square.on.square", "Duplicate", false, s.desk.edit.masks.len() >= MASKS_MOST, .Twin)
+        mask_button(mut v, "drop", "trash", "Delete", false, false, .Drop)
+    }
+    thin_rule(mut v, "rule-mask")
+    mask_fold(mut v, "Where", s.desk.masking.folds[0], do(.Fold { ix: 0 }))
+    if s.desk.masking.folds[0] {
+        v.col("where", section()) { mut v =>
+            if m.kind is .Light { span(s, mut v, m, "Brightness", .Low, .High, w) }
+            if m.kind is .Depth { span(s, mut v, m, "Distance", .Near, .Far, w) }
+            if m.kind is .Brush {
+                segments(mut v, "way", "Brush", ["Paint", "Erase"], if s.desk.masking.erase { 1 } else { 0 }, [], w, 32.0) { i => do(.Erase { on: i == 1 }) }
+                v.spacer("under", .Fill, pt(8.0))
+                v.col("size", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
+                    v.row("top", ui.Box { h: pt(24.0), align: .Center, pad: ui.Insets { right: 5.0, specified: true } }) { mut v =>
+                        words(mut v, "Brush size", 13.0, ui.FACE_REGULAR, TEXT)
+                        v.space()
+                        words(mut v, number(std.f64.round(s.desk.brush.to_f64())), 13.0, ui.FACE_REGULAR, TEXT)
+                    }
+                    slider(mut v, "slider", "Brush size", s.desk.brush, Track { min: BRUSH_MIN, max: BRUSH_MAX, step: 1.0, w, zero: BRUSH_MIN, stops: [] }) { x, _last => act(.Brush { to: x }) }
+                }
+            }
+            dial(s, mut v, m, .Feather, w)
+            if m.kind is .Color { dial(s, mut v, m, .Reach, w) }
+            if !(m.kind is .Depth) { span(s, mut v, m, "Only at this distance", .Near, .Far, w) }
+        }
+    }
+    thin_rule(mut v, "rule-where")
+    for (at, title, from, to) in [(1u64, "Light", 0u64, 4u64), (2u64, "Color", 4u64, 6u64)] {
+        mask_fold(mut v, title, s.desk.masking.folds[at], do(.Fold { ix: at }))
+        if s.desk.masking.folds[at] { v.col("in$at", section()) { mut v => for ix in from..to { dial(s, mut v, m, .Set { ix }, w) } } }
+        thin_rule(mut v, "rule$at")
+    }
+    v.col("rest", ui.Box { h: .Hug, pad: ui.Insets { left: 16.0, right: 16.0, top: 4.0, bottom: 12.0, specified: true } }) { mut v => hint(mut v, "Curve, looks, fog and the rest work on the whole photo.") }
+}
+
+priv fn mask_fold(mut v: ui.View<Msg>, title: str, open: bool, msg: Msg) {
+    v.row(title, ui.Box { h: pt(40.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: ring(mut v, v.scope_id().child(title)) }) { mut v =>
+        v.on_click(msg.clone())
+        words(mut v, title, 13.0, ui.FACE_SEMIBOLD, TEXT)
+        v.space()
+        glyph(mut v, "fold", if open { "chevron.down" } else { "chevron.right" }, 16.0, 11.0, TEXT)
+    }
+    v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+}
+
+/// A small square button of the chosen mask; `lit` while what it does is on.
+priv fn mask_button(mut v: ui.View<Msg>, key: str, symbol: str, label: str, lit: bool, off: bool, msg: MaskMsg) {
+    button(mut v, key, label, ButtonLook { symbol: symbol.clone(), bare: true, h: 28.0, side: 6.0, lit, off }, do(msg.clone()))
+}
+
+/// One slider of a mask, like `adjust`.
+priv fn dial(s: State, mut v: ui.View<Msg>, m: Mask, d: MaskDial, w: f32) {
+    let value = m.dial(d)
+    let title = d.title()
+    v.col("dial-$title", ui.Box { h: pt(52.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
+        v.row("top", ui.Box { h: pt(24.0), align: .Center }) { mut v =>
+            v.row("label", ui.Box { w: .Fill, h: pt(24.0), align: .Center, style: ring(mut v, v.scope_id().child("label")) }) { mut v => words(mut v, title, 13.0, ui.FACE_REGULAR, TEXT) }
+            resets(mut v, title, do(.Reset { dial: d }))
+            let shown = if s.desk.masking.typing is .Some((was, text)) && was == d { text } else { number(value) }
+            let st = quiet_field(mut v, "value", .Right, ui.FACE_REGULAR)
+            v.field("value", "$title value", shown, ui.FieldSpec { w: pt(52.0), h: pt(24.0), style: st }) { move text => do(.Type { dial: d, text }) }
+            ends_typing(mut v)
+        }
+        let (least, most) = m.dial_range(d)
+        let fine = d is .Set { ix } && MASK_SETS[ix] == EXPOSURE
+        let stops: Vec<u32> = if d is .Set { ix } { stops_of(MASK_SETS[ix]) } else { [] }
+        slider(mut v, "slider", title, value.to_f32(), Track { min: least.to_f32(), max: most.to_f32(), step: if fine { 0.05 } else { 1.0 }, w, zero: if least < 0.0 { 0.0 } else { least.to_f32() }, stops }) { x, last => do(.Slide { dial: d, to: x.to_f64(), last }) }
+    }
+}
+
+/// A range with a handle at each end, over what there is to choose from: all brightness, or how much of the photo is at each distance.
+priv fn span(s: State, mut v: ui.View<Msg>, m: Mask, title: str, from: MaskDial, to: MaskDial, w: f32) {
+    let far = to is .Far
+    let (a, b) = (m.dial(from), m.dial(to))
+    let run = w - KNOB
+    v.col("span-$title", ui.Box { h: pt(88.0), pad: ui.Insets { top: 4.0, specified: true } }) { mut v =>
+        v.row("top", ui.Box { h: pt(24.0), align: .Center, pad: ui.Insets { right: 5.0, specified: true } }) { mut v =>
+            words(mut v, title, 13.0, ui.FACE_REGULAR, TEXT)
+            v.space()
+            words(mut v, if a <= 0.0 && b >= 100.0 { if far { "Any" } else { "All" } } else { "${number(a)} to ${number(b)}" }, 13.0, ui.FACE_REGULAR, TEXT)
+        }
+        v.stack("band", fixed(w, 42.0)) { mut v =>
+            v.col("look", ui.Box { pad: ui.Insets { left: KNOB / 2.0, top: 4.0, specified: true }, gap: 6.0, ..ui.Box.fill() }) { mut v =>
+                v.decorative()
+                if far {
+                    let bars = s.desk.masking.spread.clone()
+                    v.canvas("bars", ui.Size { w: run, h: 20.0 }) { mut g, _now =>
+                        let wide = run / std.num.max(bars.len(), 1).to_f32()
+                        for i in 0..bars.len() {
+                            let at_i = (i.to_f64() + 0.5) * 100.0 / bars.len().to_f64()
+                            let x = (i.to_f32() + 0.5) * wide
+                            let tall = std.f32.max(bars[i] * 20.0, 0.5)
+                            g.line(at(x, 20.0), at(x, 20.0 - tall), ui.canvas.StrokeStyle { width: wide, ink: rgb(if at_i >= a && at_i <= b { MUTED } else { 0x505050 }) })
+                        }
+                    }
+                } else {
+                    v.rect("scale", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x000000), to: rgb(0xffffff) }) }), ..fixed(run, 20.0) })
+                }
+                v.rect("track", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0x5e5e5e)), corners: .Capsule }), ..fixed(run, 3.0) })
+            }
+            v.col("between", ui.Box { pad: ui.Insets { left: KNOB / 2.0 + run * (a / 100.0).to_f32(), top: 30.0, specified: true }, ..ui.Box.fill() }) { mut v => v.rect("full", ui.Box { style: v.style(ui.Style { bg: .Some(rgb(0xe4e4e4)) }), ..fixed(run * ((b - a) / 100.0).to_f32(), 3.0) }) }
+            v.decorative()
+            // The one with more room to go is on top where they meet.
+            if a > 50.0 {
+                span_end(mut v, "to", to, b, run)
+                span_end(mut v, "from", from, a, run)
+            } else {
+                span_end(mut v, "from", from, a, run)
+                span_end(mut v, "to", to, b, run)
+            }
+        }
+        v.row("names", ui.Box { h: pt(16.0) }) { mut v =>
+            words(mut v, if far { "Near" } else { "Dark" }, 12.0, ui.FACE_REGULAR, MUTED)
+            v.space()
+            words(mut v, if far { "Far" } else { "Light" }, 12.0, ui.FACE_REGULAR, MUTED)
+        }
+    }
+}
+
+priv fn span_end(mut v: ui.View<Msg>, key: str, d: MaskDial, value: f64, run: f32) {
+    let left = run * (value / 100.0).to_f32()
+    v.row(key, ui.Box { pad: ui.Insets { left, top: 31.5 - KNOB / 2.0, specified: true }, ..ui.Box.fill() }) { mut v =>
+        let look = v.style(ui.Style { bg: .Some(rgb(0xf2f2f2)), corners: .Circle, focus_for: v.scope_id().child("knob") })
+        v.button_box("knob", "", pt(KNOB), pt(KNOB), look, do(.Slide { dial: d, to: value, last: true }))
+        v.describe_label(d.title())
+        v.describe_range(value.to_f32(), 0.0, 100.0, true, true)
+        v.on_drag { ev => .Some(do(.Slide { dial: d, to: std.f64.round(std.f64.clamp(((ev.x - ev.rect.x + left - KNOB / 2.0) / run).to_f64(), 0.0, 1.0) * 100.0), last: ev.kind is .End | .Cancel })) }
+        for (way, by) in [(ui.KeyIn.Left, -1.0f64), (ui.KeyIn.Right, 1.0f64)] { v.on_key(way, ui.Mods {}, do(.Slide { dial: d, to: std.f64.clamp(value + by, 0.0, 100.0), last: true })) }
+    }
+}
+
+// ---- on the photo ----
+
+/// The part of a line inside a rectangle, if any.
+pub fn line_within(ax: f64, ay: f64, bx: f64, by: f64, w: f64, h: f64) -> Option<(f64, f64, f64, f64)> {
+    let from: f64 = 0.0
+    let to: f64 = 1.0
+    for (start, run, end) in [(ax, bx - ax, w), (ay, by - ay, h)] {
+        if run == 0.0 {
+            if start < 0.0 || start > end { return .None }
+            continue
+        }
+        let (p, q) = (-start / run, (end - start) / run)
+        from = std.f64.max(from, std.f64.min(p, q))
+        to = std.f64.min(to, std.f64.max(p, q))
+    }
+    if from >= to { .None } else { .Some((ax + (bx - ax) * from, ay + (by - ay) * from, ax + (bx - ax) * to, ay + (by - ay) * to)) }
+}
+
+/// A line to draw on the photo, in points.
+@derive(Copy)
+priv struct Stroke { ax: f32, ay: f32, bx: f32, by: f32 }
+
+/// How long a dash and the gap after it are, how much of that is line, and the most of them on one line: a drawing can have
+/// 256 strokes, and each of these is two.
+priv const DASH: f64 = 12.0
+priv const DASH_PART: f64 = 0.6
+priv const DASHES_MOST: f64 = 50.0
+
+/// Adds a line between two places on the screen, as far as it is in view.
+priv fn add_mark(mut out: Vec<Stroke>, a: (f32, f32), b: (f32, f32), w: f32, h: f32, dashed: bool) {
+    if line_within(a.0.to_f64(), a.1.to_f64(), b.0.to_f64(), b.1.to_f64(), w.to_f64(), h.to_f64()) is .Some((ax, ay, bx, by)) {
+        let steps = if dashed { std.f64.clamp(std.f64.round(std.f64.hypot(bx - ax, by - ay) / DASH), 1.0, DASHES_MOST) } else { 1.0 }
+        let long = if dashed { DASH_PART } else { 1.0 }
+        for i in 0..steps.to_u64() {
+            let (from, to) = (i.to_f64() / steps, (i.to_f64() + long) / steps)
+            out.push(Stroke { ax: (ax + (bx - ax) * from).to_f32(), ay: (ay + (by - ay) * from).to_f32(), bx: (ax + (bx - ax) * to).to_f32(), by: (ay + (by - ay) * to).to_f32() })
+        }
+    }
+}
+
+/// The steps an oval is drawn in. With the inner one that makes 180 strokes.
+priv const OVAL_STEPS: u64 = 60
+
+/// The lines of a mask: where a linear one is half and where its edge begins and ends, or a radial one's edge and where it starts to fade.
+priv fn mask_lines(f: Ground, m: Mask, w: f32, h: f32) -> Vec<Stroke> {
+    let out: Vec<Stroke> = []
+    let soft = m.feather / 100.0
+    if m.kind is .Linear {
+        for q in [-soft, 0.0, soft] {
+            // First to the photo's own edges, past which perspective could turn it around.
+            let (a, b) = (f.at(m, -4.0, q), f.at(m, 4.0, q))
+            let .Some((au, av, bu, bv)) = line_within(a.0, a.1, b.0, b.1, 1.0, 1.0) else { continue }
+            add_mark(mut out, f.screen(au, av), f.screen(bu, bv), w, h, q != 0.0)
+        }
+        return out
+    }
+    for (part, dashed) in [(1.0f64, false), (1.0 - soft, true)] {
+        if part <= 0.0 { continue }
+        let was: Option<(f32, f32)> = .None
+        for i in 0..=OVAL_STEPS {
+            let t = i.to_f64() * 2.0 * std.f64.PI / OVAL_STEPS.to_f64()
+            let (u, v) = f.at(m, m.w * part * std.f64.cos(t), m.h * part * std.f64.sin(t))
+            let here = f.screen(u, v)
+            // Every other step of the inner one, as dashes of their own would start anew at each.
+            if was is .Some(last) && (!dashed || i % 2 == 1) { add_mark(mut out, last, here, w, h, false) }
+            was = .Some(here)
+        }
+    }
+    let grips = f.grips(m)
+    let (_, sx, sy) = grips[0]
+    let (_, tx, ty) = grips[4]
+    add_mark(mut out, (sx, sy), (tx, ty), w, h, false)
+    out
+}
+
+/// The chosen mask's lines and handles, or the spot it was taken from.
+fn mask_marks(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let .Some(i) = s.mask_ix() else { return }
+    let .Some(f) = s.ground() else { return }
+    let held = s.mask_held()
+    if !held && !s.mask_takes() { return }
+    let m = s.desk.edit.masks[i].clone()
+    let lines = if held { mask_lines(f, m, w, h) } else { [] }
+    let spots: Vec<(f32, f32, f32)> = []
+    if held && m.kind is .Radial { for (_, x, y) in f.grips(m) { spots.push((x, y, 4.5)) } }
+    let (cx, cy) = f.screen(m.x, m.y)
+    // A new depth mask isn't from a spot yet.
+    if !(m.kind is .Brush) && !(m.kind is .Depth && m.x == 0.5 && m.y == 0.5) { spots.push((cx, cy, 6.0)) }
+    v.canvas("mask", ui.Size { w, h }) { mut g, _now =>
+        // Dark around light, so it shows on any photo.
+        for (width, ink) in [(3.5f32, ui.Color.from_rgb(DIM, 0.5)), (1.5f32, rgb(0xffffff))] {
+            for l in lines { g.line(at(l.ax, l.ay), at(l.bx, l.by), ui.canvas.StrokeStyle { width, ink }) }
+        }
+        for (x, y, r) in spots {
+            if x < 0.0 || y < 0.0 || x > w || y > h { continue }
+            dot(mut g, at(x, y), r + 1.5, DIM)
+            dot(mut g, at(x, y), r, 0xffffff)
+        }
+    }
+    v.decorative()
+}

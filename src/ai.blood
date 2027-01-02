@@ -417,8 +417,10 @@ pub fn setting_word(ix: u64) -> str {
     out
 }
 
-priv fn setting_worded(name: str) -> Option<u64> {
+fn setting_worded(name: str) -> Option<u64> {
     for ix in 0..SETTINGS { if setting_word(ix) == name { return .Some(ix) } }
+    // The mixer's were called this before, such as "blue_brightness".
+    for ix in MIXER..NEAR_LIGHT { if std.text.replace(setting_word(ix), "_luminance", "_brightness") == name { return .Some(ix) } }
     .None
 }
 
@@ -436,15 +438,17 @@ priv fn State.editing_options(s: State) -> str {
     "{\"settings_as_min_max_default\":{$settings},\"presets\":{$presets},\"notes\":${list_of(NOTES)}}"
 }
 
-priv const NOTES: [str; 8] = [
+priv const NOTES: [str; 10] = [
     "hdr is how much of what is brighter than white shows, on screens that can: 100 is all of it. It only does something on photos that have it, such as RAW files and most from phones."
     "Exposure is in stops. Most others go from -100 to 100, with 0 for no change; 10 to 30 is a normal amount."
-    "shadow_color and highlight_color are hues in degrees and only show when shadow_amount or highlight_amount is above 0."
+    "shadow_color, midtone_color, highlight_color and global_color grade parts of the photo, or all of it. They are hues in degrees and only show when the amount that goes with them, such as shadow_amount, is above 0. shadow_luminance and the others like it make those parts brighter or darker, and keep black and white."
     "Near and far settings, fog, the lamp and light rays use an estimated depth map. lamp_across and lamp_down place the lamp in percent of the uncropped photo; lamp_depth 100 is closest to the camera. fog is an even haze; low_clouds, 20 to 60, are banks of cloud among distant things, with cloud_height from 0 at the bottom of the photo to 100 at the top; fog_start is how far away both begin. light_rays, 30 to 70, come from the photo's own light, the sun or a window, in its color; only set rays_across and rays_down, from -50 to 150 percent, to have them come from elsewhere, also outside the photo; rays_placed 0 returns them to the photo's light. rays_shadows, 30 to 70, darkens what lies in the shadow of things in that light."
-    "The curve is 2 to 8 points [x, y] from 0 to 1, x going up; [[0,0],[1,1]] is straight."
-    "The crop is x, y, width and height as parts, 0 to 1, of the photo after turning and straightening."
-    "Presets in Looks are color tables and films: they add to the settings instead of replacing them. A film brings its own contrast, color and grain."
+    "The curve is 2 to 8 points [x, y] from 0 to 1, x going up; [[0,0],[1,1]] is straight. curve is for all three colors; red_curve, green_curve and blue_curve are for one, and come after it."
+    "The crop is x, y, width and height as parts, 0 to 1, of the photo after turning, straightening and perspective."
+    "perspective_vertical above 0 makes the top wider, for buildings that lean back because the camera looked up; perspective_horizontal above 0 makes the right side wider."
+    "Presets in Looks are color tables and films: they add to the settings instead of replacing them. A film brings its own contrast, color and grain. bloom (a glow around bright parts) and halation (a red rim on them) look natural from 10 to 40, and add to what a film does."
     "repairs counts the things the user took out of the photo by hand. They always stay, also with reset."
+    "masks are parts of the photo that the user gave adjustments of their own, on top of the settings here. You can see their names, but not change them; they stay with reset too."
 ]
 
 priv fn State.edits_json(s: State, key: u32) -> str needs { Native } {
@@ -456,27 +460,32 @@ priv fn State.edits_json(s: State, key: u32) -> str needs { Native } {
         settings.push("\"${setting_word(ix)}\":${number(e.p[ix])}")
     }
     let out = "{\"id\":${quoted(id_of(key))},\"edited\":${!e.is_plain()},\"settings\":{$settings}"
-    if e.curve != straight_curve() {
+    for k in 0..CURVES.len() {
+        let line = e.line(k)
+        if line == straight_curve() { continue }
         let curve = ""
-        for p in e.curve {
+        for p in line {
             if !curve.is_empty() { curve.push(",") }
             curve.push("[${number(p.x)},${number(p.y)}]")
         }
-        out.push(",\"curve\":[$curve]")
+        out.push(",\"${curve_word(k)}\":[$curve]")
     }
     if e.crop != Edit.new().crop { out.push(",\"crop\":{\"x\":${e.crop.x},\"y\":${e.crop.y},\"width\":${e.crop.w},\"height\":${e.crop.h}}") }
     if e.angle != 0.0 { out.push(",\"straighten\":${number(e.angle)}") }
+    if e.vertical != 0.0 { out.push(",\"perspective_vertical\":${number(e.vertical)}") }
+    if e.horizontal != 0.0 { out.push(",\"perspective_horizontal\":${number(e.horizontal)}") }
     if e.rot != 0 { out.push(",\"quarter_turns\":${e.rot}") }
     if e.flip { out.push(",\"flipped\":true") }
     if !e.preset.is_empty() { out.push(",\"preset\":${quoted(e.preset)}") }
     if !e.repairs.is_empty() { out.push(",\"repairs\":${e.repairs.len()}") }
+    if !e.masks.is_empty() { out.push(",\"masks\":${list_of([m.name.clone() for m in e.masks])}") }
     if e.look is .Some(l) { out.push(",\"look\":${quoted(l.name)},\"look_amount\":${number(l.amount)}") }
     out.push("}")
     out
 }
 
 priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) -> str needs { Native } fails { Bad } {
-    only(v, ["ids", "reset", "preset", "preset_strength", "settings", "curve", "crop", "straighten", "turn", "flip"])?
+    only(v, ["ids", "reset", "preset", "preset_strength", "settings", "curve", "red_curve", "green_curve", "blue_curve", "crop", "straighten", "perspective_vertical", "perspective_horizontal", "turn", "flip"])?
     let keys = s.photos_in(v, "ids", EDIT_MOST)?
     if keys.is_empty() { fail Bad.Because { why: "Give the ids of the photos to edit." } }
     for k in keys { if k == s.desk.key && (s.cropping() || !(s.desk.grab is .None)) { fail Bad.Because { why: "The user is working on ${quoted(s.called(k))} right now. Try again in a moment." } } }
@@ -500,9 +509,12 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
         if preset is .None { fail Bad.Because { why: "There is no preset called \"$name\". editing_options lists them." } }
     }
     let strength = num_in(v, "preset_strength", 100.0, 0.0, 100.0)?
-    let curve = curve_in(v)?
+    let curves: Vec<Option<Vec<CurvePoint>>> = []
+    for k in 0..CURVES.len() { curves.push(curve_in(v, curve_word(k))?) }
     let crop = crop_in(v)?
     let straighten = num_in(v, "straighten", 0.0, -ANGLE_MAX, ANGLE_MAX)?
+    let vertical = num_in(v, "perspective_vertical", 0.0, -100.0, 100.0)?
+    let horizontal = num_in(v, "perspective_horizontal", 0.0, -100.0, 100.0)?
     let turns = num_in(v, "turn", 0.0, 0.0, 3.0)?.to_u32()
     let flip = bool_in(v, "flip", false)?
     let reset = bool_in(v, "reset", false)?
@@ -512,14 +524,16 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     let changes: Vec<Change> = []
     for k in keys {
         let e = s.edit_of(k)
-        // The user made the repairs by hand, and an app can't make them again.
-        if reset { e = Edit { repairs: e.repairs.clone(), ..Edit.new() } }
+        // The user made the repairs and masks by hand, and an app can't make them again.
+        if reset { e = Edit { repairs: e.repairs.clone(), masks: e.masks.clone(), ..Edit.new() } }
         if preset is .Some(i) { e = e.applied(s.presets[i], strength) }
         for (ix, to) in sets { e.set(ix, to) }
-        if curve is .Some(c) { e.curve = c.clone() }
+        for k in 0..CURVES.len() { if curves[k] is .Some(c) { e.set_line(k, c.clone()) } }
         for _ in 0..turns { e.turn() }
         if flip { e.mirror() }
         if has(v, "straighten") { e.angle = std.f64.round(straighten * 10.0) / 10.0 }
+        if has(v, "perspective_vertical") { e.vertical = std.f64.round(vertical) }
+        if has(v, "perspective_horizontal") { e.horizontal = std.f64.round(horizontal) }
         if crop is .Some(c) { e.crop = c }
         changes.push(s.to_be(.Edit, k, 0, e.to_text()))
     }
@@ -531,10 +545,13 @@ priv fn State.edit_photos(mut s: State, app: str, v: std.json.Value, at: i64) ->
     "Edited ${photos_text(n)}. Look at the result with view_photos."
 }
 
-priv fn curve_in(v: std.json.Value) -> Option<Vec<CurvePoint>> fails { Bad } {
-    if !has(v, "curve") { return .None }
-    let wrong = "\"curve\" has to be 2 to $CURVE_POINTS points such as [[0,0],[0.5,0.6],[1,1]], from 0 to 1, with x going up by at least 0.02."
-    let .Some(list) = v.get_view("curve") else { return .None }
+/// What a curve is called here: "curve", "red_curve".
+priv fn curve_word(which: u64) -> str { if which == 0 { "curve" } else { "${std.text.lower(CURVES[which])}_curve" } }
+
+priv fn curve_in(v: std.json.Value, key: str) -> Option<Vec<CurvePoint>> fails { Bad } {
+    if !has(v, key) { return .None }
+    let wrong = "\"$key\" has to be 2 to $CURVE_POINTS points such as [[0,0],[0.5,0.6],[1,1]], from 0 to 1, with x going up by at least 0.02."
+    let .Some(list) = v.get_view(key) else { return .None }
     if !list.is_array() || list.len() < 2 || list.len() > CURVE_POINTS { fail Bad.Because { why: wrong } }
     let out: Vec<CurvePoint> = []
     for i in 0..list.len() {

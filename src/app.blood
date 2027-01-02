@@ -82,6 +82,8 @@ pub enum Menu {
     Look
     Folder
     Into
+    /// The kinds of masks to add.
+    Mask
     /// Rename and Delete on one preset's tile.
     Tile { id: u32 }
 }
@@ -90,7 +92,7 @@ pub enum Menu {
 pub enum Screen { Library, Edit, Presets }
 
 @derive(Copy, Eq, Show)
-pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, DeleteEvent, Updates, Taken }
+pub enum Dialog { None, NewAlbum, Albums, NewPreset, RenamePreset { id: u32 }, DeletePreset { id: u32 }, Imported, Export, Exported, Keys, Title, Tags, Ai, NamePerson, NamePet, NameEvent, DeleteEvent, Updates, Taken, PasteSome, PresetsSent }
 
 @derive(Copy, Eq, Show)
 pub enum Way { Left, Right, Up, Down }
@@ -180,6 +182,10 @@ pub enum Todo {
     StopRepair
     SavePatch { id: u32, key: u32, data: Vec<u8> }
     DropImage { image: u32 }
+    /// Looks at the color at `(x, y)` of the picture, 0-1, then calls `State.spot_found`.
+    Measure { of: Spot, x: f64, y: f64 }
+    /// Looks what is at a place of the picture, 0-1, then calls `State.spot_taken`.
+    TakeSpot { mask: u32, x: f64, y: f64 }
     SaveEdits { rows: Vec<EditRow> }
     /// Folds the typed name into `State.named`, for `State.create_preset`.
     NamePreset
@@ -189,10 +195,14 @@ pub enum Todo {
     SavePreset { id: u32, name: str, kind: u32, text: str, look: u32, table: Option<Table> }
     RenamePreset { id: u32, name: str }
     DropPreset { id: u32 }
+    /// Asks where to save these as files, and does.
+    ExportPresets { ids: Vec<u32> }
     /// Asks which files to import, then calls `State.take_files`.
     ChooseFiles
     /// Asks where to export to, then calls `State.begin_export`.
     ChooseFolder
+    /// Asks for the picture of a watermark, then calls `State.stamp_chosen`.
+    ChooseStamp
     ExportOpen { key: u32 }
     /// Loads the photo that the export dialog shows, and makes its files from it as they are asked for now.
     ProofOpen { key: u32 }
@@ -424,6 +434,9 @@ pub struct State {
     pub undo_changes: Vec<Change> = []
     pub undo_ai: u32 = 0
 
+    /// What Paste some edits has ticked.
+    pub pasting: Vec<Group> = groups_at_first()
+
     /// Repair with the small model, and whether the large one can be used on this Mac.
     pub quick: bool = false
     pub fill_there: bool = false
@@ -437,6 +450,9 @@ pub struct State {
     pub presets: Vec<Preset> = built_in()
     pub shelf: Shelf = Shelf {}
     pub intake: Intake = Intake {}
+    /// Presets that couldn't be saved as files, or not all of them, and how many were.
+    pub sent: Vec<Snag> = []
+    pub sent_done: u64 = 0
     pub cams: Cameras = Cameras {}
     pub out: Outbox = Outbox {}
     pub update: Update = Update {}
@@ -467,6 +483,9 @@ pub struct State {
     pub info_key: u32 = 0
     pub info_name: str = ""
     pub info_date: str = ""
+    /// What the camera wrote into the file of photo `facts_key`.
+    pub facts_key: u32 = 0
+    pub facts: Facts = Facts {}
 
     pub pool: Pool = Pool {}
     /// The eclipse behind the tiles of the first screen, `mosaic_size` large, while that is up.
@@ -1242,7 +1261,7 @@ pub fn State.apply(mut s: State, ev: NativeEvent) {
     } else if ev.kind == EV_DELETED {
         s.deleted(ev.status, ev.count)
     } else if ev.kind == EV_INFO {
-        s.info_key = ev.status
+        if ev.count == 1 { s.facts_key = ev.status } else { s.info_key = ev.status }
     } else if ev.kind == EV_NAMES {
         s.names_read = ev.count
         if ev.status == 1 {
@@ -1479,6 +1498,7 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
         for (from, to) in [(a, b), (b, end), (first, a)] {
             for i in from..to { if s.shown[i] != s.active { out.push(want(s, s.shown[i], s.grid.ratios[i] * FILM_THUMB, FILM_THUMB, scale)) } }
         }
+        s.want_strip(scale, mut out)
         return out
     }
     let view = s.grid_h().to_f64()
@@ -1491,7 +1511,22 @@ pub fn State.wanted(s: State, scale: f32) -> Vec<Want> {
     // Once is enough: a photo asked for in two sizes would be loaded twice.
     for (key, _, whole) in s.peek_photos() { if !(out.any { x => x.key == key }) && !(near.any { x => x.key == key }) { out.push(want(s, key, whole.w, whole.h, scale)) } }
     out.append_move(move near)
+    s.want_strip(scale, mut out)
     out
+}
+
+/// The photos in the strip of the export dialog, those that aren't there already.
+priv fn State.want_strip(s: State, scale: f32, mut out: Vec<Want>) {
+    if !(s.dialog is .Export) { return }
+    let (first, end) = s.strip()
+    for i in first..end {
+        let key = s.out.keys[i]
+        let .Some(a) = s.asset(key) else { continue }
+        if (out.any { x => x.key == key }) { continue }
+        let (w, h) = s.size_of(a)
+        let box = fit(w, h, ui.Size { w: 200.0, h: 200.0 })
+        out.push(want(s, key, box.w, box.h, scale))
+    }
 }
 
 /// Steps of 64 pixels, so nudging the size slider doesn't reload everything.

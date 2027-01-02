@@ -1,0 +1,111 @@
+/// Pasting only some edits: the group each part of an edit belongs to, and what is ticked. Pure, like `app.blood`.
+namespace phos
+
+/// In the order of Edit's panel, then what belongs to one photo and isn't ticked at first. Repairs are in none.
+@derive(Copy, Eq, Show)
+pub enum Group { Light, Color, Look, Curve, Mixer, Toning, Depth, Detail, Shape, Masks }
+
+pub const GROUPS: [Group; 10] = [.Light, .Color, .Look, .Curve, .Mixer, .Toning, .Depth, .Detail, .Shape, .Masks]
+
+pub fn Group.title(g: Group) -> str {
+    match g {
+        .Light => "Light", .Color => "Color", .Look => "Look or film", .Curve => "Curve", .Mixer => "Color mixer", .Toning => "Grading"
+        .Depth => "Depth effects", .Detail => "Detail and effects", .Shape => "Crop and straighten", .Masks => "Masks"
+    }
+}
+
+/// How a group is saved.
+pub fn Group.key(g: Group) -> str {
+    match g {
+        .Light => "light", .Color => "color", .Look => "look", .Curve => "curve", .Mixer => "mixer", .Toning => "toning"
+        .Depth => "depth", .Detail => "detail", .Shape => "crop", .Masks => "masks"
+    }
+}
+
+/// Whether it belongs to one photo, so that it isn't pasted unless asked for.
+priv fn Group.own(g: Group) -> bool { g is .Shape | .Masks }
+
+/// The group of a setting. A new one has to be added here: a test fails while it has none.
+pub fn setting_group(ix: u64) -> Option<Group> {
+    if ix <= BLACKS || ix == HDR || ix == FADE { return .Some(.Light) }
+    if ix >= TEMP && ix <= SATURATION { return .Some(.Color) }
+    if (ix >= CLARITY && ix <= GRAIN) || ix == BLOOM || ix == HALATION { return .Some(.Detail) }
+    if (ix >= SHADOW_HUE && ix <= HIGHLIGHT_AMOUNT) || (ix >= MIDTONE_HUE && ix <= OVERALL_AMOUNT) || (ix >= SHADOW_LUM && ix <= OVERALL_LUM) { return .Some(.Toning) }
+    if ix >= MIXER && ix < NEAR_LIGHT { return .Some(.Mixer) }
+    if ix >= NEAR_LIGHT && ix <= RAYS_SHADOWS { return .Some(.Depth) }
+    .None
+}
+
+priv fn has_group(groups: [Group], g: Group) -> bool { groups.any { x => x == g } }
+
+/// `e` with only these groups taken from `from`. With all but the crop and masks it is the same as `with_looks`.
+/// A new part of `Edit` has to be added here: a test fails while it is missing.
+pub fn Edit.with_groups(e: Edit, from: Edit, groups: [Group]) -> Edit {
+    let out = e.clone()
+    for ix in 0..SETTINGS { if setting_group(ix) is .Some(g) && has_group(groups, g) { out.p[ix] = from.p[ix] } }
+    if has_group(groups, .Curve) {
+        out.curve = from.curve.clone()
+        out.tints = from.tints.clone()
+    }
+    if has_group(groups, .Look) { out.look = from.look.clone() }
+    if has_group(groups, .Masks) { out.masks = from.masks.clone() }
+    if has_group(groups, .Shape) {
+        out.crop = from.crop
+        out.angle = from.angle
+        out.rot = from.rot
+        out.flip = from.flip
+        out.vertical = from.vertical
+        out.horizontal = from.horizontal
+    }
+    // A part of a preset isn't that preset.
+    if (GROUPS.to_vec().all { g => g.own() || has_group(groups, g) }) {
+        out.preset = from.preset.clone()
+        out.strength = from.strength
+    }
+    out
+}
+
+/// Whether the edit has something in this group.
+pub fn Edit.uses(e: Edit, g: Group) -> bool { Edit.new().with_groups(e, [g]) != Edit.new() }
+
+// ---- the dialog ----
+
+/// What is ticked until the user chooses.
+pub fn groups_at_first() -> Vec<Group> { [g for g in GROUPS if !g.own()] }
+
+/// Ticked masks are saved as this, unlike the others: what was saved before there were masks says nothing of them.
+priv const MASKS_TICKED: str = "with-masks"
+
+/// What isn't ticked, as it is saved: a group that comes later then starts ticked.
+pub fn groups_text(ticked: [Group]) -> str {
+    let left: Vec<str> = [g.key() for g in GROUPS if g != .Masks && !has_group(ticked, g)]
+    if has_group(ticked, .Masks) { left.push(MASKS_TICKED.clone()) }
+    if left.is_empty() { "none" } else { std.text.join(left, ",") }
+}
+
+pub fn groups_from(text: str) -> Vec<Group> {
+    if text.is_empty() { return groups_at_first() }
+    let left = std.text.split(text, ",")
+    [g for g in GROUPS if if g == .Masks { left.contains(MASKS_TICKED) } else { !left.contains(g.key()) }]
+}
+
+pub fn State.can_paste(s: State) -> bool { s.open && !s.cropping() && s.desk.clip is .Some(_) && !s.chosen().is_empty() }
+
+fn State.tick_group(mut s: State, ix: u64) {
+    if ix >= GROUPS.len() { return }
+    let g = GROUPS[ix]
+    if s.pasting.contains(g) { s.pasting.retain { x => x != g } } else { s.pasting.push(g) }
+}
+
+/// Ticks everything, or nothing when everything is.
+fn State.tick_groups(mut s: State) { s.pasting = if s.pasting.len() == GROUPS.len() { [] } else { GROUPS.to_vec() } }
+
+fn State.paste_some(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(clip) = s.desk.clip.clone() else { return }
+    if s.pasting.is_empty() || !s.can_paste() { return }
+    s.dialog = .None
+    s.todo.push(.SavePrefs)
+    let keys = s.chosen()
+    let edits: Vec<Edit> = [s.edit_of(k).with_groups(clip, s.pasting) for k in keys]
+    s.batch(keys, "Paste some edits", edits, "Pasted some edits to ${photos_text(keys.len())}", mut cmds)
+}

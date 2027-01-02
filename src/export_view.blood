@@ -4,68 +4,143 @@ namespace phos
 fn export_as(s: State, mut v: ui.View<Msg>) {
     v.key(.Enter, ui.Mods {}, send_out(.Start))
     v.row("both", ui.Box.fill()) { mut v =>
-        proof_view(s, mut v)
+        v.col("left", ui.Box { w: pt(s.proof_room().w), h: .Fill }) { mut v =>
+            proof_view(s, mut v)
+            if s.out.keys.len() > 1 { strip(s, mut v) }
+        }
         v.col("side", ui.Box { w: pt(EXPORT_SIDE), h: .Fill }) { mut v =>
+            v.row("title", ui.Box { h: pt(46.0), align: .Center, pad: ui.Insets { left: 20.0, right: 20.0, top: 8.0, bottom: 0.0, specified: true } }) { mut v => title(mut v, "Export ${photos_text(s.out.keys.len())}") }
             v.scroll("choices", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.col("in", ui.Box { h: .Hug, gap: 14.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
-                    title(mut v, "Export ${photos_text(s.out.keys.len())}")
-                    formats(s, mut v)
-                    if s.out.format != PNG { quality(s, mut v) }
-                    size(s, mut v)
-                }
+                v.col("in", ui.Box { h: .Hug, pad: ui.Insets.xy(20.0, 0.0) }) { mut v => for i in 0..OUT_PARTS.len() { out_part(s, mut v, i) } }
             }
             v.col("end", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 20.0, right: 20.0, top: 0.0, bottom: 18.0, specified: true } }) { mut v =>
                 v.rect("line", ui.Box { h: pt(1.0), style: v.style(ui.Style { bg: .Some(rgb(RAISE2)) }) })
+                if s.out.place { placed(mut v) }
+                let bad = s.out.proof.stamp_bad != 0
+                if bad { quiet(mut v, "bad", "${stamp_error(s.out.proof.stamp_bad)} Choose another, or turn the watermark off.", ERROR) }
                 total(s, mut v)
                 v.row("ends", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
                     button(mut v, "cancel", "Cancel", ButtonLook {}, send_out(.Stop))
-                    button(mut v, "ok", "Export", ButtonLook { primary: true }, send_out(.Start))
+                    button(mut v, "ok", "Export", ButtonLook { primary: true, off: bad }, send_out(.Start))
                 }
             }
         }
     }
 }
 
-/// The room between the sides of the controls.
-priv const INSIDE: f32 = EXPORT_SIDE - 40.0
+/// One of `OUT_PARTS`: a line that says what is chosen, with a tick for what can be off, and the controls under it when it is open.
+priv fn out_part(s: State, mut v: ui.View<Msg>, i: u64) {
+    let open = s.out.open == i
+    let sum = part_sum(s, i)
+    v.row("top$i", ui.Box { h: pt(42.0), align: .Center, gap: 8.0 }) { mut v =>
+        if i == OUT_FRAME || i == OUT_STAMP {
+            let on = if i == OUT_FRAME { s.out.frame.on } else { s.out.stamp.on }
+            v.row("on", ui.Box { align: .Center, style: ring(mut v, v.scope_id().child("on")), ..fixed(16.0, 26.0) }) { mut v =>
+                v.on_click(send_out(if i == OUT_FRAME { .FrameOn } else { .StampOn }))
+                tick_box(mut v, on)
+            }
+            v.describe_label("Add a ${std.text.lower(OUT_PARTS[i])}")
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+        v.row("fold", ui.Box { h: .Fill, align: .Center, gap: 8.0, style: ring(mut v, v.scope_id().child("fold")) }) { mut v =>
+            v.on_click(send_out(.Fold { ix: i }))
+            words(mut v, OUT_PARTS[i], 13.0, ui.FACE_SEMIBOLD, TEXT)
+            v.space()
+            words(mut v, shortened(sum, 28), 13.0, ui.FACE_REGULAR, MUTED)
+            glyph(mut v, "arrow", if open { "chevron.down" } else { "chevron.right" }, 14.0, 10.0, MUTED)
+        }
+        v.describe_label("${OUT_PARTS[i]}: $sum")
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+    }
+    if open {
+        v.col("in$i", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, right: 0.0, top: 2.0, bottom: 16.0, specified: true } }) { mut v =>
+            match i {
+                0 => {
+                    formats(s, mut v)
+                    if !keeps_all(s.out.format) { quality(s, mut v) }
+                }
+                1 => size(s, mut v)
+                2 => frame_part(s, mut v)
+                3 => stamp_part(s, mut v)
+                _ => about(s, mut v)
+            }
+        }
+    }
+    thin_rule(mut v, "rule$i")
+}
 
-priv fn small(mut v: ui.View<Msg>, text: str, color: u32) { words(mut v, text, 12.0, ui.FACE_REGULAR, color) }
+/// What is chosen in one of `OUT_PARTS`, in a few words.
+pub fn part_sum(s: State, i: u64) -> str {
+    match i {
+        0 => "${FORMATS[s.out.format]}${if keeps_all(s.out.format) { "" } else if s.out.exact() { ", lossless" } else { ", ${number(s.out.quality)}%" }}"
+        1 => {
+            if s.out.keys.len() < 2 {
+                let (w, h) = s.new_size()
+                return "${count(w)} × ${count(h)}"
+            }
+            match s.out.span { .Own => "Original", .Long { px } => "${count(px)} on the long edge", .Wide { px } => "${count(px)} wide", .High { px } => "${count(px)} high" }
+        }
+        2 => {
+            if !s.out.frame.on { return "Off" }
+            let ink = match s.out.frame.ink { .White => "White", .Black => "Black", .Own => "Own color", .Photo { role } => ROLES[role] }
+            let shape = match s.out.frame.shape { 0 => "as the photo", 1 => "square", _ => FRAME_SHAPES[s.out.frame.shape] }
+            "$ink, $shape, ${s.out.frame.width}%"
+        }
+        3 => {
+            if !s.out.stamp.on { return "Off" }
+            let what = s.out.stamp.what()
+            if what.is_empty() { if s.out.stamp.picture { "No picture" } else { "No text" } } else if s.out.stamp.picture { last_name(what) } else { what }
+        }
+        _ => "${if std.text.trim(s.out.copyright).is_empty() { "No copyright" } else { "Copyright" }}, ${if s.out.place { "location" } else { "no location" }}"
+    }
+}
+
+/// Small text that may need more than one line.
+fn quiet(mut v: ui.View<Msg>, key: str, text: str, color: u32) {
+    v.text(key, text, v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
+}
+
+/// The room between the sides of the controls.
+pub const INSIDE: f32 = EXPORT_SIDE - 40.0
+
+fn small(mut v: ui.View<Msg>, text: str, color: u32) { words(mut v, text, 12.0, ui.FACE_REGULAR, color) }
 
 /// A name at the left, and what it is now at the right.
-priv fn name_row(mut v: ui.View<Msg>, key: str, left: str, right: str) {
+fn name_row(mut v: ui.View<Msg>, key: str, left: str, right: str) {
     v.row(key, ui.Box { h: pt(18.0), align: .Center, justify: .SpaceBetween }) { mut v =>
         words(mut v, left, 13.0, ui.FACE_REGULAR, TEXT)
         words(mut v, right, 13.0, ui.FACE_REGULAR, MUTED)
     }
 }
 
-priv const USES: [str; 4] = [
+priv const USES: [str; 6] = [
     "Opens everywhere."
-    "An exact copy, and by far the largest file."
+    "An exact copy, in a large file that opens everywhere."
     "For websites. Every current browser opens it, some older apps don’t."
     "Usually the smallest file. Preview and Photos open it, many other apps and browsers can’t yet."
+    "Small, and opens on every Apple device. Most browsers can’t open it."
+    "An exact copy for printers and other photo editors, and the largest file."
 ]
 
 priv fn formats(s: State, mut v: ui.View<Msg>) {
     let most: u64 = 1
     for i in 0..FORMATS.len() { most = std.num.max(most, s.weight(i) ?? 0) }
     v.col("formats", ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
-        name_row(mut v, "label", "Format", "")
         for r in 0u64..2 {
             v.row_ix(r, ui.Box { h: .Hug, gap: 7.0 }) { mut v =>
-                for i in r * 2..r * 2 + 2 { format_card(s, mut v, i, most) }
+                for i in r * 3..r * 3 + 3 { format_card(s, mut v, i, most) }
             }
         }
-        v.text("use", USES[s.out.format], v.style(ui.Style { color: .Some(rgb(MUTED)), font: ui.Font { line_height: 16.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) } }))
+        quiet(mut v, "use", USES[s.out.format], MUTED)
     }
 }
 
 /// A format with the size of its file, and a bar to compare that with the others.
 priv fn format_card(s: State, mut v: ui.View<Msg>, i: u64, most: u64) {
     let on = s.out.format == i
-    let w = (INSIDE - 7.0) / 2.0
+    let w = (INSIDE - 14.0) / 3.0
     let bytes = s.weight(i)
-    let st = v.style(ui.Style { bg: .Some(rgb(if on { RAISE2 } else { RAISE })), hover_bg: .Some(rgb(RAISE2)), border_w: 1.5, border: .Some(if on { rgb(LIT) } else { ui.Color.clear() }), radius: 7.0, focus_for: v.scope_id().index(i) })
+    let st = card_style(mut v, v.scope_id().index(i), on)
     v.col_ix(i, ui.Box { gap: 3.0, pad: ui.Insets.xy(10.0, 6.0), style: st, ..fixed(w, 56.0) }) { mut v =>
         v.on_click(send_out(.Format { ix: i }))
         words(mut v, FORMATS[i], 13.0, ui.FACE_SEMIBOLD, TEXT)
@@ -86,7 +161,7 @@ priv fn quality(s: State, mut v: ui.View<Msg>) {
     v.col("quality", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
         name_row(mut v, "label", "Quality", if s.out.exact() { "Exact" } else { "${number(s.out.quality)}%" })
         slider(mut v, "slider", "Quality", s.out.quality.to_f32(), Track { min: 50.0, max: 100.0, step: 1.0, w: INSIDE, zero: 50.0, unit: "%", off: s.out.exact() }) { x, _last => send_out(.Quality { to: x.to_f64() }) }
-        if s.out.format >= WEBP { tick(mut v, "lossless", s.out.lossless, "Lossless, keeps every pixel exactly", .Lossless) }
+        if can_keep_all(s.out.format) { tick(mut v, "lossless", s.out.lossless, "Lossless, keeps every pixel exactly", .Lossless) }
         if s.out.format == JPEG { tick(mut v, "hdr", s.out.hdr, "HDR, for photos that have it", .Hdr) }
     }
 }
@@ -111,39 +186,49 @@ priv fn share(a: u32, b: u32) -> str {
 priv fn size(s: State, mut v: ui.View<Msg>) {
     let many = s.out.keys.len() > 1
     let own = s.own_size()
+    let full = s.full_size()
     let now = s.new_size()
     v.col("size", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
-        name_row(mut v, "label", "Size", if many { "" } else { "${share(now.0, own.0)} of the photo" })
         v.row("fields", ui.Box { h: .Hug, gap: 8.0, align: .End }) { mut v =>
-            if many { side(s, mut v, true, "Long edge, in pixels", if s.out.span is .Long { px } { "$px" } else { "" }) }
+            if s.by_long() { side(s, mut v, true, if s.out.frame.on { "Long edge of each file, in pixels" } else { "Long edge, in pixels" }, if s.out.span is .Long { px } { "$px" } else { "" }) }
             else {
-                side(s, mut v, true, "Width", "${now.0}")
+                // At their own size each of several files has another.
+                let none = many && s.out.span is .Own
+                side(s, mut v, true, if s.out.frame.on { "Width of the file" } else { "Width" }, if none { "" } else { "${now.0}" })
                 v.row("x", ui.Box { w: .Hug, h: pt(30.0), align: .Center }) { mut v => words(mut v, "×", 13.0, ui.FACE_REGULAR, MUTED) }
-                side(s, mut v, false, "Height", "${now.1}")
+                side(s, mut v, false, "Height", if none { "" } else { "${now.1}" })
             }
         }
-        chips(s, mut v, own, now)
+        chips(s, mut v, full, now)
         let well = v.style(ui.Style { bg: .Some(rgb(0x1a1a1a)), radius: 7.0 })
-        if many { shapes(s, mut v, well) } else { v.col("sum", ui.Box { h: .Hug, gap: 5.0, pad: ui.Insets.xy(11.0, 9.0), style: well }) { mut v => sum(s, mut v, own, now) } }
-        if too_large(s, own) is .Some(text) { note(mut v, "large", text, 0xffd0a8) }
+        if many { shapes(s, mut v, well) } else { v.col("sum", ui.Box { h: .Hug, gap: 5.0, pad: ui.Insets.xy(11.0, 9.0), style: well }) { mut v => if s.out.frame.on { framed_sum(mut v, own, s.out.laid(own)) } else { sum(s, mut v, own, now) } } }
+        if s.out.frame.on { quiet(mut v, "with", "The size includes the frame. A photo is never made larger.", MUTED) }
+        if too_large(s, full) is .Some(text) { note(mut v, "large", text, 0xffd0a8) }
     }
 }
 
-/// Says why a typed size isn't used.
-priv fn too_large(s: State, own: (u32, u32)) -> Option<str> {
-    if s.out.typing is .None { return .None }
+/// Says why a size isn't used.
+priv fn too_large(s: State, full: (u32, u32)) -> Option<str> {
+    let most = most_pixels(s.out.format)
+    if s.out.frame.on && s.out.span is .Own && s.out.keys.len() == 1 && std.num.max(full.0, full.1) == most { return .Some("A file can be ${count(most)} pixels long at most, frame included, so the photo is made smaller.") }
+    if s.out.typing is .None || s.out.keys.len() > 1 { return .None }
+    let what = if s.out.frame.on { "With its frame the photo" } else { "The photo" }
     match s.out.span {
-        .Wide { px } if px > own.0 => .Some("The photo is ${count(own.0)} pixels wide. Phos doesn’t make it larger.")
-        .High { px } if px > own.1 => .Some("The photo is ${count(own.1)} pixels high. Phos doesn’t make it larger.")
+        .Wide { px } if px > full.0 => .Some("$what is ${count(full.0)} pixels wide. Phos doesn’t make it larger.")
+        .High { px } if px > full.1 => .Some("$what is ${count(full.1)} pixels high. Phos doesn’t make it larger.")
         _ => .None
     }
+}
+
+fn field_style(mut v: ui.View<Msg>, id: ui.Id, ink: u32 = TEXT) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(ink)), pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: id })
 }
 
 priv fn side(s: State, mut v: ui.View<Msg>, wide: bool, name: str, value: str) {
     let shown = if s.out.typing is .Some((w, text)) && w == wide { text } else { value }
     v.col(if wide { "w" } else { "h" }, ui.Box { h: .Hug, gap: 3.0 }) { mut v =>
         small(mut v, name, MUTED)
-        let st = v.style(ui.Style { bg: .Some(rgb(BG)), border_w: 1.0, border: .Some(rgb(FIELD)), radius: 6.0, color: .Some(rgb(TEXT)), pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR), focus_for: v.scope_id().child("field") })
+        let st = field_style(mut v, v.scope_id().child("field"))
         v.field("field", name, shown, ui.FieldSpec { h: pt(30.0), style: st }) { move text => send_out(.Type { wide, text }) }
         v.on_input_masked(ui.InputMask.of(.Blur)) { move ev => if ev.kind is .Blur { .Send(send_out(.Typed)) } else { .Pass } }
         for (key, by) in [(ui.KeyIn.Up, 1i64), (ui.KeyIn.Down, -1i64)] {
@@ -156,12 +241,14 @@ priv fn side(s: State, mut v: ui.View<Msg>, wide: bool, name: str, value: str) {
 priv fn chips(s: State, mut v: ui.View<Msg>, own: (u32, u32), now: (u32, u32)) {
     let long = std.num.max(own.0, own.1)
     let list: Vec<(str, Span)> = [("Original", Span.Own)]
+    let wide = s.out.keys.len() > 1 && !s.by_long()
     if s.out.keys.len() > 1 { list.push(("4,000", .Long { px: 4000 })) } else { list.push(("Half", .Long { px: std.num.max(long / 2, 1) })) }
     list.push(("2,048", .Long { px: 2048 }))
     list.push(("1,080", .Long { px: 1080 }))
     v.row("chips", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
         for i in 0..list.len() {
             let (name, span) = list[i].clone()
+            if wide && span is .Long { px } { span = .Wide { px } }
             let one = s.out.keys.len() == 1
             let lit = if one { now == fitted(own, span) && (i == 0 || now != own) } else { span == s.out.span }
             let off = one && span is .Long { px } && px > long
@@ -209,6 +296,14 @@ priv fn sum(s: State, mut v: ui.View<Msg>, own: (u32, u32), now: (u32, u32)) {
     line(mut v, SumLine { name: names.1, how: "${count(b)} × ${count(to)} ÷ ${count(a)}", more: before_rounding(b, to, a), is: "${count(other)} px" })
 }
 
+/// How a framed file is put together.
+priv fn framed_sum(mut v: ui.View<Msg>, own: (u32, u32), l: Laid) {
+    line(mut v, SumLine { name: "Photo", how: "${count(l.pw)} × ${count(l.ph)}", is: if l.pw == own.0 && l.ph == own.1 { "Full size" } else { share(l.pw, own.0) } })
+    let how = if l.w == l.pw && l.h == l.ph { "None" } else if l.x == l.y { "${count(l.x)} on every side" } else { "${count(l.x)} at the sides, ${count(l.y)} above and below" }
+    line(mut v, SumLine { name: "Frame", how, is: "" })
+    line(mut v, SumLine { name: "File", how: "${count(l.w)} × ${count(l.h)}", is: megapixels(l.w, l.h) })
+}
+
 /// Photos the list of sizes shows; more would only be slow.
 priv const SHAPES_MAX: u64 = 100
 
@@ -219,7 +314,8 @@ priv fn shapes(s: State, mut v: ui.View<Msg>, well: ui.StyleId) {
     v.scroll("shapes", ui.Box { w: .Fill, h: pt(std.num.min(rows, 5).to_f32() * 21.0 + 13.0), style: well }) { mut v =>
         v.col("rows", ui.Box { h: .Hug, gap: 5.0, pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
             for i in 0..n {
-                let ((w, h), (to_w, to_h)) = s.sizes_of(i)
+                let ((w, h), l) = s.sizes_of(i)
+                let (to_w, to_h) = (l.w, l.h)
                 v.row_ix(i, ui.Box { h: pt(16.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                     small(mut v, "${count(w)} × ${count(h)}", MUTED)
                     words(mut v, if to_w == w && to_h == h { "as it is" } else { "${count(to_w)} × ${count(to_h)}" }, 12.0, ui.FACE_SEMIBOLD, TEXT)
@@ -227,6 +323,33 @@ priv fn shapes(s: State, mut v: ui.View<Msg>, well: ui.StyleId) {
             }
             if s.out.keys.len() > n { small(mut v, "And ${grouped(s.out.keys.len() - n)} more.", MUTED) }
         }
+    }
+}
+
+/// What the files say besides the picture and its date.
+priv fn about(s: State, mut v: ui.View<Msg>) {
+    let many = s.out.keys.len() > 1
+    v.col("about", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        name_row(mut v, "label", "Copyright", if s.out.copyright.is_empty() { "None" } else { "" })
+        // While the field is empty it shows its name, which shouldn't look like something typed.
+        let st = field_style(mut v, v.scope_id().child("copyright"), if s.out.copyright.is_empty() { MUTED } else { TEXT })
+        v.field("copyright", "Copyright, such as © 2027 Your Name", s.out.copyright, ui.FieldSpec { h: pt(30.0), style: st }) { move text => send_out(.Copyright { text }) }
+        v.spacer("gap", .Fill, pt(2.0))
+        if s.out.placed == 0 {
+            small(mut v, if many { "None of these photos has a location." } else { "This photo has no location." }, MUTED)
+            return
+        }
+        tick(mut v, "place", s.out.place, "Include location", .Place)
+        let whose = if s.out.placed < s.out.keys.len() { "${grouped(s.out.placed)} of ${grouped(s.out.keys.len())} photos have one. " } else { "" }
+        small(mut v, "$whose${if s.out.place { "It will be in the file." } else { "It’s left out." }}", MUTED)
+    }
+}
+
+/// Above the buttons, where it's always in view.
+priv fn placed(mut v: ui.View<Msg>) {
+    v.row("placed", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        glyph(mut v, "icon", "location.fill", 14.0, 11.0, 0xffd0a8)
+        small(mut v, "Anyone with the file can see where it was taken.", 0xffd0a8)
     }
 }
 
@@ -270,7 +393,8 @@ priv fn proof_view(s: State, mut v: ui.View<Msg>) {
         }
         v.on_drag { ev => .Some(send_out(if ev.kind is .Start { .Take { line: both && std.f32.abs(ev.start_x - ev.rect.x - x) < 12.0 } } else { .Drag { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y } })) }
         v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev => if ev.kind is .Wheel { dx, dy, .. } { .Send(send_out(.Pan { dx, dy })) } else { .Pass } }
-        v.describe_image("The photo as it will be saved")
+        v.describe_image(if s.out.keys.len() > 1 { "A photo as it will be saved" } else { "The photo as it will be saved" })
+        if s.proof_stamp() is .Some(at) { stamp_handle(s, mut v, at, left - st.see.x, top - st.see.y, room) }
         if both { divider(mut v, x, room) }
         v.row("tags", ui.Box { justify: .SpaceBetween, pad: ui.Insets.all(12.0), ..ui.Box.fill() }) { mut v =>
             tag(mut v, "l", if both { "Before saving" } else { "Saving…" })

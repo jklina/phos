@@ -90,6 +90,7 @@ pub extern service Native {
     fn album_keys(ix: u32, mut out: [u32]) -> u64 = "sl_album_keys"
     fn info_request(key: u32) = "sl_info_request"
     fn info_text(which: u32, mut out: [u8]) -> u64 = "sl_info_text"
+    fn file_facts(path: [u8], mut out: [u8]) -> u64 = "sl_file_facts"
     fn key_of(id: [u8]) -> u32 = "sl_key_of"
     fn id_of(key: u32, mut out: [u8]) -> u64 = "sl_id_of"
     fn photo_name(key: u32, mut out: [u8]) -> u64 = "sl_photo_name"
@@ -115,9 +116,11 @@ pub extern service Native {
     fn look_put(rgb: [f32], dims: u32, n: u32, range: [f32]) -> u32 = "sl_look_put"
     fn look_drop(look: u32) = "sl_look_drop"
     fn render_pixels(image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, mut out: [u8]) -> u32 = "sl_render_pixels"
-    fn render_surface(slot: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile) -> u64 = "sl_render_surface"
+    fn render_surface(slot: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, part: Tile, marks: u32) -> u64 = "sl_render_surface"
+    fn mask_pixels(image: u32, r: Recipe, w: u32, h: u32, part: Tile, what: u32, mut out: [u8]) -> u32 = "sl_mask_pixels"
     fn eclipse(w: u32, h: u32, turn: f32) -> u64 = "sl_eclipse"
     fn surface_drop(slot: u32) = "sl_surface_drop"
+    fn image_brush(image: u32, name: u32, name2: u32, line: [f32], feather: f32) -> u32 = "sl_image_brush"
     fn image_mend(image: u32, patches: [u32], keep: u32) -> u32 = "sl_image_mend"
     fn patch_put(data: [u8]) -> u32 = "sl_patch_put"
     fn repair(image: u32, spots: [f32], fill: u32, ask: u32) = "sl_repair"
@@ -158,6 +161,9 @@ pub extern service Native {
     fn title_take(mut out: [u8]) -> u64 = "sl_title_take"
     fn render_ms() -> f64 = "sl_render_ms"
     fn export_open(key: u32, awake: u32) -> u32 = "sl_export_open"
+    fn export_file(path: [u8], lat: i32, lon: i32) -> u32 = "sl_export_file"
+    fn export_about(copyright: [u8], place: u32) = "sl_export_about"
+    fn export_finish(how: Finish, text: [u8]) = "sl_export_finish"
     fn export_save(run: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, dir: [u8], stem: [u8], format: FileFormat) = "sl_export_save"
     fn export_try(run: u32, turn: u32, image: u32, r: Recipe, curve: [f32], w: u32, h: u32, format: FileFormat) = "sl_export_try"
     fn export_path(mut out: [u8]) -> u64 = "sl_export_path"
@@ -188,10 +194,15 @@ pub struct FileFormat { pub kind: u32 = 0, pub lossless: u32 = 0, pub quality: f
 @repr(C)
 pub struct Recipe {
     pub geo: [f32; 6] = [0.0; 6]
-    pub v: [f32; 68] = [0.0; 68]
+    pub lean: [f32; 2] = [0.0; 2]
+    pub v: [f32; 79] = [0.0; 79]
     pub look_amount: f32 = 0.0
     pub look: u32 = 0
     pub mended: u32 = 0
+    /// How many of `masks` count, and the one whose area is asked for: its place from 1, 0 for none.
+    pub mask_n: u32 = 0
+    pub mask_shown: u32 = 0
+    pub masks: [MaskArgs; 8] = [MaskArgs {}; 8]
 }
 
 /// A rectangle of the output picture in pixels, `sl_part` in C.

@@ -1,0 +1,393 @@
+namespace phos
+
+/// Bands of sky, trees and sand, with a red ball: something for every kind of mask.
+fn mask_scene(w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let v = y.to_f64() / h.to_f64()
+            let c: [f64; 3] = if v < 0.4 { [120.0 + 200.0 * v, 160.0 + 150.0 * v, 230.0] } else if v < 0.6 { [40.0, 70.0, 35.0] } else { [200.0, 180.0, 140.0] }
+            let far = std.f64.hypot(x.to_f64() / h.to_f64() - 0.75, v - 0.5)
+            if far < 0.12 { c = [200.0, 40.0, 40.0] }
+            for k in c { px.push(k.to_u8()) }
+            px.push(255)
+        }
+    }
+    px
+}
+
+/// Where mask `id` of `e` acts on the whole edited picture, `w` by `h`, 0 to 255 for each pixel. Empty while it lacks its depth map.
+fn mask_picture(image: u32, e: Edit, g: Geometry, id: u32, w: u32, h: u32) -> Vec<u8> needs { Native } {
+    lay_brushes(image, e)
+    let r = e.recipe(g, 0)
+    r.show_mask(e, id)
+    gray_picture(image, r, w, h, Tile { w, h }, MASK_AREA)
+}
+
+fn masked(move masks: Vec<Mask>) -> Edit {
+    let e = Edit.new()
+    for m in move masks {
+        m.id = e.mask_id()
+        e.masks.push(m.held())
+    }
+    e
+}
+
+fn lit_mask(kind: MaskKind, exposure: f64) -> Mask { Mask { set: [exposure, 0.0, 0.0, 0.0, 0.0, 0.0], ..Mask.new(kind) } }
+
+priv fn shown_at(image: u32, e: Edit, w: u32, h: u32) -> Vec<u8> needs { Native } {
+    develop(image, e.recipe(e.geometry(600, 400, false), 0), e.curves(), w, h, Tile { w, h })
+}
+
+priv fn smooth_to(a: f64, b: f64, x: f64) -> f64 {
+    let t = std.f64.clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// What a linear or radial mask should be at a place of a 600 by 400 photo.
+priv fn weight_at(m: Mask, u: f64, v: f64) -> f64 {
+    let a = m.angle * std.f64.PI / 180.0
+    let (x, y) = (u - m.x, (v - m.y) * 400.0 / 600.0)
+    let (p, q) = (x * std.f64.cos(a) + y * std.f64.sin(a), y * std.f64.cos(a) - x * std.f64.sin(a))
+    let f = m.feather / 100.0
+    let w = if m.kind is .Linear { 1.0 - smooth_to(-f, f, q) } else { 1.0 - smooth_to(1.0 - f, 1.0, std.f64.hypot(p / m.w, q / m.h)) }
+    if m.inverted { 1.0 - w } else { w }
+}
+
+/// Ways a photo can be turned, cropped and bent.
+fn bent_ways() -> Vec<Edit> {
+    let base = Edit.new()
+    [base.clone(), Edit { crop: Crop { x: 0.2, y: 0.3, w: 0.5, h: 0.4 }, ..base.clone() }, Edit { angle: 12.0, ..base.clone() }, Edit { rot: 1, ..base.clone() }, Edit { rot: 2, flip: true, ..base.clone() }
+        Edit { rot: 3, flip: true, angle: -7.0, crop: Crop { x: 0.1, y: 0.1, w: 0.6, h: 0.8 }, ..base.clone() }, Edit { vertical: 70.0, horizontal: -40.0, ..base.clone() }
+        Edit { vertical: -50.0, horizontal: 30.0, angle: 5.0, rot: 1, flip: true, crop: Crop { x: 0.2, y: 0.1, w: 0.7, h: 0.6 }, ..base }]
+}
+
+test "masks are read back as they were written, and an edit without any is written as before" {
+    assert !Edit.new().to_text().contains("masks")
+    let e = masked([
+        Mask { angle: -33.3, x: 0.123456, y: -0.5, feather: 7.0, name: "The \"sky\" ☀", ..lit_mask(.Linear, -0.85) }
+        Mask { w: 0.4, h: 0.05, inverted: true, on: false, ..lit_mask(.Radial, 0.0) }
+        Mask { near: 20.0, far: 55.0, set: [0.0, 10.0, -20.0, 30.0, -40.0, 50.0], ..Mask.new(.Depth) }
+        Mask { color: [0.1, 0.25, 1.0], reach: 12.0, ..Mask.new(.Color) }, Mask { low: 30.0, high: 70.0, ..Mask.new(.Light) }
+        Mask { line: [0.123456, 0.2, 0.05, 0.0, 0.3, 0.4, 0.05, 1.0, 0.3, 0.4, 0.02, 2.0], ..Mask.new(.Brush) }
+    ])
+    assert e.masks.len() == 6 && e.masks[5].line[0] == 0.12346 && e.masks[0].x == 0.12346 && e.masks[4].id == 5 && !e.is_plain()
+    assert Edit.from_text(e.to_text())? == e
+}
+
+test "odd and damaged masks don't get through" {
+    let base = "{\"p\":{},\"curve\":[],\"crop\":{\"x\":0,\"y\":0,\"w\":1,\"h\":1},\"masks\":["
+    let wild = Edit.from_text("$base{\"kind\":\"radial\",\"id\":7,\"x\":1e300,\"y\":-9,\"angle\":7200.5,\"w\":0,\"h\":99,\"feather\":-4,\"near\":80,\"far\":20,\"low\":300,\"name\":\"a\\nb\",\"set\":{\"exposure\":99,\"clarity\":50,\"temp\":-900}},{\"kind\":\"aura\",\"x\":2},{\"kind\":\"color\",\"id\":7,\"color\":[9,-1,0.5]},{\"kind\":\"linear\",\"id\":99999999999,\"feather\":1000}]}")?
+    assert wild.masks.len() == 3
+    let m = wild.masks[0].clone()
+    assert m.x == 2.0 && m.y == -1.0 && m.angle == 0.5 && m.w == OVAL_MIN && m.h == OVAL_MAX && m.feather == 0.0 && m.near == 20.0 && m.far == 80.0 && m.low == 100.0 && m.high == 100.0
+    assert m.name == "ab" && m.set == [4.0, 0.0, 0.0, 0.0, -100.0, 0.0]
+    assert wild.masks[1].id == 1 && wild.masks[1].color == [1.0, 0.0, 0.5] && wild.masks[2].feather == 80.0
+    let many = base.clone()
+    for i in 0..50 { many.push(if i == 0 { "{\"kind\":\"depth\"}" } else { ",{\"kind\":\"depth\"}" }) }
+    let e = Edit.from_text("$many]}")?
+    assert e.masks.len() == MASKS_MOST
+    for i in 0..e.masks.len() { assert e.mask(e.masks[i].id) is .Some(at) && at == i }
+    let bad = try { let _ = Edit.from_text("$base{\"kind\":\"color\",\"color\":[1]}]}")?
+        false } catch { std.json.Bad { .. } => true }
+    assert bad
+    let paint = "$base{\"kind\":\"brush\",\"line\":[9,-7,55,8,1e300,0.5,-1,1.4,0.1,0.1]},{\"kind\":\"color\",\"line\":[1,1,1,1]},{\"kind\":\"brush\",\"line\":[0"
+    for _ in 0..SPOTS_MOST * 4 + 50 { paint.push(",0.5") }
+    let odd = Edit.from_text("$paint]}]}")?
+    assert odd.masks[0].line == [2.0, -1.0, SPOT_MOST, 3.0, 2.0, 0.5, 0.0005, 1.0] && odd.masks[1].line.is_empty() && odd.masks[2].line.len() == SPOTS_MOST * 4
+    let none = Mask { x: std.f64.NAN, angle: std.f64.INFINITY, w: std.f64.NAN, ..Mask.new(.Radial) }.held()
+    assert none.x == 0.5 && none.angle == 0.0 && none.w == 0.3
+}
+
+test "masks belong to their photo: presets and pasting leave them alone, and the original has none" {
+    let e = masked([lit_mask(.Linear, 1.0)])
+    let other = masked([lit_mask(.Radial, 2.0), lit_mask(.Depth, 1.0)])
+    assert e.with_looks(other).masks == e.masks && Edit.new().with_looks(other).is_plain() && e.shape_only().masks.is_empty()
+    assert other.wants_depth() && !e.wants_depth() && !other.shape_only().wants_depth()
+    let near = masked([Mask { near: 10.0, ..lit_mask(.Color, 1.0) }])
+    assert near.wants_depth()
+    near.masks[0].on = false
+    assert !near.wants_depth()
+}
+
+test "the shader gets only the masks that change something, and the one to show" {
+    let e = masked([Mask.new(.Linear), lit_mask(.Radial, 1.0), Mask { on: false, ..lit_mask(.Color, 1.0) }, lit_mask(.Light, -1.0)])
+    let g = e.geometry(600, 400, false)
+    let r = e.recipe(g, 0)
+    assert r.mask_n == 2 && r.masks[0].kind == 1 && r.masks[1].kind == 4 && r.mask_shown == 0
+    for (id, shown, n) in [(2u32, 1u32, 2u32), (4, 2, 2), (1, 3, 3), (3, 3, 3), (9, 0, 2)] {
+        let one = e.recipe(g, 0)
+        one.show_mask(e, id)
+        assert one.mask_shown == shown && one.mask_n == n
+    }
+    let full = masked([lit_mask(.Radial, 0.0) for _ in 0..8])
+    let last = full.recipe(g, 0)
+    last.show_mask(full, 8)
+    assert last.mask_n == 1 && last.mask_shown == 1
+}
+
+test "masks that are off or change nothing leave every pixel as it was" {
+    provide { Native } {
+        let image = Native.image_put(mask_scene(600, 400), 600, 400)
+        let plain = Edit.new()
+        plain.set(CONTRAST, 20.0)
+        plain.set(SHADOWS, 30.0)
+        let e = masked([Mask.new(.Linear), Mask { on: false, ..lit_mask(.Radial, 2.0) }])
+        assert shown_at(image, Edit { masks: e.masks, ..plain.clone() }, 600, 400) == shown_at(image, plain, 600, 400)
+        Native.image_drop(image)
+    }
+}
+
+test "a mask over the whole photo does what the sliders of the whole photo do, and adds to them" {
+    provide { Native } {
+        let image = Native.image_put(mask_scene(600, 400), 600, 400)
+        // Its line lies far below the photo.
+        let over = Mask { y: 2.0, feather: 1.0, ..Mask.new(.Linear) }
+        for i in 0..MASK_SETS.len() {
+            for much in [-0.6f64, 0.5f64] {
+                let ix = MASK_SETS[i]
+                let to = setting_max(ix) * much
+                let (whole, half) = (Edit.new(), masked([over.clone()]))
+                whole.set(ix, to)
+                half.set(ix, to / 2.0)
+                half.masks[0].set[i] = to / 2.0
+                let (a, b) = (shown_at(image, whole, 300, 200), shown_at(image, half, 300, 200))
+                let most = 0.0
+                for k in 0..a.len() { most = std.f64.max(most, off_by(a[k], b[k].to_f64())) }
+                assert most <= 1.0 && a != shown_at(image, Edit.new(), 300, 200)
+            }
+        }
+        Native.image_drop(image)
+    }
+}
+
+test "masks stay in place on the photo however it is turned, cropped and bent" {
+    provide { Native } {
+        let image = Native.image_put(mask_scene(600, 400), 600, 400)
+        let shapes = [Mask { x: 0.6, y: 0.4, angle: 25.0, feather: 15.0, ..Mask.new(.Linear) }, Mask { x: 0.4, y: 0.55, angle: -40.0, w: 0.35, h: 0.15, inverted: true, ..Mask.new(.Radial) }]
+        for way in bent_ways() {
+            for m in shapes {
+                let e = Edit { masks: masked([m.clone()]).masks, ..way.clone() }
+                let g = e.geometry(600, 400, false)
+                let (w, h) = g.fit(300)
+                let got = mask_picture(image, e, g, 1, w, h)
+                assert got.len() == w.to_u64() * h.to_u64()
+                for y in 0..h / 7 { for x in 0..w / 7 {
+                    let (px, py) = (x * 7 + 3, y * 7 + 3)
+                    let (u, v) = g.to_photo((px.to_f64() + 0.5) / w.to_f64(), (py.to_f64() + 0.5) / h.to_f64())
+                    assert off_by(got[(py * w + px).to_u64()], 255.0 * weight_at(m, u, v)) <= 1.5
+                } }
+            }
+        }
+        Native.image_drop(image)
+    }
+}
+
+/// A bent stroke, and one that takes some of it away.
+priv fn painted() -> Vec<f64> { [0.2, 0.3, 0.1, 0.0, 0.5, 0.35, 0.1, 1.0, 0.6, 0.7, 0.06, 1.0, 0.4, 0.2, 0.05, 2.0, 0.45, 0.6, 0.05, 3.0] }
+
+/// How much `painted` with a feather of 60 is at a place of a 600 by 400 photo.
+priv fn painted_at(u: f64, v: f64) -> f64 {
+    let line = painted()
+    let out = 0.0
+    for i in 0..line.len() / 4 {
+        let b = i * 4
+        let a = if line[b + 3] == 1.0 || line[b + 3] == 3.0 { b - 4 } else { b }
+        let (ax, ay, dx, dy) = (line[a], line[a + 1] * 2.0 / 3.0, line[b] - line[a], (line[b + 1] - line[a + 1]) * 2.0 / 3.0)
+        let (px, py) = (u - ax, v * 2.0 / 3.0 - ay)
+        let t = if a == b { 0.0 } else { std.f64.clamp((px * dx + py * dy) / (dx * dx + dy * dy), 0.0, 1.0) }
+        let r = line[a + 2] + (line[b + 2] - line[a + 2]) * t
+        let much = 1.0 - smooth_to(r * 0.4, r, std.f64.hypot(px - dx * t, py - dy * t))
+        out = if line[b + 3] >= 2.0 { std.f64.min(out, 1.0 - much) } else { std.f64.max(out, much) }
+    }
+    out
+}
+
+test "what is painted lies where it was painted, however the photo is turned, cropped and bent" {
+    provide { Native } {
+        let image = Native.image_put(mask_scene(600, 400), 600, 400)
+        for way in bent_ways() {
+            let e = Edit { masks: masked([Mask { line: painted(), ..Mask.new(.Brush) }]).masks, ..way.clone() }
+            let g = e.geometry(600, 400, false)
+            let (w, h) = g.fit(300)
+            let got = mask_picture(image, e, g, 1, w, h)
+            for y in 0..h / 7 { for x in 0..w / 7 {
+                let (px, py) = (x * 7 + 3, y * 7 + 3)
+                let (u, v) = g.to_photo((px.to_f64() + 0.5) / w.to_f64(), (py.to_f64() + 0.5) / h.to_f64())
+                assert off_by(got[(py * w + px).to_u64()], 255.0 * painted_at(u, v)) <= 5.0
+            } }
+        }
+        Native.image_drop(image)
+    }
+}
+
+test "painting on gives the same as painting it all at once, and a photo lets old ones go but none in use" {
+    provide { Native } {
+        let (image, other) = (Native.image_put(mask_scene(600, 400), 600, 400), Native.image_put(mask_scene(600, 400), 600, 400))
+        let g = Edit.new().geometry(600, 400, false)
+        let still = Mask { line: [0.8, 0.8, 0.1, 0.0], ..lit_mask(.Brush, 1.0) }
+        let line: Vec<f64> = []
+        for i in 0u64..60 {
+            for z in [0.1 + i.to_f64() * 0.012, 0.5 + 0.3 * std.f64.sin(i.to_f64() / 5.0), 0.04, (if i % 20 == 0 { 0.0 } else { GOES_ON }) + (if i >= 40 { ERASES } else { 0.0 })] { line.push(z) }
+            let e = masked([still.clone(), Mask { line: line.clone(), ..lit_mask(.Brush, 1.0) }])
+            lay_brushes(image, e)
+            if i % 10 != 9 { continue }
+            assert mask_picture(image, e, g, 2, 600, 400) == mask_picture(other, e, g, 2, 600, 400)
+            assert at600(mask_picture(image, e, g, 1, 600, 400), (480, 320)) == 255
+        }
+        // One that wasn't made ready does nothing.
+        let lost = masked([Mask { line: [0.3, 0.3, 0.2, 0.0], ..lit_mask(.Brush, 1.0) }])
+        assert shown_at(image, lost, 600, 400) == shown_at(image, Edit.new(), 600, 400)
+        for x in [image, other] { Native.image_drop(x) }
+    }
+}
+
+/// The edits whose drawing at several sizes and in parts is compared: each kind of mask at once.
+fn every_mask() -> Vec<Mask> {
+    [Mask { angle: 20.0, set: [-1.0, 20.0, 0.0, 0.0, 50.0, 0.0], ..Mask.new(.Linear) }, Mask { x: 0.3, y: 0.6, set: [0.8, 0.0, 0.0, 40.0, 0.0, 60.0], ..Mask.new(.Radial) }
+        Mask { color: [0.78, 0.16, 0.16], set: [0.5, 0.0, 0.0, 0.0, -60.0, -50.0], ..Mask.new(.Color) }, Mask { low: 60.0, set: [0.0, 0.0, -80.0, 0.0, 0.0, 30.0], ..Mask.new(.Light) }
+        Mask { line: painted(), set: [0.9, 0.0, 0.0, 0.0, 30.0, 0.0], ..Mask.new(.Brush) }]
+}
+
+test "parts, thumbnails and large pictures of an edit with masks are the same picture" {
+    provide { Native } {
+        let image = Native.image_put(mask_scene(600, 400), 600, 400)
+        for way in bent_ways() {
+            let e = Edit { masks: masked(every_mask()).masks, ..way.clone() }
+            e.set(SHADOWS, 20.0)
+            lay_brushes(image, e)
+            let g = e.geometry(600, 400, false)
+            let (w, h) = g.fit(1200)
+            let r = e.recipe(g, 0)
+            let whole = develop(image, r, e.curves(), w, h, Tile { w, h })
+            for p in [Tile { x: 0, y: 0, w: w / 3, h: h / 2 }, Tile { x: w / 3, y: h / 5, w: w / 4, h: h / 3 }, Tile { x: w / 2, y: h / 2, w: w - w / 2, h: h - h / 2 }] {
+                let some = develop(image, r, e.curves(), w, h, p)
+                let most = 0.0
+                for y in 0..p.h.to_u64() { for i in 0..p.w.to_u64() * 4 { most = std.f64.max(most, off_by(some[y * p.w.to_u64() * 4 + i], whole[((y + p.y.to_u64()) * w.to_u64() + p.x.to_u64()) * 4 + i].to_f64())) } }
+                assert most <= 1.0
+            }
+            // A quarter of the size: on average the same, as outlines differ.
+            let small = develop(image, r, e.curves(), w / 4, h / 4, Tile { w: w / 4, h: h / 4 })
+            let sum = 0.0
+            for y in 0..(h / 4).to_u64() { for x in 0..(w / 4).to_u64() { for c in 0u64..3 { sum += off_by(small[(y * (w / 4).to_u64() + x) * 4 + c], whole[((y * 4 + 2) * w.to_u64() + x * 4 + 2) * 4 + c].to_f64()) } } }
+            assert sum / (small.len() / 4 * 3).to_f64() < 2.0
+        }
+        Native.image_drop(image)
+    }
+}
+
+test "an export with masks is what Edit shows, across its strips, with glow and with a film" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(989, 0)
+        assert wait_for(run).total == 1
+        let t = read_film(std.sys.Fs.read("films/Portra 400.phosfilm")?)?.table.clone()
+        let film = Native.look_put(t.rgb, t.dims, t.n, t.range)
+        for k in 0u64..3 {
+            let e = Edit { vertical: 40.0, angle: 3.0, crop: Crop { x: 0.1, y: 0.05, w: 0.8, h: 0.9 }, masks: masked(every_mask()).masks, ..Edit.new() }
+            if k == 1 { e.set(BLOOM, 50.0) }
+            if k == 2 { e.look = .Some(Look { id: "1", name: "x" }) }
+            let r = e.recipe(e.geometry(600, 400, false), if k == 2 { film } else { 0 })
+            let (w, h) = (1920u32, 1440u32)
+            let image = Native.image_put(mask_scene(600, 400), 600, 400)
+            lay_brushes(image, e)
+            let want = develop(image, r, e.curves(), w, h, Tile { w, h })
+            assert want != develop(image, Edit { masks: [], ..e.clone() }.recipe(e.geometry(600, 400, false), if k == 2 { film } else { 0 }), e.curves(), w, h, Tile { w, h })
+            Native.export_save(run, image, r, e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("m$k"), FileFormat { kind: 1 })
+            assert wait_for(run).kind == EV_EXPORT_SAVED
+            let back = Native.image_file(std.bytes.of_str("$dir/m$k.png"), 4096, 0)
+            let got = develop(back, Edit.new().recipe(Edit.new().geometry(w, h, false), 0), Edit.new().curves(), w, h, Tile { w, h })
+            let most = 0.0
+            for i in 0..got.len() { most = std.f64.max(most, off_by(got[i], want[i].to_f64())) }
+            assert got.len() == want.len() && most <= if k == 2 { 2.0 } else { 1.0 }
+            Native.image_drop(back)
+            // In a frame it is the same picture, moved.
+            if k != 1 { continue }
+            let l = laid((w, h), Frame { on: true }, .Own, 16_384)
+            assert (l.pw, l.ph) == (w, h) && l.x > 0 && l.y > l.x
+            Native.export_finish(finish_for(l, Frame { on: true }, Stamp {}), [])
+            // Saving let go of the first.
+            let image = Native.image_put(mask_scene(600, 400), 600, 400)
+            lay_brushes(image, e)
+            Native.export_save(run, image, r, e.curves(), w, h, std.bytes.of_str(dir), std.bytes.of_str("framed"), FileFormat { kind: 1 })
+            Native.export_finish(Finish {}, [])
+            assert wait_for(run).kind == EV_EXPORT_SAVED
+            let framed = Native.image_file(std.bytes.of_str("$dir/framed.png"), 4096, 0)
+            let whole = develop(framed, Edit.new().recipe(Edit.new().geometry(l.w, l.h, false), 0), Edit.new().curves(), l.w, l.h, Tile { w: l.w, h: l.h })
+            assert whole.len() == l.w.to_u64() * l.h.to_u64() * 4 && whole[0] == 255 && whole[1] == 255 && whole[2] == 255
+            for y in 0..h.to_u64() {
+                let (from, to) = (y * w.to_u64() * 4, ((y + l.y.to_u64()) * l.w.to_u64() + l.x.to_u64()) * 4)
+                for i in 0..w.to_u64() * 4 { assert whole[to + i] == got[from + i] }
+            }
+            Native.image_drop(framed)
+        }
+        Native.look_drop(film)
+    }
+}
+
+priv fn at600(px: [u8], spot: (u64, u64)) -> u8 { px[spot.1 * 600 + spot.0] }
+
+test "color and brightness masks find what they were taken from, and no slider moves them" {
+    provide { Native } {
+        let image = Native.image_put(mask_scene(600, 400), 600, 400)
+        let (ball, sky, trees, sand) = ((300u64, 200u64), (100u64, 60u64), (60u64, 200u64), (100u64, 340u64))
+        let red = masked([Mask { color: [0.784, 0.157, 0.157], ..lit_mask(.Color, 1.0) }])
+        let g = red.geometry(600, 400, false)
+        let px = mask_picture(image, red, g, 1, 600, 400)
+        assert at600(px, ball) > 250 && at600(px, sky) < 5 && at600(px, trees) < 5 && at600(px, sand) < 60
+        let dark = masked([Mask { high: 35.0, feather: 10.0, ..lit_mask(.Light, 1.0) }])
+        let shade = mask_picture(image, dark, g, 1, 600, 400)
+        assert at600(shade, trees) > 250 && at600(shade, sky) < 5 && at600(shade, sand) < 5
+        let edited = dark.clone()
+        for ix in EXPOSURE..=SATURATION { edited.set(ix, setting_max(ix)) }
+        assert mask_picture(image, edited, g, 1, 600, 400) == shade
+        Native.image_drop(image)
+    }
+}
+
+test "a depth mask does nothing until the map is there, then acts on its distances, also in an export" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, Native } {
+        let _ = Native.init()
+        let image = Native.image_put(field_scene(480, 360), 480, 360)
+        let plain = draw_at(image, Edit.new(), 480, 360)
+        let g = Edit.new().geometry(480, 360, false)
+        let far = masked([Mask { near: 80.0, ..lit_mask(.Depth, -1.0) }])
+        for inverted in [false, true] {
+            far.masks[0].inverted = inverted
+            assert draw_at(image, far, 480, 360) == plain && mask_picture(image, far, g, 1, 48, 36).is_empty()
+        }
+        assert distance_picture(image, far, g, 48, 36).is_empty()
+        // A mask without limits doesn't wait for it.
+        assert draw_at(image, masked([lit_mask(.Linear, -1.0)]), 480, 360) != plain
+        assert Native.depth_want(image, 1) != DEPTH_NONE && wait_event(EV_DEPTH).status == 1
+        let away = distance_picture(image, far, g, 48, 36)
+        assert away[35 * 48 + 24] < 60 && away[3 * 48 + 24] > 200
+        far.masks[0].inverted = false
+        let dark = draw_at(image, far, 480, 360)
+        assert change(plain, dark, 480, 0, 100) < -40.0 && std.f64.abs(change(plain, dark, 480, 330, 360)) < 2.0
+        far.masks[0].inverted = true
+        let front = draw_at(image, far, 480, 360)
+        assert std.f64.abs(change(plain, front, 480, 0, 100)) < 2.0 && change(plain, front, 480, 330, 360) < -20.0
+        // Limits on another kind.
+        let limited = masked([Mask { near: 80.0, y: 2.0, ..lit_mask(.Linear, -1.0) }])
+        let top = draw_at(image, limited, 480, 360)
+        assert change(plain, top, 480, 0, 100) < -40.0 && std.f64.abs(change(plain, top, 480, 330, 360)) < 2.0
+        // An export makes its own map.
+        let tmp = std.r#test.TempDir.with_prefix("phos")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let run = Native.export_open(989, 0)
+        assert wait_for(run).total == 1
+        Native.export_save(run, Native.image_put(field_scene(480, 360), 480, 360), limited.recipe(g, 0), limited.curves(), 480, 360, std.bytes.of_str(dir), std.bytes.of_str("deep"), FileFormat { kind: 1 })
+        assert wait_for(run).kind == EV_EXPORT_SAVED
+        let back = Native.image_file(std.bytes.of_str("$dir/deep.png"), 4096, 0)
+        let got = develop(back, Edit.new().recipe(g, 0), Edit.new().curves(), 480, 360, Tile { w: 480, h: 360 })
+        let most = 0.0
+        for i in 0..got.len() { most = std.f64.max(most, off_by(got[i], top[i].to_f64())) }
+        assert most <= 1.0
+        for x in [image, back] { Native.image_drop(x) }
+    }
+}

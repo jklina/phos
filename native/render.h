@@ -21,6 +21,9 @@ SLSource *sl_image_source(uint32_t image, uint32_t *w, uint32_t *h);
 float *sl_source_part(SLSource *seen, CGRect part, uint32_t w, uint32_t h);
 uint32_t sl_patch_hold(const uint8_t *rgba, uint32_t w, uint32_t h, const float at[4]);
 
+// A finished picture of w by h RGBA pixels, which it frees.
+CGImageRef sl_picture(uint8_t *px, size_t w, size_t h) CF_RETURNS_RETAINED;
+
 // Draws a whole w by h picture on another thread, one at a time. The image may be dropped right after. done
 // gets NULL when it failed or stopped() said so, and flat YES when the depth light had to be left out.
 // light: also make stops, if the photo has any.

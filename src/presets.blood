@@ -80,7 +80,7 @@ pub fn Edit.applied(e: Edit, p: Preset, strength: f64) -> Edit {
     if p.folder.only_looks() { return out }
     // HDR belongs to what the photo has, not to a look.
     for ix in 0..SETTINGS { if ix != HDR { out.set(ix, if is_choice(ix) { p.edit.p[ix] } else { p.edit.p[ix] * s }) } }
-    out.curve = [CurvePoint { x: c.x, y: c.x + (c.y - c.x) * s } for c in p.edit.curve]
+    for k in 0..CURVES.len() { out.set_line(k, [CurvePoint { x: c.x, y: c.x + (c.y - c.x) * s } for c in p.edit.line(k)]) }
     out.preset = p.name.clone()
     out.strength = strength
     out
@@ -130,6 +130,9 @@ pub enum PresetMsg {
     AllOrOne
     Rename { id: u32 }
     Delete { id: u32 }
+    /// Saves one as a file, or all of the user's own.
+    Export { id: u32 }
+    ExportAll
 }
 
 pub fn State.preset_ix(s: State, id: u32) -> Option<u64> {
@@ -291,6 +294,14 @@ pub fn State.on_preset(mut s: State, m: PresetMsg, mut cmds: ui.Cmds<Msg>) {
             s.album_name = s.presets[ix].name.clone()
         }
         .Delete { id } => s.delete_preset(id)
+        .Export { id } => {
+            s.menu = .None
+            if s.preset_ix(id) is .Some(ix) && s.presets[ix].can_leave() { s.todo.push(.ExportPresets { ids: [id] }) }
+        }
+        .ExportAll => {
+            let ids: Vec<u32> = [p.id for p in s.presets if p.can_leave()]
+            if !ids.is_empty() { s.todo.push(.ExportPresets { ids }) }
+        }
     }
 }
 
@@ -318,7 +329,7 @@ priv fn State.name_is_good(mut s: State, name: str, fold: str, id: u32) -> bool 
 pub fn State.create_preset(mut s: State, move name: str, move fold: str, mut cmds: ui.Cmds<Msg>) {
     if !s.name_is_good(name, fold, 0) { return }
     let id = s.next_preset()
-    let edit = Edit { preset: "", strength: 100.0, ..Edit.new().with_looks(s.desk.edit) }
+    let edit = s.desk.edit.as_preset()
     s.todo.push(.SavePreset { id, name: name.clone(), kind: 0, text: edit.to_text(), look: 0, table: .None })
     s.say("Saved $name", mut cmds)
     s.presets.push(Preset { id, name: move name, fold: move fold, edit: move edit })
@@ -426,7 +437,8 @@ pub fn add_error(how: u32) -> str {
 
 pub fn State.refuse_file(mut s: State, name: str, why: str) { s.intake.results.push(Outcome { name: name.clone(), error: why.clone() }) }
 
-/// Adds an imported preset, or a look when there is a table. A name in use gets a number.
+/// Adds an imported preset, or a look when there is a table. With a table and a look in `edit`, the table is that look's
+/// and it stays a preset. A name in use gets a number.
 pub fn State.add_import(mut s: State, wanted: str, fold: str, move edit: Edit, move left_out: Vec<str>, move table: Option<Table>) {
     let name = wanted.clone()
     let folded = fold.clone()
@@ -442,8 +454,10 @@ pub fn State.add_import(mut s: State, wanted: str, fold: str, move edit: Edit, m
     if table is .Some(t) {
         s.last_look += 1
         look = s.last_look
-        folder = if t.dims == FILM { .Stocks } else { .Looks }
-        edit.look = .Some(Look { id: "$look", name: name.clone() })
+        if edit.look is .Some(l) { edit.look = .Some(Look { id: "$look", name: l.name.clone(), amount: l.amount }) } else {
+            folder = if t.dims == FILM { .Stocks } else { .Looks }
+            edit.look = .Some(Look { id: "$look", name: name.clone() })
+        }
     }
     s.todo.push(.SavePreset { id, name: name.clone(), kind: folder.kind(), text: edit.to_text(), look, table: move table })
     s.intake.added.push(id)

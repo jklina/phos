@@ -294,10 +294,15 @@ priv fn recall_prefs(mut s: State, mut st: Store) needs { std.sys.Fs } fails { b
     s.sight.off = st.pref("search")? == "paused"
     s.quick = st.pref("repair")? == "quick"
     s.update.off = st.pref("updates")? == "off"
+    s.pasting = groups_from(st.pref("paste")?)
     s.target = std.num.clamp(size.to_f32(), THUMB_MIN, THUMB_TOP)
     s.sort = match st.pref("sort")? { "oldest" => .Oldest, "rating" => .Rating, "name" => .Name, _ => .Newest }
     s.out.dir = st.pref("export_dir")?
     s.out.hdr = st.pref("export_hdr")? != "off"
+    s.out.copyright = st.pref("export_copyright")?
+    s.out.frame = frame_from(st.pref("export_frame")?)
+    s.out.own = hue_from(s.out.frame.own)
+    s.out.stamp = stamp_from(st.pref("export_mark")?, st.pref("export_mark_text")?, st.pref("export_mark_file")?)
     let w = std.num.parse_u32(st.pref("window_w")?) ?? WINDOW_W.to_u32()
     let h = std.num.parse_u32(st.pref("window_h")?) ?? WINDOW_H.to_u32()
     s.win = ui.Size { w: std.num.max(w.to_f32(), WINDOW_MIN_W), h: std.num.max(h.to_f32(), WINDOW_MIN_H) }
@@ -375,9 +380,15 @@ priv fn write(mut st: Store, s: State, t: Todo) needs { Native, std.sys.Fs } fai
             st.set_pref("sort", match s.sort { .Newest => "newest", .Oldest => "oldest", .Rating => "rating", .Name => "name" })?
             st.set_pref("export_dir", s.out.dir)?
             st.set_pref("export_hdr", if s.out.hdr { "" } else { "off" })?
+            st.set_pref("export_copyright", s.out.copyright)?
+            st.set_pref("export_frame", s.out.frame.to_text())?
+            st.set_pref("export_mark", s.out.stamp.to_text())?
+            st.set_pref("export_mark_text", s.out.stamp.text)?
+            st.set_pref("export_mark_file", s.out.stamp.file)?
             st.set_pref("search", if s.sight.off { "paused" } else { "" })?
             st.set_pref("repair", if s.quick { "quick" } else { "" })?
             st.set_pref("updates", if s.update.off { "off" } else { "" })?
+            st.set_pref("paste", groups_text(s.pasting))?
             st.set_pref("ai", if s.ai { "on" } else { "off" })?
             st.set_pref("window_w", "${s.win.w.to_u32()}")?
             st.set_pref("window_h", "${s.win.h.to_u32()}")?
@@ -540,7 +551,7 @@ priv fn take_names(mut s: State, mut d: Disk, all: bool, mut waiting: Vec<SavedN
 }
 
 /// Reads the next file to import.
-priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
+fn import_next(mut s: State) needs { Native, std.sys.Fs } {
     let .Some(path) = try { .Some(s.intake.waiting.pop()?) } catch { std.NotFound { .. } => .None } else { return }
     let (name, ext) = file_parts(path)
     let shown = path_name(path)
@@ -548,12 +559,12 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
         s.refuse_file(shown, "This is Lightroom’s older preset format. Open it in Lightroom and export it as .xmp first.")
         return
     }
-    if ext != "cube" && ext != "xmp" && ext != "phosfilm" {
+    if ext != "cube" && ext != "xmp" && ext != "phosfilm" && ext != PRESET_ENDING {
         match Native.file_kind(std.bytes.of_str(path).view_of()) {
             1 => Native.add_photo(std.bytes.of_str(path).view_of(), s.photo_dropped(path))
             2 => s.refuse_file(shown, "Phos doesn’t show videos, so it doesn’t add them either.")
             3 => s.refuse_file(shown, "Folders can’t be added. Open it and drag the photos in it.")
-            _ => s.refuse_file(shown, "Only photos, and .cube, .xmp and .phosfilm files, can be imported.")
+            _ => s.refuse_file(shown, "Only photos, and .cube, .xmp, .phosfilm and .phospreset files, can be imported.")
         }
         return
     }
@@ -569,6 +580,12 @@ priv fn import_next(mut s: State) needs { Native, std.sys.Fs } {
             let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
             let folded = fold(title)
             s.add_import(title, folded, Edit.new(), [], .Some(got.table.clone()))
+        } else if ext == PRESET_ENDING {
+            let got = read_preset(file)?
+            let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
+            let folded = fold(title)
+            let film = fold(got.film)
+            s.add_preset_file(got, title, folded, film)?
         } else {
             let got = read_xmp(file)?
             let title = if got.name.is_empty() { name.clone() } else { got.name.clone() }
@@ -587,7 +604,7 @@ priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
         let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
             title: .Some("Import films, LUTs and presets"), prompt: .Some("Import"), allows_multiple: true
             // The older format is listed so that choosing one can explain what to do.
-            allowed_extensions: ["cube", "xmp", "phosfilm", "lrtemplate"]
+            allowed_extensions: ["cube", "xmp", "phosfilm", PRESET_ENDING, "lrtemplate"]
         })?
         if got is .Some(paths) { s.take_files(paths) }
     } catch { e => {
@@ -596,6 +613,71 @@ priv fn choose_files(mut s: State) needs { Native, ui.desktop.Host } {
     } }
 }
 
+/// Asks where to save presets as files: a save panel for one, a folder for several.
+priv fn export_presets(mut s: State, mut d: Disk, ids: [u32]) needs { Native, ui.desktop.Host, std.sys.Fs } {
+    if ids.is_empty() { return }
+    try {
+        if ids.len() == 1 {
+            let .Some(ix) = s.preset_ix(ids[0]) else { return }
+            let got = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+                title: .Some("Export preset"), prompt: .Some("Export")
+                default_name: .Some("${preset_file_name(s.presets[ix].name)}.$PRESET_ENDING"), allowed_extensions: [PRESET_ENDING]
+            })?
+            if got is .Some(path) { save_presets(mut s, mut d, ids, path) }
+        } else {
+            let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+                title: .Some("Choose a folder for ${ids.len()} presets"), prompt: .Some("Export")
+                can_choose_files: false, can_choose_directories: true
+            })?
+            if got is .Some(paths) && !paths.is_empty() { save_presets(mut s, mut d, ids, paths[0]) }
+        }
+    } catch { e => {
+        log("save dialog: $e")
+        s.to_say = "The dialog for choosing a folder couldn’t be opened. Nothing was exported."
+    } }
+}
+
+/// Saves one preset at `path`, or several in the folder `path`, where a name in use gets a number.
+fn save_presets(mut s: State, mut d: Disk, ids: [u32], path: str) needs { Native, std.sys.Fs } {
+    let snags: Vec<Snag> = []
+    let done: u64 = 0
+    let luts: u64 = 0
+    let last = ""
+    for id in ids {
+        let .Some(ix) = s.preset_ix(id) else { continue }
+        let name = s.presets[ix].name.clone()
+        last = name.clone()
+        let table: Option<Table> = .None
+        if s.presets[ix].edit.look is .Some(l) && stock_of(l.id) is .None {
+            d.with { mut st => try { table = st.look(std.num.parse_u32(l.id) ?? 0)? } catch { why => log("look: $why") } }
+        }
+        let file = preset_file(s.presets[ix], table)
+        if !file.error.is_empty() {
+            snags.push(Snag { name, error: file.error.clone() })
+            continue
+        }
+        try {
+            let to = path.clone()
+            if ids.len() > 1 {
+                let stem = preset_file_name(name)
+                to = "$path/$stem.$PRESET_ENDING"
+                let n: u64 = 2
+                while std.sys.Fs.exists(to)? {
+                    to = "$path/$stem $n.$PRESET_ENDING"
+                    n += 1
+                }
+            }
+            std.sys.Fs.write(to, std.bytes.of_str(file.text))?
+            done += 1
+            if file.lut { luts += 1 }
+            if !file.note.is_empty() { snags.push(Snag { name, note: file.note.clone() }) }
+        } catch { e => {
+            log("preset file: $e")
+            snags.push(Snag { name, error: "The file couldn’t be saved there." })
+        } }
+    }
+    s.presets_left(ids.len(), done, luts, last, snags)
+}
 
 /// Asks where to export to: a save panel for one photo, a folder for several.
 priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs } {
@@ -628,26 +710,43 @@ priv fn choose_folder(mut s: State) needs { Native, ui.desktop.Host, std.sys.Fs 
     } }
 }
 
+/// Asks for the picture of a watermark. Only its path is kept; `native/marks.m` reads it.
+priv fn choose_stamp(mut s: State) needs { Native, ui.desktop.Host } {
+    try {
+        let got = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title: .Some("Choose a picture for the watermark"), prompt: .Some("Choose")
+            allowed_extensions: ["png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "webp", "gif"]
+        })?
+        if got is .Some(paths) && !paths.is_empty() { s.stamp_chosen(paths[0].clone()) }
+    } catch { e => {
+        log("open dialog: $e")
+        s.to_say = "The dialog for choosing a picture couldn’t be opened."
+    } }
+}
+
 /// Hands the loaded photo over to be drawn and saved, with its edit as it is now.
-priv fn export_save(mut s: State, mut d: Disk, mut l: Looks, image: u32, w: u32, h: u32) needs { Native, std.sys.Fs } {
+priv fn export_save(mut s: State, mut d: Disk, mut looks: Looks, image: u32, w: u32, h: u32) needs { Native, std.sys.Fs } {
     let edit = s.edit_of(s.out.keys[s.out.at])
     let g = edit.geometry(w, h, false)
-    let (pw, ph) = s.out.fitted(g)
-    let look = l.ready(mut d, image, edit, false)
+    let l = s.out.laid(g.pixels(most_pixels(s.out.format)))
+    let look = looks.ready(mut d, image, edit, false)
     if look == 0 && edit.look is .Some(_) { s.out.note = "Its look is missing, so it was left out." }
     let stem = if s.out.stem.is_empty() { stem_of(s.out.name) } else { s.out.stem.clone() }
-    Native.export_save(s.out.run, image, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), pw, ph,
+    Native.export_about(std.bytes.of_str(s.out.copyright), if s.out.place { 1 } else { 0 })
+    Native.export_finish(s.out.finish(l), std.bytes.of_str(s.out.stamp.what()))
+    Native.export_save(s.out.run, image, edit.recipe(g, look), edit.curves(), l.pw, l.ph,
         std.bytes.of_str(s.out.dir), std.bytes.of_str(stem), s.out.file_format())
 }
 
 /// Has the files made that the export dialog shows.
-priv fn proof_make(mut s: State, mut d: Disk, mut l: Looks) needs { Native, std.sys.Fs } {
+priv fn proof_make(mut s: State, mut d: Disk, mut looks: Looks) needs { Native, std.sys.Fs } {
     let p = s.out.proof.image
     if p == 0 { return }
     let (g, edit) = s.proof_geometry()
-    let (w, h) = s.out.fitted(g)
-    let look = l.ready(mut d, p, edit, false)
-    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), curve_table(edit.curve, CURVE_STEPS), w, h, s.out.file_format())
+    let l = s.out.laid(g.pixels(most_pixels(s.out.format)))
+    let look = looks.ready(mut d, p, edit, false)
+    Native.export_finish(s.out.finish(l), std.bytes.of_str(s.out.stamp.what()))
+    Native.export_try(s.out.proof.run, s.out.proof.turn, p, edit.recipe(g, look), edit.curves(), l.pw, l.ph, s.out.file_format())
 }
 
 priv fn app_path() -> str needs { Native } {
@@ -875,6 +974,8 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
             .DeleteEvent { keys } => Native.delete_photos(keys)
             .ChooseFiles => choose_files(mut s)
             .ChooseFolder => choose_folder(mut s)
+            .ChooseStamp => choose_stamp(mut s)
+            .ExportPresets { ids } => export_presets(mut s, mut d, ids)
             .ExportOpen { key } => {
                 s.out.name = photo_name(key)
                 s.out.run = Native.export_open(key, 1)
@@ -919,6 +1020,18 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
                 d.save(mut s, t.clone())
             }
             .DropImage { image } => Native.image_drop(image)
+            .Measure { of, x, y } => {
+                let (w, h, part) = s.spot_part(x, y)
+                let ev: f64 = 0.0
+                let edit = s.desk.edit.before_mixer()
+                if of is .Neutral {
+                    // Once to see how dark it is, then so that it uses the 8 bits.
+                    ev = closer_ev(l.measured(mut d, s, s.desk.edit.before_balance(MEASURE_EV), w, h, part))
+                    edit = s.desk.edit.before_balance(ev)
+                }
+                s.spot_found(of, l.measured(mut d, s, edit, w, h, part), ev)
+            }
+            .TakeSpot { mask, x, y } => take_spot(mut s, mask, x, y)
             _ => d.save(mut s, t.clone())
         }
     }
@@ -928,7 +1041,7 @@ priv fn carry_out(mut s: State, mut d: Disk, mut l: Looks, mut words: Option<Wor
 priv struct LookSlot { id: str, handle: u32, bytes: u64, turn: u64 }
 @derive(Copy)
 priv struct PatchSlot { id: u32, handle: u32, bytes: u64, turn: u64 }
-struct Looks { slots: Vec<LookSlot> = [], patches: Vec<PatchSlot> = [], turn: u64 = 0 }
+struct Looks { slots: Vec<LookSlot> = [], patches: Vec<PatchSlot> = [], turn: u64 = 0, laid_on: u32 = 0, laid: Vec<Mask> = [] }
 
 priv const LOOK_BYTES_MAX: u64 = 256_000_000
 
@@ -1017,11 +1130,25 @@ fn Looks.mend(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) needs 
     }
 }
 
-/// Gets everything there for drawing `e` on `image`: its repairs, and the table of its look, which it returns.
+/// Gets everything there for drawing `e` on `image`: its repairs, what is painted for its masks, and the table of its look, which it returns.
 fn Looks.ready(mut l: Looks, mut d: Disk, image: u32, e: Edit, keep: bool) -> u32 needs { Native, std.sys.Fs } {
+    // The open photo comes with every turn of the window's loop.
+    if !keep { lay_brushes(image, e) } else if l.laid_on != image || l.laid != e.masks {
+        lay_brushes(image, e)
+        l.laid_on = image
+        l.laid = e.masks.clone()
+    }
     // Without repairs the photo itself is drawn, whatever lies over it. Only its depth map has to match.
     if !e.repairs.is_empty() || (keep && e.wants_depth()) { l.mend(mut d, image, e, keep) }
     l.find(mut d, e)
+}
+
+/// Part of the open photo with `e`, to measure colors in. Empty when it can't be drawn.
+priv fn Looks.measured(mut l: Looks, mut d: Disk, s: State, e: Edit, w: u32, h: u32, part: Tile) -> Vec<u8> needs { Native, std.sys.Fs } {
+    let .Some(a) = s.asset(s.desk.key) else { return [] }
+    if s.desk.image == 0 { return [] }
+    let look = l.ready(mut d, s.desk.image, e, true)
+    develop(s.desk.image, e.recipe(e.geometry(a.w, a.h, false), look), e.curves(), w, h, part)
 }
 
 /// The three pictures of the Edit screen, and what each last showed.
@@ -1043,8 +1170,10 @@ priv fn paint(mut r: ui.app.Runner<ui.app.Main, Msg>, slot: ui.ExternalSlot, n: 
         if h.depth && !shot.depth && h.image != shot.image && h.edit == shot.edit && Native.depth_want(shot.image, 1) != DEPTH_NONE { return false }
     }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
-    let table = curve_table(shot.edit.curve, CURVE_STEPS)
-    let surface = Native.render_surface(n, shot.image, shot.edit.recipe(g, look), table, shot.w, shot.h, shot.part)
+    let table = shot.edit.curves()
+    let recipe = shot.edit.recipe(g, look)
+    recipe.show_mask(shot.edit, shot.mask)
+    let surface = Native.render_surface(n, shot.image, recipe, table, shot.w, shot.h, shot.part, if shot.mask != 0 { 2 } else if shot.marks { 1 } else { 0 })
     if surface == 0 { return true }
     let bound = false
     let _ = r.with_window(ui.app.MAIN) { mut w => bound = w.bind_external(slot, ui.ExternalSource.Surface, surface, false) }
@@ -1062,7 +1191,7 @@ priv struct Glow { shot: Shot, room: f32, x: f32, y: f32, w: f32, h: f32 }
 /// Lays the light above white over the photo, which Blood can't draw. It lies over everything, so it is only there while
 /// nothing but the lamp's and rays' handles is drawn on the photo. True when it has to be tried again.
 priv fn paint_glow(host: u64, s: State, want: Option<Shot>, mut have: Option<Glow>, a: Asset, look: u32) -> bool needs { Native } {
-    let free = s.screen is .Edit && s.desk.hdr && !s.cropping() && !s.desk.mending && !s.comparing() && s.dialog is .None && s.menu is .None && !s.intake.over
+    let free = s.hands_free() && s.desk.hdr && !s.comparing() && !s.marking() && s.mask_shown() == 0 && s.dialog is .None && s.menu is .None && !s.intake.over
     let room = if free { Native.glow_room(host) } else { 0.0 }
     let show: Option<Shot> = if want is .Some(x) && room > 0.0 && x.edit.p[HDR] != 0.0 { .Some(x.clone()) } else { .None }
     let .Some(shot) = show else {
@@ -1075,7 +1204,7 @@ priv fn paint_glow(host: u64, s: State, want: Option<Shot>, mut have: Option<Glo
     let now = Glow { shot: shot.clone(), room, x: (s.film_w() - see.w) / 2.0, y: TOP_H + (at.h - see.h) / 2.0, w: see.w, h: see.h }
     if have is .Some(h) && h == now { return false }
     let g = shot.edit.geometry(a.w, a.h, shot.whole)
-    if Native.glow(host, shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), shot.w, shot.h, shot.part, room, now.x, now.y, now.w, now.h) == 0 { return true }
+    if Native.glow(host, shot.image, shot.edit.recipe(g, look), shot.edit.curves(), shot.w, shot.h, shot.part, room, now.x, now.y, now.w, now.h) == 0 { return true }
     have = .Some(move now)
     false
 }
@@ -1094,7 +1223,7 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     let look = if shot is .Some(x) { l.ready(mut d, x.image, x.edit, true) } else { 0 }
     if shot is .Some(x) {
         // Opening the section already asks for the map, so the first drag finds it there.
-        let wants = x.edit.wants_depth()
+        let wants = x.edit.wants_depth() || s.mask_waits()
         if wants || (s.screen is .Edit && (s.desk.folds[6] || s.desk.folds[7] || s.desk.folds[8] || s.desk.folds[9])) {
             let is = Native.depth_want(x.image, 1)
             let at: [f32; 2] = [0.0; 2]
@@ -1130,11 +1259,14 @@ priv fn paint_edit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut e: 
     if e.counted is .Some(c) && c.0 == now.image && c.1 == now.edit && c.2 == now.depth { return }
     let g = now.edit.geometry(a.w, a.h, false)
     let (w, h) = g.fit(220)
-    let table = curve_table(now.edit.curve, CURVE_STEPS)
+    let table = now.edit.curves()
     let small = develop(now.image, now.edit.recipe(g, look), table, w, h, Tile { x: 0, y: 0, w, h })
     let hw = (s.panel_w() * 2.0).to_u64()
     let hh = (HIST_H * 2.0).to_u64()
     let picture = histogram(small, hw, hh)
+    let (dark, light) = clipped(small)
+    s.desk.clip_dark = dark
+    s.desk.clip_light = light
     let ok = false
     let _ = r.with_window(ui.app.MAIN) { mut w => ok = w.upload_external(e.histogram, picture, hw, hh, .Rgba8) }
     if ok { s.desk.histogram = ui.ImageId.external(e.histogram) }
@@ -1202,7 +1334,7 @@ priv fn paint_tiles(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut sl
         }
         let look = l.ready(mut d, shot.image, shot.edit, true)
         let g = shot.edit.geometry(a.w, a.h, false)
-        let px = develop(shot.image, shot.edit.recipe(g, look), curve_table(shot.edit.curve, CURVE_STEPS), w, h, shot.part)
+        let px = develop(shot.image, shot.edit.recipe(g, look), shot.edit.curves(), w, h, shot.part)
         let ok = false
         if !px.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut win => ok = win.upload_external(slots[at].slot, px, w.to_u64(), h.to_u64(), .Rgba8) } }
         if ok { s.shelf.tiles.insert(id, ui.ImageId.external(slots[at].slot)) }
@@ -1261,7 +1393,7 @@ priv fn draw_thumb(s: State, mut l: Looks, mut d: Disk, key: u32, image: u32, w:
     let k = std.num.max(w, h).to_f64() / std.num.max(std.num.max(a.w, a.h), 1).to_f64()
     let long = std.f64.clamp(std.f64.ceil(std.f64.max(g.w, g.h) * k), 1.0, 2048.0).to_u32()
     let (tw, th) = g.fit(long)
-    let table = curve_table(e.edit.curve, CURVE_STEPS)
+    let table = e.edit.curves()
     let look = l.ready(mut d, image, e.edit, false)
     let out = develop(image, e.edit.recipe(g, look), table, tw, th, Tile { x: 0, y: 0, w: tw, h: th })
     if out.is_empty() { .None } else { .Some((out, tw, th)) }
@@ -1342,7 +1474,11 @@ priv fn drain(mut s: State, mut d: Disk, mut waiting: Vec<SavedName>, mut chosen
         if ev.kind == EV_UPDATE { s.update_event(ev, if ev.status == UP_INFO { update_text(2) } else { "" }) }
         if ev.kind == EV_REPAIRING { s.repairing(ev.status, ev.count.to_u32(), ev.total.to_u32()) }
         if ev.kind == EV_PEEK { link.peeked(ev) }
-        if ev.kind == EV_INFO {
+        if ev.kind == EV_INFO && ev.count == 1 {
+            let buf = Vec.filled<u8>(4096, 0)
+            let n = Native.info_text(2, mut buf)
+            s.facts = read_facts(text_of(buf, n))
+        } else if ev.kind == EV_INFO {
             let buf = Vec.filled<u8>(1024, 0)
             let n = Native.info_text(0, mut buf)
             s.info_name = text_of(buf, n)
@@ -1374,6 +1510,7 @@ priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut l: Look
         let got = Native.thumb_take(mut px)
         if got < bytes || !s.pool.expects(head.key) { continue }
         let made: Option<(Vec<u8>, u32, u32)> = if s.is_edited(head.key) { edited_thumb(s, mut l, mut d, mut late, head, px[0..bytes]) } else { .None }
+        if s.needs_colors(head.key) { s.out.colors.insert(head.key, if made is .Some(m) { colors_of(m.0, m.1, m.2, m.1.to_u64() * 4) } else { colors_of(px[0..bytes], head.w, head.h, head.w.to_u64() * 4) }) }
         let _ = r.with_window(ui.app.MAIN) { mut w =>
             let size = bytes
             let image = if made is .Some(m) {
@@ -1492,7 +1629,9 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
     let .Some(six) = ui.ExternalSlot.new(6) else { return 4 }
     let .Some(seven) = ui.ExternalSlot.new(7) else { return 4 }
     let proofs = Proofs { slots: [five, six, seven] }
-    for n in 8u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
+    let .Some(eight) = ui.ExternalSlot.new(8) else { return 4 }
+    let mask_tiles = MaskTiles { slot: eight }
+    for n in 9u32..ui.MAX_EXTERNAL { if ui.ExternalSlot.new(n) is .Some(slot) { tiles.push(TileSlot { slot }) } }
     let looks = Looks {}
     let words: Option<Words> = .None
     let fresh = Fresh {}
@@ -1644,6 +1783,7 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
         }
         paint_sun(mut r, mut s, mut sun, win.scale, still)
         paint_edit(mut r, mut s, mut easel, mut looks, mut d, win.scale)
+        paint_masks(mut r, mut s, mut mask_tiles, win.scale)
         paint_proof(mut r, mut s, mut proofs)
         if paint_tiles(mut r, mut s, mut tiles, mut looks, mut d, win.scale) { r.wake_now() }
         if redraw_late(mut r, mut s, mut looks, mut d, mut late, mut deep) { r.wake_now() }
@@ -1660,6 +1800,8 @@ priv fn run() -> u8 needs { Native, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.
             if settled == 100 && scene.starts_with("camera") { stage_camera(mut s, scene) }
             if settled == 300 && scene == "camerawiped" { let _ = r.send(mut s, ui.app.MAIN, .Camera { do: .Delete }, on) }
             if settled == 200 && scene.starts_with("editrepair") { stage_repair(mut s, scene) }
+            if settled == 200 && scene.starts_with("editspot") { stage_spot(mut s, scene) }
+            if settled == 200 && scene.starts_with("editmask") { stage_masks(mut s, scene) }
             if scene == "updateall" {
                 stage_update(mut s)
                 // Done when there is nothing newer, or something is wrong.

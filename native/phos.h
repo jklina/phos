@@ -8,7 +8,7 @@ enum {
     SL_EV_ACCESS = 1,    // status: the new access
     SL_EV_READING = 2,   // count of total photos read; status: albums
     SL_EV_LIBRARY = 3,   // a new snapshot is ready: sl_library_copy, sl_album_*
-    SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date
+    SL_EV_INFO = 4,      // status: key; sl_info_text has its name and date, or a moment later, with count 1, its facts
     SL_EV_NAMES = 5,     // count: names read; status 1 when all are, and sl_names_order works
     SL_EV_THUMBS = 6,    // sl_thumb_next has something
     SL_EV_PHOTO = 7,     // status: key; count: the image, yours to drop; total 1: a sharper one follows
@@ -46,7 +46,7 @@ enum { SL_ADD_DONE = 0, SL_ADD_NO_PHOTO = 1, SL_ADD_NO_SPACE = 2, SL_ADD_NO_ACCE
 // Access, in PHAuthorizationStatus order.
 enum { SL_NOT_DETERMINED = 0, SL_RESTRICTED = 1, SL_DENIED = 2, SL_AUTHORIZED = 3, SL_LIMITED = 4 };
 
-enum { SL_NO_PHOTO = 1, SL_NO_ORIGINAL = 2, SL_NO_PICTURE = 3, SL_NO_SPACE = 4, SL_NO_PERMISSION = 5, SL_NO_FOLDER = 6, SL_NO_WRITE = 7 };
+enum { SL_NO_PHOTO = 1, SL_NO_ORIGINAL = 2, SL_NO_PICTURE = 3, SL_NO_SPACE = 4, SL_NO_PERMISSION = 5, SL_NO_FOLDER = 6, SL_NO_WRITE = 7, SL_NO_MARK = 8 };
 
 typedef struct { uint32_t kind, status; uint64_t count, total; } sl_event;
 
@@ -74,7 +74,10 @@ uint32_t sl_album_get(uint32_t ix, sl_album *out, uint8_t *title, uint64_t cap);
 uint64_t sl_album_lid(uint32_t ix, uint8_t *out, uint64_t cap);  // what Photos calls it, for good
 uint64_t sl_album_keys(uint32_t ix, uint32_t *out, uint64_t cap);
 void     sl_info_request(uint32_t key);
-uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken
+uint64_t sl_info_text(uint32_t which, uint8_t *out, uint64_t cap);  // 0 name, 1 date taken, 2 facts, as sl_file_facts
+// What a photo's file says about the camera, for src/facts.blood, and for tests also its date, copyright and place: a line
+// each, such as "iso 100". In the library, "cloud" when the file is only in iCloud: nothing is downloaded for this.
+uint64_t sl_file_facts(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap);
 uint32_t sl_key_of(const uint8_t *id, uint64_t len);        // 0 when Photos hasn't shown this photo
 uint64_t sl_id_of(uint32_t key, uint8_t *out, uint64_t cap);   // its localIdentifier
 uint64_t sl_photo_name(uint32_t key, uint8_t *out, uint64_t cap);   // its original filename
@@ -141,12 +144,26 @@ uint32_t sl_text_take(uint32_t ask, float *out, uint64_t cap);  // 0 when it cou
 // Preview, thumbnails, preset tiles and export all go through the same shader.
 // Images and looks are numbers, 1 and up; 0 means it failed.
 
+// One mask as the shader reads it: MaskArgs in src/masks.blood, which says what the numbers mean.
+enum { SL_MASKS = 8 };
+typedef struct {
+    uint32_t kind, inverted, deep;   // deep 1: it needs the depth map, and does nothing without one
+    float at[2], turn[2], size[2], feather;
+    float near, far, soft;           // distances, 0 for the nearest
+    float color[3], reach, low, high;
+    float set[6];                    // exposure, contrast, highlights, shadows, temperature, saturation
+    uint32_t brush[2];               // what was painted, as sl_image_brush was told to call it
+} sl_mask;
+
 typedef struct {
     float geo[6];        // output 0-1 to photo 0-1: x column, y column, origin
-    float v[68];         // the settings in edit.blood's order, over 100 except exposure and hues
+    float lean[2];       // perspective: all that divided by 1 + lean[0] * x + lean[1] * y
+    float v[79];         // the settings in edit.blood's order, over 100 except exposure and hues
     float look_amount;
     uint32_t look;       // 0 for none
     uint32_t mended;     // 1: with the patches of sl_image_mend
+    uint32_t mask_n, mask_shown;  // mask_shown: 1 and up for the one whose area is asked for, 0 for none
+    sl_mask masks[SL_MASKS];
 } sl_recipe;
 typedef struct { uint32_t x, y, w, h; } sl_part;
 
@@ -178,13 +195,24 @@ uint32_t sl_light(uint32_t image, float *out, uint64_t cap);
 // drawn without them, and get others later, which takes twice the memory.
 uint32_t sl_image_mend(uint32_t image, const uint32_t *patches, uint64_t n, uint32_t keep);
 uint32_t sl_patch_put(const uint8_t *data, uint64_t len);    // from sl_repair_take; 0 when it is damaged
-// Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps.
+// Makes what was painted for a mask, for drawing masks that name it; the same again costs nothing. line: for each spot x and y on
+// the photo (0-1), the radius (1 is the long edge), and 0 when a stroke starts there or 1 when it goes on, plus 2 to erase.
+// feather: 0-1, how much of the radius is soft. A photo keeps the last SL_BRUSHES.
+enum { SL_BRUSHES = 24 };
+uint32_t sl_image_brush(uint32_t image, uint32_t name, uint32_t name2, const float *line, uint64_t len, float feather);
+// Draws one part of a w by h picture into out as RGBA; 1 when it worked. curve: 1024 steps each for red, green and blue.
 uint32_t sl_render_pixels(uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                           uint32_t w, uint32_t h, const sl_part *part, uint8_t *out, uint64_t cap);
+// What masks go by, in the place of the picture: where the shown one acts, white on black; how far off everything is, black for
+// the nearest; or the photo's colors before any editing. 0 when that takes a depth map that isn't there.
+enum { SL_MASK_AREA = 0, SL_MASK_DISTANCE = 1, SL_MASK_COLOR = 2 };
+uint32_t sl_mask_pixels(uint32_t image, const sl_recipe *r, uint32_t w, uint32_t h, const sl_part *part, uint32_t what, uint8_t *out, uint64_t cap);
 // The same into a surface the window can show: an IOSurfaceRef that stays valid until two renders
 // later in the same slot, or 0 when it failed or the window still uses all of them. slot: 0 or 1.
+// marks 1: with what is clipped in flat red and blue; 2: with what is outside the shown mask in gray. Nothing else can draw
+// those, so they stay in the window.
 uint64_t sl_render_surface(uint32_t slot, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
-                           uint32_t w, uint32_t h, const sl_part *part);
+                           uint32_t w, uint32_t h, const sl_part *part, uint32_t marks);
 // The first screen's eclipse, the same way. turn: 0-1, how far around its light is.
 uint64_t sl_eclipse(uint32_t w, uint32_t h, float turn);
 void     sl_surface_drop(uint32_t slot);   // frees a slot's surfaces; the eclipse has slot 2
@@ -209,14 +237,26 @@ void     sl_fill_stop(void);    // at once: gives up what it is doing, and frees
 // ---- export ----
 // One photo at a time: open it, then save it when it is ready. Files are only ever added.
 
-enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_FORMATS = 4, SL_PROOF_DRAWN = 4, SL_PROOF_DONE = 5, SL_PROOF_FAILED = 6 };
-// quality: 0-1, not for PNG. lossless: only for WebP and JPEG XL.
+enum { SL_JPEG = 0, SL_PNG = 1, SL_WEBP = 2, SL_JXL = 3, SL_HEIF = 4, SL_TIFF = 5, SL_FORMATS = 6,
+       SL_PROOF_DRAWN = 16, SL_PROOF_DONE = 17, SL_PROOF_FAILED = 18,
+       SL_PROOF_COLOR = 19 /* and the four after it */, SL_PROOF_MARK = 24, SL_PROOF_NO_MARK = 25 };
+enum { SL_MARK_GONE = 1, SL_MARK_LARGE = 2, SL_MARK_BROKEN = 3, SL_MARK_BLANK = 4 };  // what is wrong with a watermark's picture, or nothing of it can be seen
+// quality: 0-1, not for PNG and TIFF. lossless: only for WebP and JPEG XL.
 typedef struct { uint32_t kind, lossless; float quality; uint32_t hdr; } sl_format;  // hdr 1: with what is brighter than white, in a JPEG
 
 // Loads the original at full size, from iCloud if need be, and returns a number for this export.
 // The size comes as width, plus height * 2^16, plus 2^32 when it was too large and got smaller.
 // awake 1: keeps the Mac from sleeping until sl_export_stop.
 uint32_t sl_export_open(uint32_t key, uint32_t awake);
+// The same for a file, for tests, as if Photos said it was taken there (1/100,000 degree).
+uint32_t sl_export_file(const uint8_t *path, uint64_t len, int32_t lat, int32_t lon);
+// What files saved from now on say besides the date: a copyright, "" for none, and with place 1 where the photo was taken.
+// The preview's files leave it out: it's a few bytes, and needn't be made again while the user types.
+void     sl_export_about(const uint8_t *copyright, uint64_t len, uint32_t place);
+// What is put around and on pictures saved and shown from now on, all in pixels; w is 0 for nothing. src/frames.blood says
+// what each is. text is the watermark's, or the path of its picture.
+typedef struct { uint32_t w, h, x, y, ink, rgb, mark, black, strength, edge, room_w, room_h; float tall, across, down; } sl_finish;
+void     sl_export_finish(const sl_finish *how, const uint8_t *text, uint64_t len);
 // Draws the image as w by h pixels and saves it as "stem.jpg" in dir, with the ending of its format, or
 // "stem 2.jpg" and so on when that exists. Takes the image.
 void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
@@ -225,6 +265,8 @@ void     sl_export_save(uint32_t run, uint32_t image, const sl_recipe *r, const 
 // Makes the files without saving them, and leaves the image alone. In SL_EV_PROOF, what is SL_PROOF_DRAWN with the
 // picture as drawn, and its size as width plus height * 2^16; then the format, with the bytes of its file, 0 when it
 // couldn't be made; the first is the one asked for, and has the file as it looks when opened. Then SL_PROOF_DONE.
+// Before all that SL_PROOF_COLOR and on with the photo's colors, and SL_PROOF_MARK with the watermark's size in the same way,
+// or SL_PROOF_NO_MARK with one of SL_MARK_*: the picture is then shown without it, but a file isn't saved.
 // A new call takes the place of the last one, whose events may still come.
 void     sl_export_try(uint32_t run, uint32_t turn, uint32_t image, const sl_recipe *r, const float *curve, uint64_t curve_len,
                        uint32_t w, uint32_t h, const sl_format *format);

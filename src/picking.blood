@@ -1,0 +1,217 @@
+/// Clicking a spot on the photo in Edit: to choose the mixer color that changes it, or to make it gray with
+/// Temperature and Tint. Also what is clipped.
+namespace phos
+
+/// What a click on the photo is for.
+@derive(Copy, Eq, Show)
+pub enum Spot { None, Mixer, Neutral }
+
+/// How far a click may slip, in points. What goes farther is a drag.
+const SPOT_SLIP: f32 = 4.0
+/// Half the side of the square that is looked at, in points.
+pub const SPOT_REACH: f32 = 2.0
+/// Photos are measured this many stops darker, so that what a RAW file has above white isn't bent or cut off.
+pub const MEASURE_EV: f64 = -1.5
+
+// ---- the mode ----
+
+pub fn State.picking(s: State) -> bool { !(s.desk.spot is .None) && s.screen is .Edit }
+
+/// Starts choosing a spot, or stops when that is what it was doing.
+fn State.start_spot(mut s: State, of: Spot) {
+    let stop = s.desk.spot == of
+    s.end_spot()
+    if stop || s.cropping() || s.desk.image == 0 || !(s.screen is .Edit) { return }
+    s.lay_down()
+    s.end_masks()  // what it finds is for the whole photo
+    s.menu = .None
+    s.desk.spot = of
+}
+
+fn State.end_spot(mut s: State) {
+    if s.desk.spot is .None { return }
+    s.desk.spot = .None
+    s.desk.spot_note = ""
+    s.desk.hover = .None
+}
+
+/// The end of a drag while choosing: one that stayed where it began is the click.
+fn State.click_spot(mut s: State, to_x: f32, to_y: f32, from_x: f32, from_y: f32) {
+    if std.f32.hypot(to_x - from_x, to_y - from_y) > SPOT_SLIP { return }
+    let (x, y) = s.stage().place(from_x, from_y)
+    s.todo.push(.Measure { of: s.desk.spot, x, y })
+}
+
+/// Moves the mark by keyboard, by a part of what is seen of the photo; it starts in the middle.
+fn State.move_spot(mut s: State, dx: f32, dy: f32) {
+    if !s.picking() { return }
+    let see = s.stage().see
+    let (x, y) = s.desk.hover ?? (see.w / 2.0 - dx * see.w, see.h / 2.0 - dy * see.h)
+    s.desk.hover = .Some((std.f32.clamp(x + dx * see.w, 0.0, see.w), std.f32.clamp(y + dy * see.h, 0.0, see.h)))
+}
+
+/// What is said on the photo while choosing.
+pub fn State.spot_text(s: State) -> str {
+    if !s.desk.spot_note.is_empty() { return s.desk.spot_note.clone() }
+    match s.desk.spot { .Mixer => "Click a color on the photo", .Neutral => "Click something that should be gray", .None => "" }
+}
+
+/// The size of the whole picture on screen and the small square of it around `(x, y)`, 0-1, in pixels.
+pub fn State.spot_part(s: State, x: f64, y: f64) -> (u32, u32, Tile) {
+    let st = s.stage()
+    let w = px(st.w * s.scale)
+    let h = px(st.h * s.scale)
+    let r = px(SPOT_REACH * s.scale)
+    let left = std.f64.clamp(x * w.to_f64() - r.to_f64(), 0.0, (w - 1).to_f64()).to_u32()
+    let top = std.f64.clamp(y * h.to_f64() - r.to_f64(), 0.0, (h - 1).to_f64()).to_u32()
+    (w, h, Tile { x: left, y: top, w: std.num.min(2 * r + 1, w - left), h: std.num.min(2 * r + 1, h - top) })
+}
+
+// ---- what is measured ----
+
+/// The edit without what comes after step 12 but the curves and Fade: the picture as the color mixer gets it.
+pub fn Edit.before_mixer(e: Edit) -> Edit {
+    let out = Edit { look: .None, ..e.clone() }
+    for ix in [VIBRANCE, SATURATION, VIGNETTE, GRAIN, SHADOW_AMOUNT, HIGHLIGHT_AMOUNT, MIDTONE_AMOUNT, OVERALL_AMOUNT, SHADOW_LUM, MIDTONE_LUM, HIGHLIGHT_LUM, OVERALL_LUM, BLOOM, HALATION] { out.p[ix] = 0.0 }
+    for ix in MIXER..NEAR_LIGHT { out.p[ix] = 0.0 }
+    for i in 0..out.masks.len() { for k in 0..MASK_SETS.len() { if MASK_SETS[k] == SATURATION { out.masks[i].set[k] = 0.0 } } }
+    out
+}
+
+/// The picture as white balance gets it in step 7, but `ev` stops brighter: only what comes before it.
+pub fn Edit.before_balance(e: Edit, ev: f64) -> Edit {
+    let out = e.unadjusted()
+    for ix in [CLARITY, DEHAZE, SHARPEN, NOISE, FOG, FOG_START, CLOUD, CLOUD_HEIGHT] { out.p[ix] = e.p[ix] }
+    out.set(EXPOSURE, ev)
+    out
+}
+
+priv fn light_of(v: u8) -> f64 { std.f64.pow(v.to_f64() / 255.0, 2.2) }
+
+/// The average of some RGBA pixels in linear light, with gamma 2.2 as in the shader.
+pub fn mean_light(px: [u8]) -> [f64; 3] {
+    let sum: [f64; 3] = [0.0; 3]
+    let n = px.len() / 4
+    if n == 0 { return sum }
+    for i in 0..n { for c in 0u64..3 { sum[c] += light_of(px[i * 4 + c]) } }
+    for c in 0u64..3 { sum[c] /= n.to_f64() }
+    sum
+}
+
+// ---- the mixer ----
+
+/// Hue in degrees, saturation and value.
+pub fn hue_of(c: [f64; 3]) -> (f64, f64, f64) {
+    let hi = std.f64.max(c[0], std.f64.max(c[1], c[2]))
+    let d = hi - std.f64.min(c[0], std.f64.min(c[1], c[2]))
+    if d <= 0.0 { return (0.0, 0.0, hi) }
+    let h = if hi == c[0] { (c[1] - c[2]) / d } else if hi == c[1] { (c[2] - c[0]) / d + 2.0 } else { (c[0] - c[1]) / d + 4.0 }
+    ((if h < 0.0 { h + 6.0 } else { h }) * 60.0, d / hi, hi)
+}
+
+/// Where the mixer's colors are, as in the shader (`C`), and the first once more.
+pub const CENTERS: [f64; 9] = [0.0, 30.0, 60.0, 120.0, 180.0, 220.0, 270.0, 315.0, 360.0]
+
+/// The mixer color that changes this one most, or none for a gray, or a black whose color can't be seen. In linear light.
+pub fn mixer_for(light: [f64; 3]) -> Option<u64> {
+    let (h, sat, v) = hue_of([std.f64.pow(light[0], 1.0 / 2.2), std.f64.pow(light[1], 1.0 / 2.2), std.f64.pow(light[2], 1.0 / 2.2)])
+    // Step 14 leaves grays alone by a gate from .04 to .25; here it is open by a tenth.
+    if sat < 0.082 || v < 0.05 { return .None }
+    // A weight falls evenly to the next center, so the nearer of two has more.
+    for i in 0u64..8 { if h < (CENTERS[i] + CENTERS[i + 1]) / 2.0 { return .Some(i) } }
+    .Some(0)
+}
+
+// ---- white balance ----
+
+/// Temperature and Tint that make this light gray in step 7, as whole numbers in their range. Solved from
+/// R(1 + .38t)(1 + .1u) = G(1 + .03t − .2u) = B(1 − .42t)(1 + .1u).
+pub fn balance_for(light: [f64; 3]) -> (f64, f64) {
+    let (r, g, b) = (light[0], light[1], light[2])
+    let t = std.f64.clamp((b - r) / std.f64.max(0.38 * r + 0.42 * b, 0.0000001), -1.0, 1.0)
+    // Where Temperature ends before red and blue meet, green goes to their middle.
+    let rb = (r * (1.0 + 0.38 * t) + b * (1.0 - 0.42 * t)) / 2.0
+    let u = std.f64.clamp((g * (1.0 + 0.03 * t) - rb) / std.f64.max(0.1 * rb + 0.2 * g, 0.0000001), -1.0, 1.0)
+    (std.f64.round(t * 100.0), std.f64.round(u * 100.0))
+}
+
+/// What step 7 makes of this light.
+pub fn balanced(light: [f64; 3], temp: f64, tint: f64) -> [f64; 3] {
+    let t = temp / 100.0
+    let u = tint / 100.0
+    [light[0] * (1.0 + 0.38 * t) * (1.0 + 0.1 * u), light[1] * (1.0 + 0.03 * t - 0.2 * u), light[2] * (1.0 - 0.42 * t) * (1.0 + 0.1 * u)]
+}
+
+// ---- what came of it ----
+
+/// How much brighter a dark spot is measured a second time: small numbers are rough in 8 bits.
+pub fn closer_ev(px: [u8]) -> f64 {
+    let most: u8 = 1
+    for i in 0..px.len() { if i % 4 != 3 { most = std.num.max(most, px[i]) } }
+    // To .7, below where step 11 bends the bright end.
+    std.f64.clamp(MEASURE_EV + 2.2 * std.f64.log2(0.7 * 255.0 / most.to_f64()), MEASURE_EV, 4.0)
+}
+
+/// The color at the spot, from pixels as `Measure` asked for, `ev` stops brighter than they are.
+pub fn State.spot_found(mut s: State, of: Spot, px: [u8], ev: f64) {
+    if px.is_empty() || s.desk.spot != of { return }
+    let light = mean_light(px)
+    if of is .Mixer {
+        let .Some(ix) = mixer_for(light) else {
+            s.desk.spot_note = "That spot is gray. Click one with more color"
+            return
+        }
+        s.desk.mix = ix
+        s.end_spot()
+        if !s.desk.folds[MIXER_SECTION] { s.fold(MIXER_SECTION) }
+        return
+    }
+    let gain = std.f64.pow(2.0, -ev)
+    let hi = std.f64.max(light[0], std.f64.max(light[1], light[2])) * gain
+    if hi < 0.0005 {
+        s.desk.spot_note = "That spot is too dark to tell. Click a brighter one"
+        return
+    }
+    if hi > 0.96 {
+        s.desk.spot_note = "That spot is burnt out. Click a darker one"
+        return
+    }
+    let (temp, tint) = balance_for(light)
+    s.end_spot()
+    let now = balanced(light, temp, tint)
+    let far = std.f64.max(now[0], std.f64.max(now[1], now[2])) / std.f64.max(std.f64.min(now[0], std.f64.min(now[1], now[2])), 0.0000001)
+    if far > 1.05 { s.to_say = "As gray as Temperature and Tint can make it" }
+    s.slide(TEMP, temp)
+    s.slide(TINT, tint)
+    s.commit("White balance from a spot")
+}
+
+// ---- clipping ----
+
+/// The part of the picture that is clipped to black, where nothing is left of any color, and to white, where at least
+/// one color is at its end.
+pub fn clipped(px: [u8]) -> (f32, f32) {
+    let n = px.len() / 4
+    if n == 0 { return (0.0, 0.0) }
+    let low: u64 = 0
+    let high: u64 = 0
+    for i in 0..n {
+        let hi = std.num.max(px[i * 4], std.num.max(px[i * 4 + 1], px[i * 4 + 2]))
+        if hi == 0 { low += 1 }
+        if hi == 255 { high += 1 }
+    }
+    (low.to_f32() / n.to_f32(), high.to_f32() / n.to_f32())
+}
+
+/// The smallest part that is pointed out.
+pub const CLIP_LEAST: f32 = 0.0005
+
+/// Whether clipped areas are marked on the photo now. Not while something is drawn on it or chosen from it.
+pub fn State.marking(s: State) -> bool { s.desk.marks && s.hands_free() && s.mask_shown() == 0 }
+
+/// "Shadows: 3% clipped"
+pub fn clip_text(name: str, part: f32) -> str {
+    if part < CLIP_LEAST { return "$name: nothing clipped" }
+    let n = std.f32.round(part * 100.0).to_u64()
+    "$name: ${if n == 0 { "less than 1" } else { "$n" }}% clipped"
+}

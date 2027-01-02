@@ -10,8 +10,10 @@ All made for this project; no real photos, commercial LUTs or presets.
 | `import-expected.json` | What importing each file below should give |
 | `raw/` | `steps.dng`, a RAW file with known steps of light up to two stops above white, and `make.py`, which makes it. macOS doesn't open one much smaller |
 | `hdr/` | `pq.png`, a gray picture in PQ with a patch four times as bright as white, and `make.py`, which makes it |
+| `camera/` | `shot.png`, whose Exif data has a camera, place, copyright and date, and `make.py`, which makes it |
 | `luts/` | Good `.cube` files, and `bad-*` ones that must be refused |
 | `lightroom/` | Good `.xmp` files, and `bad-*` ones that must be refused |
+| `blue-evening.phospreset` | A preset file with a small LUT and a setting Phos doesn't have, `glow`. It has to keep opening |
 
 **Using `color-expected.json`.** For each case, start from `defaults`, apply `settings`, then `curve` and `look` if present. Render each input as a flat 64 × 64 image and compare the pixel at 32,32 (`center`) or 1,1 (`corner`). Allow ±2 per channel.
 

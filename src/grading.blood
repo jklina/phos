@@ -1,0 +1,152 @@
+/// What the graphs and wheels of Edit's Curve, Color mixer and Grading sections do, and which of their parts are changed.
+/// Pure, like `editing.blood`; `color_view.blood` draws them.
+namespace phos
+
+/// Their places among `SECTIONS`.
+pub const CURVE_SECTION: u64 = 3
+pub const MIXER_SECTION: u64 = 4
+pub const GRADING_SECTION: u64 = 5
+
+pub const CURVE_H: f32 = 232.0
+pub const MIX_H: f32 = 150.0
+/// The color wheel, and how far from its middle the full amount is.
+pub const WHEEL: f32 = 168.0
+pub const WHEEL_R: f32 = 77.0
+/// How near a click has to be to take hold of a point, in points.
+pub const POINT_NEAR: f32 = 14.0
+/// The mixer's graph goes from -100 to 100.
+priv const MIX_SPAN: f64 = 200.0
+
+pub const MIX_PARTS: [str; 3] = ["Hue", "Saturation", "Luminance"]
+
+/// What the four wheels grade, in the order of their luminance settings.
+pub const ZONES: [str; 4] = ["Shadows", "Midtones", "Highlights", "Global"]
+
+pub fn zone_hue(zone: u64) -> u64 { match zone { 0 => SHADOW_HUE, 1 => MIDTONE_HUE, 2 => HIGHLIGHT_HUE, _ => OVERALL_HUE } }
+pub fn zone_amount(zone: u64) -> u64 { zone_hue(zone) + 1 }
+pub fn zone_lum(zone: u64) -> u64 { SHADOW_LUM + zone }
+
+/// The mixer's setting `part` (hue, saturation, luminance) of color `color`.
+pub fn mix_setting(color: u64, part: u64) -> u64 { MIXER + color * 3 + part }
+
+// ---- the sections ----
+
+/// `Desk.folds` with one section open.
+fn only_open(ix: u64) -> [bool; 12] {
+    let out = [false; 12]
+    out[ix] = true
+    out
+}
+
+/// Opens a section, which closes the others, or closes it.
+fn State.fold(mut s: State, ix: u64) {
+    s.desk.folds = if s.desk.folds[ix] { [false; 12] } else { only_open(ix) }
+    s.desk.point = .None
+}
+
+/// What is changed in one of the three sections, by its place in `CURVES`, `COLORS` or `ZONES`.
+pub fn Edit.changed_in(e: Edit, section: u64) -> Vec<u64> {
+    match section {
+        CURVE_SECTION => [i for i in 0..CURVES.len() if e.line(i) != straight_curve()]
+        MIXER_SECTION => [i for i in 0..COLORS.len() if e.p[mix_setting(i, 0)] != 0.0 || e.p[mix_setting(i, 1)] != 0.0 || e.p[mix_setting(i, 2)] != 0.0]
+        GRADING_SECTION => [i for i in 0..ZONES.len() if e.p[zone_amount(i)] != 0.0 || e.p[zone_lum(i)] != 0.0]
+        _ => []
+    }
+}
+
+/// The same in words, for VoiceOver.
+pub fn Edit.changed_text(e: Edit, section: u64) -> str {
+    let names: Vec<str> = [if section == CURVE_SECTION { CURVES[i].clone() } else if section == MIXER_SECTION { COLORS[i].clone() } else { ZONES[i].clone() } for i in e.changed_in(section)]
+    if names.is_empty() { "" } else { "changed: ${joined(names)}" }
+}
+
+// ---- the mixer's graph ----
+
+/// The color whose point is nearest to `x`, 0-1 around the circle of hues.
+pub fn mixer_at(x: f64) -> u64 {
+    let best: u64 = 0
+    for i in 0..CENTERS.len() { if std.f64.abs(CENTERS[i] - x * 360.0) < std.f64.abs(CENTERS[best] - x * 360.0) { best = i } }
+    best % 8  // the last is red again
+}
+
+/// A drag on the graph moves the nearest color's point by as much as the pointer goes. A click only chooses it.
+fn State.drag_mixer(mut s: State, kind: ui.DragKind, x: f64, y: f64, from_y: f64) {
+    if kind is .Start {
+        s.desk.original = false
+        s.desk.mix = mixer_at(x)
+        let ix = mix_setting(s.desk.mix, s.desk.mix_part)
+        s.desk.grab = .Mixer { ix, was: s.desk.edit.p[ix] }
+        return
+    }
+    let .Mixer { ix, was } = s.desk.grab else { return }
+    // A hand that slips while clicking changes nothing.
+    if s.desk.edit.p[ix] != was || std.f64.abs(y - from_y) * MIX_H.to_f64() >= 2.0 { s.slide(ix, std.f64.round(was + (y - from_y) * MIX_SPAN)) }
+    if kind is .End | .Cancel {
+        s.desk.grab = .None
+        s.settle(ix)
+    }
+}
+
+/// A double-click on a point sets it back to 0.
+fn State.flatten_mixer(mut s: State, x: f64, y: f64) {
+    let mix = mixer_at(x)
+    let ix = mix_setting(mix, s.desk.mix_part)
+    // Red's point is also where the circle ends.
+    let across = std.f64.min(std.f64.abs(CENTERS[mix] / 360.0 - x), std.f64.abs(CENTERS[mix] / 360.0 + 1.0 - x)) * (s.panel_w() - 32.0).to_f64()
+    if std.f64.hypot(across, (s.desk.edit.p[ix] / MIX_SPAN + 0.5 - y) * MIX_H.to_f64()) >= POINT_NEAR.to_f64() { return }
+    s.desk.mix = mix
+    s.desk.grab = .None
+    s.reset_one(ix)
+}
+
+// ---- the wheels ----
+
+/// Where a wheel's handle is: from the middle, right and up, 1 being the full amount. Red is at the top, and it goes clockwise.
+pub fn Edit.handle(e: Edit, zone: u64) -> (f64, f64) {
+    let a = e.p[zone_hue(zone)] * std.f64.PI / 180.0
+    let far = e.p[zone_amount(zone)] / 100.0
+    (std.f64.sin(a) * far, std.f64.cos(a) * far)
+}
+
+priv fn State.grade(mut s: State, zone: u64, hue: f64, amount: f64) {
+    s.slide(zone_hue(zone), std.f64.round(hue + 360.0) % 360.0)
+    s.slide(zone_amount(zone), std.f64.round(amount))
+}
+
+priv fn State.grade_done(mut s: State, zone: u64) {
+    s.commit("${setting_title(zone_hue(zone))} ${number(s.desk.edit.p[zone_hue(zone)])}, amount ${number(s.desk.edit.p[zone_amount(zone)])}")
+}
+
+/// A drag on the chosen wheel. The handle is taken where it is; anywhere else it comes to the pointer.
+fn State.drag_wheel(mut s: State, kind: ui.DragKind, x: f64, y: f64) {
+    if kind is .Start {
+        s.desk.original = false
+        let (at_x, at_y) = s.desk.edit.handle(s.desk.zone)
+        let near = std.f64.hypot(at_x - x, at_y - y) * WHEEL_R.to_f64() < 10.0
+        s.desk.grab = .Wheel { zone: s.desk.zone, dx: if near { at_x - x } else { 0.0 }, dy: if near { at_y - y } else { 0.0 } }
+        if near { return }
+    }
+    let .Wheel { zone, dx, dy } = s.desk.grab else { return }
+    if kind is .End | .Cancel {
+        s.desk.grab = .None
+        s.grade_done(zone)
+        return
+    }
+    let far = std.f64.hypot(x + dx, y + dy) * 100.0
+    // In the very middle there is no direction.
+    s.grade(zone, if far < 1.0 { s.desk.edit.p[zone_hue(zone)] } else { std.f64.atan2(x + dx, y + dy) * 180.0 / std.f64.PI }, far)
+}
+
+fn State.turn_wheel(mut s: State, hue: f64, amount: f64) {
+    let zone = s.desk.zone
+    s.grade(zone, s.desk.edit.p[zone_hue(zone)] + hue, s.desk.edit.p[zone_amount(zone)] + amount)
+    s.grade_done(zone)
+}
+
+/// Takes the color off; the luminance has a slider, which resets like the others.
+fn State.reset_wheel(mut s: State) {
+    let zone = s.desk.zone
+    s.desk.grab = .None
+    for ix in [zone_hue(zone), zone_amount(zone)] { s.slide(ix, setting_default(ix)) }
+    s.commit("Reset ${std.text.lower(setting_title(zone_hue(zone)))}")
+}

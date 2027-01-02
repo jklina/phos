@@ -106,6 +106,84 @@ test "crop is one step on Done, nothing on Cancel, and kept when leaving" {
     assert !s.cropping() && s.desk.key == 0 && s.saved(5) is .Some(e) && e.at == 2 && e.edit.rot == 1
 }
 
+test "perspective is set while cropping, and the lamp stays on its place in the photo" {
+    let s = desk_of(5)
+    edit(mut s, .Vertical { to: 40.0 })
+    assert s.desk.edit.is_plain()
+    edit(mut s, .Crop)
+    edit(mut s, .Vertical { to: 40.4 })
+    edit(mut s, .Horizontal { to: -400.0 })
+    assert s.desk.edit.vertical == 40.0 && s.desk.edit.horizontal == -100.0
+    edit(mut s, .CropEnd { keep: false })
+    assert s.desk.edit.is_plain()
+    edit(mut s, .Crop)
+    edit(mut s, .Vertical { to: 40.0 })
+    edit(mut s, .Horizontal { to: 60.0 })
+    edit(mut s, .CropEnd { keep: true })
+    assert s.desk.steps.len() == 2 && s.desk.steps[1].label == "Crop" && s.saved(5) is .Some(e) && e.edit.horizontal == 60.0
+    let _ = s.set_image(5, 9, false)
+    s.desk.folds[8] = true
+    let at = (s.desk.edit.p[LAMP_X], s.desk.edit.p[LAMP_Y])
+    let .Some((x, y)) = s.lamp_spot(LAMP_X) else { assert false; return }
+    let st = s.stage()
+    for kind in [ui.DragKind.Start, ui.DragKind.Move, ui.DragKind.End] { edit(mut s, .Drag { kind, x: if kind is .Start { x } else { x + 30.0 }, y, from_x: x, from_y: y, w: st.w, h: st.h }) }
+    let .Some((x2, y2)) = s.lamp_spot(LAMP_X) else { assert false; return }
+    assert std.f32.abs(x2 - x - 30.0) < 0.1 && std.f32.abs(y2 - y) < 0.1 && at.0 != s.desk.edit.p[LAMP_X]
+    // Pasting and resetting: it belongs to this photo.
+    edit(mut s, .Copy)
+    tell(mut s, .Move { way: .Right, extend: false })
+    edit(mut s, .Paste)
+    assert s.desk.edit.p[LAMP] == 50.0 && !s.desk.edit.leans()
+}
+
+/// Width over height of the crop, in pixels.
+priv fn crop_ratio(s: State) -> f64 {
+    let a = s.asset(s.desk.key) ?? Asset {}
+    let g = s.desk.edit.geometry(a.w, a.h, false)
+    g.w / g.h
+}
+
+test "a shape can be typed, and every shape can stand or lie" {
+    let s = desk_of(5)
+    edit(mut s, .Ratio { ix: 0, text: "3" })
+    assert s.desk.ratio == [7.0, 5.0] && s.desk.ratio_typing is .None
+    edit(mut s, .Crop)
+    edit(mut s, .Shape { ix: SHAPES.len() - 1 })
+    assert s.desk.shape is .Custom && std.f64.abs(crop_ratio(s) - 1.4) < 0.000001
+    edit(mut s, .Ratio { ix: 0, text: "2,39" })
+    edit(mut s, .Ratio { ix: 1, text: "1" })
+    assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001
+    // Nonsense leaves it as it was.
+    for t in ["", "-3", "x", "0"] { edit(mut s, .Ratio { ix: 1, text: t.clone() }) }
+    assert std.f64.abs(crop_ratio(s) - 2.39) < 0.000001 && s.desk.ratio_typing == .Some((1u64, "0"))
+    edit(mut s, .Typed)
+    assert s.desk.ratio_typing is .None
+    edit(mut s, .Swap)
+    assert std.f64.abs(crop_ratio(s) - 1.0 / 2.39) < 0.000001 && s.desk.ratio == [1.0, 2.39]
+    // Large numbers, digit by digit: on the way the shape is too long to keep.
+    edit(mut s, .Shape { ix: SHAPES.len() - 1 })
+    for t in ["1", "19", "192", "1920"] { edit(mut s, .Ratio { ix: 0, text: t.clone() }) }
+    assert std.f64.abs(crop_ratio(s) - 10.0) < 0.000001
+    for t in ["1", "10", "108", "1080"] { edit(mut s, .Ratio { ix: 1, text: t.clone() }) }
+    assert std.f64.abs(crop_ratio(s) - 16.0 / 9.0) < 0.000001 && s.desk.ratio == [1920.0, 1080.0]
+    edit(mut s, .Ratio { ix: 0, text: "1" })
+    edit(mut s, .Ratio { ix: 1, text: "2.39" })
+    // A corner keeps it.
+    edit(mut s, .Stretch { dx: -0.05, dy: 0.0 })
+    assert std.f64.abs(crop_ratio(s) - 1.0 / 2.39) < 0.000001
+    for (ix, ratio) in [(1u64, 1.5f64), (3u64, 1.5f64), (5u64, 4.0f64 / 3.0), (7u64, 1.25f64), (9u64, 16.0f64 / 9.0)] {
+        edit(mut s, .Shape { ix })
+        assert std.f64.abs(crop_ratio(s) - ratio) < 0.000001
+        edit(mut s, .Swap)
+        assert std.f64.abs(crop_ratio(s) - 1.0 / ratio) < 0.000001
+        edit(mut s, .Swap)
+        assert std.f64.abs(crop_ratio(s) - ratio) < 0.000001
+    }
+    edit(mut s, .Shape { ix: 0 })
+    edit(mut s, .Swap)
+    assert s.desk.shape is .Free && std.f64.abs(crop_ratio(s) - 9.0 / 16.0) < 0.000001
+}
+
 test "a crop corner follows the pointer and the photo stays put" {
     let s = desk_of(5)
     edit(mut s, .Crop)
@@ -142,6 +220,24 @@ test "curve points: add, move, limit of eight, and remove" {
     }
     assert s.desk.edit.curve.len() == CURVE_POINTS
     for i in 1..s.desk.edit.curve.len() { assert s.desk.edit.curve[i].x > s.desk.edit.curve[i - 1].x }
+}
+
+test "red, green and blue have curves of their own" {
+    let s = desk_of(5)
+    edit(mut s, .Curve { kind: .Start, x: 0.5, y: 0.7 })
+    edit(mut s, .Curve { kind: .End, x: 0.5, y: 0.7 })
+    edit(mut s, .Channel { ix: 3 })
+    assert s.desk.point is .None && s.line() == straight_curve()
+    edit(mut s, .Curve { kind: .Start, x: 0.3, y: 0.2 })
+    edit(mut s, .Curve { kind: .End, x: 0.3, y: 0.2 })
+    assert s.desk.edit.line(3).len() == 3 && s.desk.edit.curve[1].x == 0.5 && s.desk.edit.line(1) == straight_curve()
+    assert s.desk.steps[2].label == "Blue curve" && !s.desk.edit.is_plain()
+    edit(mut s, .PointMove { dx: 0.1, dy: 0.0 })
+    assert std.f64.abs(s.line()[1].x - 0.4) < 1e-9
+    edit(mut s, .PointDrop)
+    assert s.line() == straight_curve() && s.desk.steps[4].label == "Remove blue curve point" && s.desk.edit.curve.len() == 3
+    edit(mut s, .Undo)
+    assert s.line().len() == 3
 }
 
 test "paste goes to every selected photo, keeps crops, and undoes at once" {
@@ -212,7 +308,7 @@ test "zoom draws only the part in view, whatever the crop and rotation" {
     let _ = s.set_image(5, 9, false)
     edit(mut s, .Crop)
     edit(mut s, .Turn)
-    edit(mut s, .Shape { ix: 5 })
+    edit(mut s, .Shape { ix: 8 })
     edit(mut s, .CropEnd { keep: true })
     edit(mut s, .Compare)
     edit(mut s, .Zoom { to: 2.0 })
@@ -229,16 +325,16 @@ test "zoom draws only the part in view, whatever the crop and rotation" {
 }
 
 /// Edit with a photo large enough to zoom in far.
-priv fn large() -> State {
+priv fn large(n: u32) -> State {
     let s = State { access: .Allowed }
-    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..5], [])
+    s.set_library([Asset { key: i + 1, w: 6000, h: 4000 } for i in 0u32..n], [])
     tell(mut s, .Go { to: .Edit })
     s.set_steps([])
     s
 }
 
 test "zoom slides from the whole photo to 300 percent, and its middle stays put" {
-    let s = large()
+    let s = large(5)
     let _ = s.set_image(5, 9, false)
     let fit = s.stage().w
     for to in [1.05f32, 1.5, 2.75, 4.0] {
@@ -273,7 +369,7 @@ test "a photo smaller than its place at 300 percent can't be zoomed" {
 }
 
 test "pinching zooms where the pointer is, and only on the photo" {
-    let s = large()
+    let s = large(5)
     let pinch = NativeEvent { kind: EV_PINCH, status: 1_500_000, count: 700, total: 300 }
     let under = s.under(700.0, 300.0)
     // The middle of the window is the middle of the picture.

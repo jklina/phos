@@ -236,7 +236,7 @@ test "dragging a slider in Edit changes the photo in one undoable step" {
     let r = edit_rig()
     // Contrast: the second slider of the panel.
     let left = WINDOW_W - PANEL_W + 16.0
-    let y = TOP_H + HIST_H + 40.0 + 52.0 + 40.0
+    let y = TOP_H + HIST_H + WHAT_H + 40.0 + 52.0 + 40.0
     let mid = left + 140.0
     r.send(.Down { x: mid, y })
     r.send(.Move { x: mid + 30.0, y })
@@ -263,9 +263,151 @@ test "the zoom keys work in Edit and while repairing" {
     assert r.s.desk.mending && r.s.desk.zoom == ZOOM_STEP * ZOOM_STEP
 }
 
+test "W chooses a spot by clicking the photo, Esc and the button end it, and J marks clipping" {
+    let r = edit_rig()
+    let _ = r.s.set_image(r.s.desk.key, 9, false)
+    let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
+    r.show()
+    r.key(.Char { ch: 'w' }, ui.Mods {})
+    assert r.s.desk.spot is .Neutral
+    let key = r.s.desk.key
+    r.key(.Escape, ui.Mods {})
+    assert !r.s.picking() && r.s.desk.key == key
+    r.key(.Char { ch: 'w' }, ui.Mods {})
+    r.s.todo.clear()
+    r.click(x, y)
+    let hit = false
+    for t in r.s.todo { if t is .Measure { of, x: u, y: w } { hit = of is .Neutral && std.f64.abs(u - 0.5) < 0.01 && std.f64.abs(w - 0.5) < 0.01 } }
+    assert hit
+    // White balance is the first row of Color, right under Light, which is closed; its picker is at the right.
+    r.s.fold(1)
+    r.key(.Char { ch: 'j' }, ui.Mods {})
+    r.key(.Char { ch: 'j' }, ui.Mods {})
+    r.click(WINDOW_W - 50.0, TOP_H + HIST_H + WHAT_H + 40.0 + 40.0 + 16.0)
+    assert !r.s.picking()
+    r.key(.Char { ch: 'j' }, ui.Mods {})
+    assert r.s.desk.marks && r.s.marking()
+}
+
+/// The rig with section `i` open, and where what is in it begins.
+priv fn section_rig(i: u64) -> (Rig, f32, f32) {
+    let r = edit_rig()
+    r.s.fold(i)
+    // Any message draws it anew.
+    for _ in 0..2 { r.key(.Char { ch: 'j' }, ui.Mods {}) }
+    (r, WINDOW_W - PANEL_W + 16.0, TOP_H + HIST_H + WHAT_H + 40.0 * (i + 1).to_f32() + i.to_f32())  // a line between two sections
+}
+
+/// So much later that the next click isn't a double-click.
+priv fn later(mut r: Rig) { r.send(.Tick { now_ns: r.w.now_ns + 2_000_000_000 }) }
+
+test "a click on a heading closes the section that was open" {
+    let (r, x, top) = section_rig(CURVE_SECTION)
+    r.click(x + 40.0, top - 100.0)
+    assert r.s.desk.folds[1] && !r.s.desk.folds[CURVE_SECTION]
+    r.click(x + 40.0, TOP_H + HIST_H + WHAT_H + 60.0)
+    assert !r.s.desk.folds.to_vec().contains(true)
+}
+
+test "the mixer's graph by mouse: a click chooses, a drag is one step, a double-click sets back" {
+    let (r, x, top) = section_rig(MIXER_SECTION)
+    let w = PANEL_W - 32.0
+    r.click(x + w - 20.0, top + 56.0)
+    assert r.s.desk.mix_graph
+    let y = top + 80.0 + 32.0 + 10.0 + MIX_H / 2.0
+    let green = x + w / 3.0
+    r.click(green, y)
+    assert r.s.desk.mix == 3 && r.s.desk.steps.len() == 1 && r.s.desk.edit.is_plain()
+    later(mut r)
+    r.send(.Down { x: green + 4.0, y })
+    r.send(.Move { x: green + 30.0, y: y - 15.0 })
+    r.send(.Move { x: green + 90.0, y: y - 30.0 })
+    r.send(.Up { x: green + 90.0, y: y - 30.0 })
+    assert r.s.desk.edit.p[mix_setting(3, 1)] == 40.0 && r.s.desk.steps.len() == 2 && r.s.desk.steps[1].label == "Green saturation +40"
+    later(mut r)
+    r.click(green, y - 30.0)
+    r.click(green, y - 30.0)
+    assert r.s.desk.edit.is_plain() && r.s.desk.steps.len() == 3
+}
+
+test "a mask by key and mouse: drawn on the photo, shown, inverted, hidden and deleted" {
+    let r = edit_rig()
+    let _ = r.s.set_image(r.s.desk.key, 9, false)
+    let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
+    r.show()
+    let key = r.s.desk.key
+    r.key(.Char { ch: 'm' }, ui.Mods {})
+    // D is Presets otherwise, and O nothing.
+    r.key(.Char { ch: 'o' }, ui.Mods {})
+    assert r.s.menu is .None && r.s.desk.masking.arm is .Some(.Radial)
+    r.send(.Down { x, y })
+    r.send(.Move { x: x + 60.0, y: y + 50.0 })
+    r.send(.Up { x: x + 60.0, y: y + 50.0 })
+    assert r.s.desk.edit.masks.len() == 1 && r.s.mask_ix() is .Some(_) && r.s.desk.steps.len() == 2
+    for ch in [115u32, 110, 104] { r.key(.Char { ch }, ui.Mods {}) }  // S, N, H
+    assert r.s.desk.masking.show && r.s.desk.edit.masks[0].inverted && !r.s.desk.edit.masks[0].on
+    let was = r.s.desk.edit.masks[0].x
+    r.key(.Right, ui.Mods {})
+    assert r.s.desk.edit.masks[0].x > was && r.s.desk.key == key
+    r.key(.Char { ch: '1' }, ui.Mods { opt: true })
+    assert r.s.mask_ix() is .None && r.s.mark(key).rating == 0
+    // Its tile is the second one.
+    r.click(WINDOW_W - PANEL_W + 16.0 + 61.0 + 12.0 + 30.0, TOP_H + HIST_H + 48.0 + 20.0)
+    assert r.s.mask_ix() is .Some(_)
+    r.key(.Escape, ui.Mods {})
+    assert r.s.mask_ix() is .None && r.s.desk.key == key
+    r.key(.Char { ch: '2' }, ui.Mods { opt: true })
+    r.key(.Backspace, ui.Mods {})
+    assert r.s.desk.edit.masks.is_empty() && r.s.desk.key == key
+}
+
+test "a brush mask by key and mouse: the ring follows the pointer, and B erases" {
+    let r = edit_rig()
+    let _ = r.s.set_image(r.s.desk.key, 9, false)
+    let (x, y) = (r.s.stage_size().w / 2.0, TOP_H + r.s.stage_size().h / 2.0)
+    r.show()
+    for ch in [109u32, 98] { r.key(.Char { ch }, ui.Mods {}) }  // M, B
+    assert r.s.mask_paints() && r.s.desk.steps.len() == 2
+    r.send(.Move { x, y })
+    assert r.s.desk.hover is .Some(_)
+    let size = r.s.desk.brush
+    r.key(.Char { ch: ']' }, ui.Mods {})
+    assert r.s.desk.brush > size
+    for erase in [false, true] {
+        if erase { r.key(.Char { ch: 'b' }, ui.Mods {}) }
+        r.send(.Down { x, y })
+        r.send(.Move { x: x + 60.0, y: y + 20.0 })
+        r.send(.Up { x: x + 60.0, y: y + 20.0 })
+    }
+    let line = r.s.desk.edit.masks[0].line.clone()
+    assert r.s.desk.steps.len() == 4 && line[3] == 0.0 && line[line.len() - 1] == GOES_ON + ERASES
+}
+
+test "a wheel by mouse: a drag is one step, the handle doesn't jump, and a double-click resets it" {
+    let (r, x, top) = section_rig(GRADING_SECTION)
+    let (mx, my) = (x + WHEEL / 2.0, top + 32.0 + 14.0 + WHEEL / 2.0)
+    // The second of the four.
+    r.click(x + 100.0, top + 16.0)
+    assert r.s.desk.zone == 1
+    r.send(.Down { x: mx + 30.0, y: my })
+    r.send(.Move { x: mx + WHEEL_R / 2.0, y: my })
+    r.send(.Up { x: mx + WHEEL_R / 2.0, y: my })
+    assert r.s.desk.edit.p[MIDTONE_HUE] == 90.0 && r.s.desk.edit.p[MIDTONE_AMOUNT] == 50.0
+    assert r.s.desk.steps.len() == 2 && r.s.desk.steps[1].label == "Midtone color 90, amount 50"
+    // Taken beside its middle.
+    later(mut r)
+    r.click(mx + WHEEL_R / 2.0 + 5.0, my + 3.0)
+    assert r.s.desk.steps.len() == 2
+    later(mut r)
+    r.click(mx, my - 50.0)
+    r.click(mx, my - 50.0)
+    assert r.s.desk.edit.p[MIDTONE_AMOUNT] == 0.0 && r.s.desk.edit.p[MIDTONE_HUE] == setting_default(MIDTONE_HUE)
+    assert r.s.desk.steps[r.s.desk.steps.len() - 1].label == "Reset midtone color"
+}
+
 test "typing in a number field, then clicking elsewhere, is one step" {
     let r = edit_rig()
-    let y = TOP_H + HIST_H + 40.0 + 52.0 + 16.0
+    let y = TOP_H + HIST_H + WHAT_H + 40.0 + 52.0 + 16.0
     r.click(WINDOW_W - 36.0, y)
     r.key(.Char { ch: 'a' }, ui.Mods { cmd: true })
     r.send(.Commit { text: "25" })
@@ -334,11 +476,11 @@ test "the export dialog works with the mouse and keyboard" {
     let size = r.s.export_size()
     let left = (WINDOW_W + size.w) / 2.0 - EXPORT_SIDE + 20.0
     let top = (WINDOW_H - size.h) / 2.0
-    r.click(left + 40.0, top + 170.0)
+    r.click(left + 250.0, top + 110.0)
     assert r.s.out.format == WEBP
     r.s.out.proof = Proof { key: r.s.out.proof.key, run: 3, image: 1, own: .Some((3000, 3000)), before: 2, after: 3, w: 3000, h: 3000, shows: [ui.ImageId { raw: 1 }; 3] }
     // Only a message draws again, and this click sends one.
-    r.click(left + 200.0, top + 110.0)
+    r.click(left + 150.0, top + 110.0)
     assert r.s.out.format == PNG
     // The preview's photo and line follow the mouse.
     let line = (WINDOW_W - size.w) / 2.0 + 1.0 + r.s.proof_room().w / 2.0
@@ -348,7 +490,7 @@ test "the export dialog works with the mouse and keyboard" {
     r.send(.Up { x: line - 260.0, y: top + 280.0 })
     assert r.s.proof_stage() is .Some(st) && std.f32.abs(st.see.x - (st.w - st.see.w) / 2.0 - 60.0) < 1.0 && std.f32.abs(st.see.y - (st.h - st.see.h) / 2.0 - 20.0) < 1.0
     // Taken by its knob, and by the line above that.
-    for (y, to) in [(size.h / 2.0, -100.0f32), (60.0f32, 50.0f32)] {
+    for (y, to) in [(r.s.proof_room().h / 2.0, -100.0f32), (60.0f32, 50.0f32)] {
         let from = (WINDOW_W - size.w) / 2.0 + 1.0 + r.s.out.proof.wipe * r.s.proof_room().w
         let was = r.s.out.proof.wipe
         r.send(.Down { x: from, y: top + y })
@@ -359,6 +501,24 @@ test "the export dialog works with the mouse and keyboard" {
     }
     r.key(.Enter, ui.Mods {})
     assert r.s.todo.contains(Todo.ChooseFolder)
+    // The watermark by the pointer, over the photo, and the other photo in the strip below.
+    r.s.out.stamp = Stamp { on: true, text: "Mine" }
+    r.s.out.proof.stamp = [600, 200]
+    r.s.out.proof.fit = true
+    r.click(left + 150.0, top + 110.0)
+    if r.s.proof_stamp() is .Some(at) && r.s.proof_stage() is .Some(st) {
+        let room = r.s.proof_room()
+        let x = (WINDOW_W - size.w) / 2.0 + 1.0 + (room.w - st.see.w) / 2.0 + at.x + at.w / 2.0
+        let y = top + 1.0 + (room.h - st.see.h) / 2.0 + at.y + at.h / 2.0
+        r.send(.Down { x, y })
+        r.send(.Move { x: x - 50.0, y: y - 50.0 })
+        r.send(.Move { x: x - 100.0, y: y - 80.0 })
+        r.send(.Up { x: x - 100.0, y: y - 80.0 })
+        assert r.s.proof_stamp() is .Some(now) && std.f32.abs(at.x - now.x - 100.0) < 1.5 && std.f32.abs(at.y - now.y - 80.0) < 1.5 && r.s.out.proof.hold is .None
+    } else { assert false }
+    let was = r.s.out.proof.key
+    r.click((WINDOW_W - size.w) / 2.0 + 1.0 + r.s.proof_room().w / 2.0 + PROOF_CELL / 2.0, top + size.h - PROOF_STRIP / 2.0)
+    assert r.s.out.proof.key != was && r.s.out.proof.key == r.s.out.keys[1]
     r.key(.Escape, ui.Mods {})
     assert r.s.dialog is .None
 }

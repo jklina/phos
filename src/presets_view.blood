@@ -104,15 +104,19 @@ priv fn preset_tile(s: State, mut v: ui.View<Msg>, ix: u64) {
         }
         let clip = v.style(ui.Style { clip_children: true })
         v.row("name", ui.Box { h: pt(19.5), align: .Center, pad: ui.Insets.xy(EDGE, 0.0), style: clip }) { mut v => words(mut v, name, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, TEXT) }
-        if s.menu is .Tile { id: open } && open == id { tile_menu(mut v, id) }
+        if s.menu is .Tile { id: open } && open == id { tile_menu(mut v, id, s.presets[ix].can_leave()) }
     }
     v.describe_label(name)
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
-priv fn tile_menu(mut v: ui.View<Msg>, id: u32) {
-    let none: u64 = 2
-    options_list(mut v, ["Rename", "Delete"], none) { i => if i == 0 { tell_shelf(.Rename { id }) } else { .Ask { dialog: .DeletePreset { id } } } }
+priv fn tile_menu(mut v: ui.View<Msg>, id: u32, leaves: bool) {
+    let none: u64 = 3
+    let names: Vec<str> = ["Rename", "Delete"]
+    if leaves { names.push("Export…") }
+    options_list(mut v, names, none) { i =>
+        if i == 0 { tell_shelf(.Rename { id }) } else if i == 1 { .Ask { dialog: .DeletePreset { id } } } else { tell_shelf(.Export { id }) }
+    }
 }
 
 // ---- under the preview ----

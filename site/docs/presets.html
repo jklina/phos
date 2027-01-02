@@ -25,6 +25,8 @@
 <li><a href="#own">Make your own</a></li>
 <li><a href="#import">Import presets and LUTs</a></li>
 <li><a href="#export">Export photos</a></li>
+<li><a href="#frame">Add a frame</a></li>
+<li><a href="#watermark">Add a watermark</a></li>
 <li><a href="#metadata">What’s in the exported file</a></li>
 </ul></nav>
 <h2 id="apply"><a href="#apply">Apply a preset</a></h2>
@@ -34,40 +36,72 @@
 <li>Select more photos in the strip below if you like.</li>
 <li>Click the <b>Apply</b> button.</li>
 </ol>
-<p>A preset replaces the photo’s other settings, but not its crop or repairs. <b>Undo</b> in the message takes it back from all photos at once.</p>
+<p>A preset replaces the photo’s other settings, but not its crop, masks or repairs. <b>Undo</b> in the message takes it back from all photos at once.</p>
 <p>Phos comes with 16 presets, in Color, Film, Black and white, and Mood. <b>Film stocks</b> has 19 <a href="edit.html#film">films</a>, which go on top of a photo’s settings and leave those as they are. <b>Show</b> picks which ones you see.</p>
 <h2 id="own"><a href="#own">Make your own</a></h2>
 <p>Edit a photo, then click <b>Save as preset</b>. It appears under <b>My presets</b>. Right-click it to rename or delete it. Photos you used it on keep their edits.</p>
+<h3>Save presets as files</h3>
+<p>Right-click one of your presets and choose <b>Export…</b> to save it as a .phospreset file, for another Mac or another person. <b>Export All My Presets…</b> in the Presets menu saves all of them in a folder. This includes presets and LUTs you imported.</p>
+<p>A LUT in a preset goes into its file, so check that you may share it. Films that come with Phos work on any Mac with Phos. A film you imported isn’t in the file; the other person has to import it first.</p>
 <h2 id="import"><a href="#import">Import presets and LUTs</a></h2>
 <p>Choose <b>Import Presets and Looks…</b> in the File menu (<kbd>⌘I</kbd>), or drop the files on the window.</p>
 <ul>
 <li><b>Lightroom presets (.xmp)</b> go to <b>Imported presets</b>. The mood is close but not exactly the same. Phos lists what it left out, such as masks, texture and lens corrections.</li>
 <li><b>LUTs (.cube)</b> go to <b>Looks</b>. A look goes on top of the photo’s settings and doesn’t replace them. LUTs made for log video footage look wrong on photos.</li>
 <li><b>Films (.phosfilm)</b> go to <b>Film stocks</b>, with the ones that come with Phos. <a href="https://github.com/jklina/phos/blob/main/docs/film.md">How to make one</a> is a page for programmers.</li>
+<li><b>Presets from Phos (.phospreset)</b> go to <b>Imported presets</b>, or to <b>Looks</b> when they are only a LUT. If a file has settings your version of Phos doesn’t know, it tells you which it left out.</li>
 </ul>
 <p>Older .lrtemplate files don’t work. Export them from Lightroom as .xmp first. A file can be up to 80 MB.</p>
 <h2 id="export"><a href="#export">Export photos</a></h2>
 <ol>
 <li>Select one or more photos and press <kbd>⌘E</kbd>.</li>
-<li>Choose a format. Each one shows how large its file will be.</li>
-<li>Set the quality. 90% is a good place to start. PNG has no quality to set, and for WebP and JPEG XL you can turn on <b>Lossless</b> to keep every pixel.</li>
-<li>Type a width or a height. The other side follows, so the photo keeps its shape, and the numbers below show how it was worked out. Small photos aren’t made larger.</li>
+<li>The settings come in parts. Click one to open it.</li>
+<li>Choose a <b>Format</b>. Each one shows how large its file will be.</li>
+<li>Set the quality. 90% is a good place to start. PNG and TIFF have no quality to set, and for WebP and JPEG XL you can turn on <b>Lossless</b> to keep every pixel.</li>
+<li>Open <b>Size</b> and type a width or a height. The other side follows, so the photo keeps its shape, and the numbers below show how it was worked out. Small photos aren’t made larger.</li>
+<li>If you like, add a <a href="#frame">frame</a> or a <a href="#watermark">watermark</a>.</li>
+<li>Under <b>Details</b> you can type a copyright, or tick <b>Include location</b>. <a href="#metadata">More about these</a>.</li>
 <li>Click <b>Export</b> and choose where to save.</li>
 </ol>
-<figure><img class="shot" src="img/export.jpg" width="1180" height="700" loading="lazy" alt="The export dialog: the photo before and after saving at the left, and format, quality and size at the right"></figure>
+<figure><img class="shot" src="img/export.jpg" width="1180" height="760" loading="lazy" alt="The export dialog: the photo before and after saving at the left, and format, quality, size, frame, watermark and details at the right"></figure>
 <h3>Check it before you save</h3>
 <p>The left side shows the photo at 100%, one pixel of the file for each pixel of the screen. Left of the line is the photo before saving, right of it the file itself. Drag the line to compare, drag the photo to look around, or choose <b>Fit</b> to see all of it.</p>
-<p>For several photos you set the long edge, which all of them share. The preview shows the first one, and the total is an estimate from it.</p>
+<p>For several photos you set the long edge, which all of them share. Click one in the strip below the preview to see it. The total is an estimate from the one you see.</p>
 <h3>Which format?</h3>
 <ul>
 <li><b>JPEG</b> opens everywhere. It’s the only one that can keep <a href="edit.html#hdr">HDR</a>: leave <b>HDR</b> ticked, and the photo glows on screens that can show it and looks normal on all others.</li>
 <li><b>PNG</b> keeps every pixel. Files are large.</li>
 <li><b>WebP</b> is for websites. Files are smaller than JPEG, and a large photo takes a few seconds.</li>
 <li><b>JPEG XL</b> usually makes the smallest file. Preview and Photos on a Mac open it, many other apps and browsers can’t yet.</li>
+<li><b>HEIF</b> is what iPhones save. It opens on every Apple device, but not in most browsers.</li>
+<li><b>TIFF</b> keeps every pixel, for printers and other photo editors. Files are the largest.</li>
 </ul>
 <p>If a photo is only in iCloud, it’s downloaded first. Phos never replaces a file that’s already there; it adds a number to the name instead.</p>
+<h2 id="frame"><a href="#frame">Add a frame</a></h2>
+<p>Tick <b>Frame</b> in the export dialog. It’s added to the new file only, your photo and its edits stay as they are.</p>
+<figure><img class="shot" src="img/frame.jpg" width="1180" height="760" loading="lazy" alt="The export dialog with a square frame in a color of the photo, and a strip of eight photos below, each in a frame of its own color"></figure>
+<ul>
+<li><b>Shape</b>: <b>As photo</b> has the same width on all sides. The others make the whole file square, 4:5, 9:16 or 2:1, and nothing of the photo is cut off.</li>
+<li><b>Width</b> is measured by the shorter side of the photo.</li>
+<li><b>Color</b>: white, black, one of five colors from the photo, or your own with <b>+</b>. With several photos, each gets a color of its own.</li>
+</ul>
+<p>The size you choose includes the frame. A square file 1,080 wide is 1,080 × 1,080, and the photo inside is smaller. When all files have the same shape, you set their width instead of the long edge.</p>
+<h2 id="watermark"><a href="#watermark">Add a watermark</a></h2>
+<p>Tick <b>Watermark</b> and type a text, or choose <b>Image</b> to use a picture, such as a logo with a clear background.</p>
+<ul>
+<li>Click one of the nine places, or drag the watermark on the photo. With the keyboard, go to it with <kbd>Tab</kbd> and move it with the arrow keys.</li>
+<li><b>Size</b> and <b>Opacity</b> set how much it stands out. It looks the same on large and small files.</li>
+<li>It’s always on the photo, never on the frame.</li>
+</ul>
+<p>A picture can be a PNG, JPEG, HEIF, TIFF, WebP or GIF of up to 20 MB. Phos remembers where the file is and doesn’t keep a copy. If you move or delete it, the export dialog tells you, and nothing is saved without the watermark.</p>
+<p>Phos remembers the frame and the watermark for next time. Untick one to leave it out and keep its settings.</p>
 <h2 id="metadata"><a href="#metadata">What’s in the exported file</a></h2>
-<p>Your edits, and the date the photo was taken. Everything else is left out, including the location and the camera. Colors are saved as sRGB, which looks right nearly everywhere.</p>
+<p>Your edits, and the date the photo was taken. Everything else is left out, including the location and the camera, unless you add one of these:</p>
+<ul>
+<li><b>Copyright</b> writes your text into every file. Phos remembers it for next time.</li>
+<li><b>Include location</b> writes in where the photo was taken, as Apple Photos has it. Anyone with the file can then see that. It’s off each time you open the dialog.</li>
+</ul>
+<p>Colors are saved as sRGB, which looks right nearly everywhere.</p>
 <nav class="more" aria-label="Previous and next page"><a href="edit.html" rel="prev"><span>Previous</span>Edit photos</a><a class="next" href="privacy.html" rel="next"><span>Next</span>AI, privacy and your data</a></nav>
 </main></div>
 <footer><div class="in"><p>Phos is an independent project, not connected to Apple. Apple Photos and Mac are trademarks of Apple Inc.</p><p>The photos shown are stock photos from Unsplash and Pexels. <a href="../index.html">About Phos</a> · <a href="https://github.com/jklina/phos">Source on GitHub</a></p></div></footer>
