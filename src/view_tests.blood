@@ -477,11 +477,11 @@ test "the export dialog works with the mouse and keyboard" {
     let left = (WINDOW_W + size.w) / 2.0 - EXPORT_SIDE + 20.0
     let top = (WINDOW_H - size.h) / 2.0
     r.click(left + 250.0, top + 110.0)
-    assert r.s.out.format == WEBP
+    assert r.s.want.format == WEBP
     r.s.out.proof = Proof { key: r.s.out.proof.key, run: 3, image: 1, own: .Some((3000, 3000)), before: 2, after: 3, w: 3000, h: 3000, shows: [ui.ImageId { raw: 1 }; 3] }
     // Only a message draws again, and this click sends one.
     r.click(left + 150.0, top + 110.0)
-    assert r.s.out.format == PNG
+    assert r.s.want.format == PNG
     // The preview's photo and line follow the mouse.
     let line = (WINDOW_W - size.w) / 2.0 + 1.0 + r.s.proof_room().w / 2.0
     r.send(.Down { x: line - 200.0, y: top + 300.0 })
@@ -502,7 +502,7 @@ test "the export dialog works with the mouse and keyboard" {
     r.key(.Enter, ui.Mods {})
     assert r.s.todo.contains(Todo.ChooseFolder)
     // The watermark by the pointer, over the photo, and the other photo in the strip below.
-    r.s.out.stamp = Stamp { on: true, text: "Mine" }
+    r.s.want.stamp = Stamp { on: true, text: "Mine" }
     r.s.out.proof.stamp = [600, 200]
     r.s.out.proof.fit = true
     r.click(left + 150.0, top + 110.0)

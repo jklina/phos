@@ -148,10 +148,10 @@ test "the export dialog by keyboard" {
     assert k.a.s.dialog is .Export
     assert k.to("JPEG XL") && k.ringed()
     k.key(.Space, ui.Mods {})
-    assert k.a.s.out.format == JXL
+    assert k.a.s.want.format == JXL
     assert k.to("Lossless") && k.ringed()
     k.key(.Space, ui.Mods {})
-    assert k.a.s.out.lossless
+    assert k.a.s.want.lossless
     assert k.to("Details: No copyright") && k.ringed()
     k.key(.Space, ui.Mods {})
     assert k.to("Copyright, such") && k.ringed()
@@ -163,7 +163,7 @@ test "the export dialog by keyboard" {
     assert k.a.s.new_size().0 == w - 100 && k.a.s.dialog is .Export
     assert k.to("Height")
     k.key(.Down, ui.Mods {})
-    assert k.a.s.out.span is .High { px } && px < h
+    assert k.a.s.want.span is .High { px } && px < h
     k.key(.Enter, ui.Mods {})
     assert k.a.s.todo.contains(Todo.ChooseFolder)
     k.key(.Escape, ui.Mods {})
@@ -177,7 +177,7 @@ test "a frame and a watermark by keyboard alone" {
     // The tick works without opening anything.
     assert k.to("Add a frame") && k.ringed()
     k.key(.Space, ui.Mods {})
-    assert k.a.s.out.frame.on && k.a.s.out.open == OUT_FORMAT
+    assert k.a.s.want.frame.on && k.a.s.want.open == OUT_FORMAT
     assert k.to("Frame: White, square, 6%") && k.ringed()
     k.key(.Space, ui.Mods {})
     assert k.to("4:5, shape") && k.ringed()
@@ -186,20 +186,20 @@ test "a frame and a watermark by keyboard alone" {
     k.key(.Right, ui.Mods {})
     assert k.to("Accent color of the photo") && k.ringed()
     k.key(.Space, ui.Mods {})
-    assert k.a.s.out.frame == Frame { on: true, shape: 2, width: 7, ink: .Photo { role: 3 } }
+    assert k.a.s.want.frame == Frame { on: true, shape: 2, width: 7, ink: .Photo { role: 3 } }
     assert k.to("Watermark: Off")
     k.key(.Space, ui.Mods {})
     assert k.to("Watermark text") && k.ringed()
     assert k.to("Top center of the photo") && k.ringed()
     k.key(.Space, ui.Mods {})
-    assert k.a.s.out.stamp.on && k.a.s.out.stamp.x == 0.5 && k.a.s.out.stamp.y == 0.0
+    assert k.a.s.want.stamp.on && k.a.s.want.stamp.x == 0.5 && k.a.s.want.stamp.y == 0.0
     assert k.to("Black text")
     k.key(.Space, ui.Mods {})
     assert k.to("Watermark size")
     k.key(.Right, ui.Mods {})
     assert k.to("Watermark opacity")
     k.key(.Left, ui.Mods {})
-    assert k.a.s.out.stamp.black && k.a.s.out.stamp.size == 5 && k.a.s.out.stamp.strength == 79
+    assert k.a.s.want.stamp.black && k.a.s.want.stamp.size == 5 && k.a.s.want.stamp.strength == 79
     assert k.to("Image, button")
     k.key(.Space, ui.Mods {})
     assert k.to("Choose a picture")

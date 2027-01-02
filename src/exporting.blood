@@ -131,44 +131,48 @@ pub enum ExportMsg {
 /// A photo that wasn't exported, or not quite as asked.
 pub struct Snag { pub name: str, pub error: str = "", pub note: str = "" }
 
-pub struct Outbox {
+/// What the user wants the files to be. It outlives every export; `Disk.load_prefs` has what outlives the app.
+pub struct Wanted {
     pub format: u64 = 0
     pub span: Span = .Own
     /// Percent; not for PNG and TIFF.
     pub quality: f64 = 90.0
     /// Only for WebP and JPEG XL.
     pub lossless: bool = false
-    /// JPEGs get what is brighter than white too, for photos that have that. Remembered between runs.
+    /// JPEGs get what is brighter than white too, for photos that have that.
     pub hdr: bool = true
-    /// Written into every file, or empty. Remembered between runs.
+    /// Written into every file, or empty.
     pub copyright: str = ""
     /// The files say where the photos were taken. Off again each time the dialog opens, so that it's never on unseen.
     pub place: bool = false
+    pub frame: Frame = Frame {}
+    pub stamp: Stamp = Stamp {}
+    /// The frame's own color as its sliders have it, which gray would forget.
+    pub own: Hue = hue_from(0xc9b79c)
+    /// Which of `OUT_PARTS` is open; none when it is more than there are.
+    pub open: u64 = 0
+    /// Where the files go.
+    pub dir: str = ""
+}
+
+/// One export, from opening the dialog until it's over. Opening the dialog and starting each begin a new one.
+pub struct Outbox {
+    pub keys: Vec<u32> = []
     /// How many of the photos have a place.
     pub placed: u64 = 0
     /// What is being typed for the size, and whether that is the width.
     pub typing: Option<(bool, str)> = .None
     /// The size from before that, which an emptied field goes back to.
     pub untyped: Span = .Own
-    pub proof: Proof = Proof {}
-    /// Both are remembered between runs.
-    pub frame: Frame = Frame {}
-    pub stamp: Stamp = Stamp {}
-    /// The frame's own color as its sliders have it, which gray would forget, and while it is typed.
-    pub own: Hue = hue_from(0xc9b79c)
+    /// The frame's own color while it is typed.
     pub own_text: Option<str> = .None
+    pub proof: Proof = Proof {}
     /// The colors of photos in the preview's strip, once a frame asked for them.
     pub colors: Map<u32, [u32; 5]> = Map.new()
-    /// Which of `OUT_PARTS` is open; none when it is more than there are.
-    pub open: u64 = 0
-
-    pub keys: Vec<u32> = []
-    /// Where the files go. Remembered between runs.
-    pub dir: str = ""
-    /// The name typed for a single photo.
-    pub stem: str = ""
 
     pub running: bool = false
+    /// The name typed for a single photo.
+    pub stem: str = ""
     /// The photo in `keys` being exported, its name, and how much of it iCloud has sent.
     pub at: u64 = 0
     pub name: str = ""
@@ -185,17 +189,17 @@ priv const COPYRIGHT_MAX: u64 = 300
 
 /// Every photo has had its turn; `.End` comes next.
 pub fn Outbox.over(o: Outbox) -> bool { o.running && o.at >= o.keys.len() }
-pub fn Outbox.ext(o: Outbox) -> str { ENDINGS[o.format] }
+pub fn Wanted.ext(w: Wanted) -> str { ENDINGS[w.format] }
 /// Every pixel stays as it is.
-pub fn Outbox.exact(o: Outbox) -> bool { keeps_all(o.format) || (o.lossless && can_keep_all(o.format)) }
-pub fn Outbox.file_format(o: Outbox) -> FileFormat {
+pub fn Wanted.exact(w: Wanted) -> bool { keeps_all(w.format) || (w.lossless && can_keep_all(w.format)) }
+pub fn Wanted.file_format(w: Wanted) -> FileFormat {
     // Also for the formats that take no notice: the preview measures the others with it.
-    FileFormat { kind: o.format.to_u32(), lossless: if o.lossless { 1 } else { 0 }, quality: (o.quality / 100.0).to_f32(), hdr: if o.hdr { 1 } else { 0 } }
+    FileFormat { kind: w.format.to_u32(), lossless: if w.lossless { 1 } else { 0 }, quality: (w.quality / 100.0).to_f32(), hdr: if w.hdr { 1 } else { 0 } }
 }
 
 /// How a picture of this size becomes a file.
-pub fn Outbox.laid(o: Outbox, own: (u32, u32)) -> Laid { laid(own, o.frame, o.span, most_pixels(o.format)) }
-pub fn Outbox.finish(o: Outbox, l: Laid) -> Finish { finish_for(l, o.frame, o.stamp) }
+pub fn Wanted.laid(w: Wanted, own: (u32, u32)) -> Laid { laid(own, w.frame, w.span, most_pixels(w.format)) }
+pub fn Wanted.finish(w: Wanted, l: Laid) -> Finish { finish_for(l, w.frame, w.stamp) }
 
 /// The parts of the export dialog, of which one is open at a time.
 pub const OUT_PARTS: [str; 5] = ["Format", "Size", "Frame", "Watermark", "Details"]
@@ -318,8 +322,9 @@ pub fn stamp_error(why: u64) -> str {
 pub fn State.begin_export(mut s: State, move dir: str, move stem: str) {
     if s.out.running || !(s.dialog is .Export) || s.out.keys.is_empty() { return }
     s.end_proof()
-    let o = Outbox { format: s.out.format, span: s.out.span, quality: s.out.quality, lossless: s.out.lossless, hdr: s.out.hdr, copyright: std.text.trim(s.out.copyright), place: s.out.place, frame: s.out.frame, stamp: s.out.stamp.clone(), own: s.out.own, open: s.out.open, dir, stem, running: true, keys: std.mem.take(mut s.out.keys) }
-    s.out = move o
+    s.want.copyright = std.text.trim(s.want.copyright)
+    s.want.dir = dir
+    s.out = Outbox { keys: std.mem.take(mut s.out.keys), stem, running: true }
     s.menu = .None
     s.todo.push(.SavePrefs)
     s.todo.push(.ExportOpen { key: s.out.keys[0] })
@@ -344,7 +349,7 @@ fn State.export_event(mut s: State, ev: NativeEvent) {
         s.out.percent = .Some(std.num.min(ev.count, 100))
     } else if ev.kind == EV_EXPORT_READY {
         s.out.percent = .None
-        if ev.total >> 32 != 0 && s.out.span is .Own { s.out.note = "Made smaller: 16,384 pixels is the longest edge Phos can save." }
+        if ev.total >> 32 != 0 && s.want.span is .Own { s.out.note = "Made smaller: 16,384 pixels is the longest edge Phos can save." }
         let (w, h) = size_in(ev.total)
         s.todo.push(.ExportSave { image: ev.count.to_u32(), w, h })
     } else {
@@ -370,104 +375,104 @@ pub fn State.on_export(mut s: State, m: ExportMsg, mut cmds: ui.Cmds<Msg>) {
         .Ask => {
             if !(s.dialog is .None) || s.chosen().is_empty() { return }
             s.wrap_up()
-            s.out.keys = s.exportable()
-            s.out.typing = .None
-            s.out.place = false
-            s.out.placed = [k for k in s.out.keys if s.asset(k) is .Some(a) && (a.lat != 0 || a.lon != 0)].len()
+            let keys = s.exportable()
+            s.want.place = false
+            s.out = Outbox {
+                placed: [k for k in keys if s.asset(k) is .Some(a) && (a.lat != 0 || a.lon != 0)].len()
+                // At 100% a frame would be out of view.
+                proof: Proof { key: keys[0], fit: s.want.frame.on || s.want.stamp.on }
+                keys
+            }
             // A width or height means one shape. Several photos have a long edge in common.
-            if s.out.keys.len() > 1 && !s.out.frame.fixed() && s.out.span is .Wide { .. } | .High { .. } { s.out.span = .Own }
+            if s.out.keys.len() > 1 && !s.want.frame.fixed() && s.want.span is .Wide { .. } | .High { .. } { s.want.span = .Own }
             s.settle_span()
-            s.out.own_text = .None
-            s.out.colors = Map.new()
-            // At 100% a frame would be out of view.
-            s.out.proof = Proof { key: s.out.keys[0], fit: s.out.frame.on || s.out.stamp.on }
             s.todo.push(.ProofOpen { key: s.out.keys[0] })
             s.open_dialog(.Export, mut cmds)
             s.want_colors()  // only counts once the dialog is open
         }
         .Format { ix } => {
-            s.out.format = std.num.min(ix, FORMATS.len() - 1)
+            s.want.format = std.num.min(ix, FORMATS.len() - 1)
             s.prove()
         }
         .Quality { to } => {
-            s.out.quality = std.f64.clamp(std.f64.round(to), 50.0, 100.0)
+            s.want.quality = std.f64.clamp(std.f64.round(to), 50.0, 100.0)
             s.prove()
         }
         .Lossless => {
-            s.out.lossless = !s.out.lossless
+            s.want.lossless = !s.want.lossless
             s.prove()
         }
         .Hdr => {
-            s.out.hdr = !s.out.hdr
+            s.want.hdr = !s.want.hdr
             s.prove()
         }
         // Neither changes how the file looks, so the preview stays.
-        .Copyright { text } => if text.len() <= COPYRIGHT_MAX { s.out.copyright = text.clone() }
-        .Place => s.out.place = !s.out.place && s.out.placed > 0
+        .Copyright { text } => if text.len() <= COPYRIGHT_MAX { s.want.copyright = text.clone() }
+        .Place => s.want.place = !s.want.place && s.out.placed > 0
         .Size { to } => {
             s.out.typing = .None
-            s.out.span = to
+            s.want.span = to
             s.prove()
         }
         .Type { wide, text } => {
             let digits = ""
             for c in std.bytes.of_str(text).view_of() { if std.text.is_ascii_digit(c) && digits.len() < 5 { digits.push("${c - '0'}") } }
             let n = std.num.parse_u32(digits) ?? 0
-            if !(s.out.typing is .Some((was, _)) && was == wide) { s.out.untyped = s.out.span }
+            if !(s.out.typing is .Some((was, _)) && was == wide) { s.out.untyped = s.want.span }
             s.out.typing = .Some((wide, digits))
-            s.out.span = if n > 0 { s.side_span(wide, n) } else { s.out.untyped }
+            s.want.span = if n > 0 { s.side_span(wide, n) } else { s.out.untyped }
             s.prove()
         }
         .Typed => s.out.typing = .None
         .Step { wide, by } => {
             let (w, h) = s.new_size()
-            let now = if s.by_long() { if s.out.span is .Long { px } { px } else { std.num.max(w, h) } } else if wide { w } else { h }
+            let now = if s.by_long() { if s.want.span is .Long { px } { px } else { std.num.max(w, h) } } else if wide { w } else { h }
             s.out.typing = .None
-            s.out.span = s.side_span(wide, std.num.clamp(now.to_i64() + by, 1, 99_999).to_u32())
+            s.want.span = s.side_span(wide, std.num.clamp(now.to_i64() + by, 1, 99_999).to_u32())
             s.prove()
         }
         .Fold { ix } => {
-            s.out.open = if s.out.open == ix { OUT_PARTS.len() } else { ix }
+            s.want.open = if s.want.open == ix { OUT_PARTS.len() } else { ix }
             s.out.typing = .None
             s.out.own_text = .None
-            if s.out.open == OUT_FRAME || s.out.open == OUT_STAMP { s.out.proof.fit = true }
+            if s.want.open == OUT_FRAME || s.want.open == OUT_STAMP { s.out.proof.fit = true }
         }
-        .FrameOn => s.reframe(Frame { on: !s.out.frame.on, ..s.out.frame })
+        .FrameOn => s.reframe(Frame { on: !s.want.frame.on, ..s.want.frame })
         .Frame { to } => s.reframe(Frame { on: true, width: std.num.min(to.width, FRAME_MAX), ..to })
         .StampOn => {
-            s.out.stamp.on = !s.out.stamp.on
+            s.want.stamp.on = !s.want.stamp.on
             // What they already said about whose photos these are.
-            if s.out.stamp.on && !s.out.stamp.picture && s.out.stamp.text.is_empty() { s.out.stamp.text = std.text.trim(s.out.copyright) }
-            if s.out.stamp.on { s.out.proof.fit = true }
+            if s.want.stamp.on && !s.want.stamp.picture && s.want.stamp.text.is_empty() { s.want.stamp.text = std.text.trim(s.want.copyright) }
+            if s.want.stamp.on { s.out.proof.fit = true }
             s.prove()
         }
         .Stamp { to } => {
             if to.text.len() > MARK_TEXT_MAX { return }
-            s.out.stamp = Stamp { on: true, ..to.clone() }
+            s.want.stamp = Stamp { on: true, ..to.clone() }
             s.prove()
         }
         .OwnPart { which, to } => {
-            s.out.own = match which { 0 => Hue { h: std.f64.clamp(to, 0.0, 359.0), ..s.out.own }, 1 => Hue { s: std.f64.clamp(to, 0.0, 100.0), ..s.out.own }, _ => Hue { v: std.f64.clamp(to, 0.0, 100.0), ..s.out.own } }
+            s.want.own = match which { 0 => Hue { h: std.f64.clamp(to, 0.0, 359.0), ..s.want.own }, 1 => Hue { s: std.f64.clamp(to, 0.0, 100.0), ..s.want.own }, _ => Hue { v: std.f64.clamp(to, 0.0, 100.0), ..s.want.own } }
             s.out.own_text = .None
-            s.reframe(Frame { on: true, ink: .Own, own: s.out.own.rgb(), ..s.out.frame })
+            s.reframe(Frame { on: true, ink: .Own, own: s.want.own.rgb(), ..s.want.frame })
         }
         .OwnType { text } => {
             if text.len() > 9 { return }
             s.out.own_text = .Some(text.clone())
             if from_hex(text) is .Some(rgb) {
-                s.out.own = hue_from(rgb)
-                s.reframe(Frame { on: true, ink: .Own, own: rgb, ..s.out.frame })
+                s.want.own = hue_from(rgb)
+                s.reframe(Frame { on: true, ink: .Own, own: rgb, ..s.want.frame })
             }
         }
         .OwnTyped => s.out.own_text = .None
         .ChooseStamp => s.todo.push(.ChooseStamp)
-        .TakeStamp => s.out.proof.hold = .Stamp { x: s.out.stamp.x, y: s.out.stamp.y }
+        .TakeStamp => s.out.proof.hold = .Stamp { x: s.want.stamp.x, y: s.want.stamp.y }
         .DragStamp { dx, dy } => if s.out.proof.hold is .Stamp { x, y } && s.proof_stage() is .Some(st) {
             let k = (s.out.proof.w.to_f32() / st.w).to_f64()
             s.move_stamp(x, y, dx.to_f64() * k, dy.to_f64() * k, true)
         }
         .DropStamp => s.out.proof.hold = .None
-        .NudgeStamp { dx, dy } => s.move_stamp(s.out.stamp.x, s.out.stamp.y, dx, dy, false)
+        .NudgeStamp { dx, dy } => s.move_stamp(s.want.stamp.x, s.want.stamp.y, dx, dy, false)
         .Look { ix } => {
             if ix >= s.out.keys.len() || s.out.keys[ix] == s.out.proof.key { return }
             let was = s.out.proof.clone()
@@ -544,37 +549,37 @@ pub fn State.proof_geometry(s: State) -> (Geometry, Edit) {
 }
 
 /// The previewed picture's own size in pixels, and the one it gets.
-pub fn State.own_size(s: State) -> (u32, u32) { s.proof_geometry().0.pixels(most_pixels(s.out.format)) }
+pub fn State.own_size(s: State) -> (u32, u32) { s.proof_geometry().0.pixels(most_pixels(s.want.format)) }
 /// How its file is laid out.
-pub fn State.proof_laid(s: State) -> Laid { s.out.laid(s.own_size()) }
+pub fn State.proof_laid(s: State) -> Laid { s.want.laid(s.own_size()) }
 /// That of its file, with the frame, and the largest that can be.
 pub fn State.new_size(s: State) -> (u32, u32) {
     let l = s.proof_laid()
     (l.w, l.h)
 }
 pub fn State.full_size(s: State) -> (u32, u32) {
-    let l = laid(s.own_size(), s.out.frame, .Own, most_pixels(s.out.format))
+    let l = laid(s.own_size(), s.want.frame, .Own, most_pixels(s.want.format))
     (l.w, l.h)
 }
 
 /// Several photos of different shapes have only a long edge in common.
-pub fn State.by_long(s: State) -> bool { s.out.keys.len() > 1 && !s.out.frame.fixed() }
+pub fn State.by_long(s: State) -> bool { s.out.keys.len() > 1 && !s.want.frame.fixed() }
 
 priv fn State.side_span(s: State, wide: bool, px: u32) -> Span { if s.by_long() { .Long { px } } else if wide { .Wide { px } } else { .High { px } } }
 
 /// Keeps the number when what it is about changes: with a frame of a fixed shape several photos share their width.
 priv fn State.settle_span(mut s: State) {
     if s.out.keys.len() < 2 { return }
-    s.out.span = match s.out.span {
+    s.want.span = match s.want.span {
         .Long { px } if !s.by_long() => .Wide { px }
         .Wide { px } | .High { px } if s.by_long() => .Long { px }
-        _ => s.out.span
+        _ => s.want.span
     }
 }
 
 priv fn State.reframe(mut s: State, to: Frame) {
-    if to.on && !s.out.frame.on { s.out.proof.fit = true }
-    s.out.frame = to
+    if to.on && !s.want.frame.on { s.out.proof.fit = true }
+    s.want.frame = to
     s.out.typing = .None
     s.settle_span()
     s.want_colors()
@@ -585,9 +590,9 @@ priv fn State.reframe(mut s: State, to: Frame) {
 priv fn State.move_stamp(mut s: State, x: f64, y: f64, dx: f64, dy: f64, snap: bool) {
     let (mw, mh) = (s.out.proof.stamp[0], s.out.proof.stamp[1])
     if mw == 0 { return }
-    let f = s.out.finish(s.proof_laid())
-    s.out.stamp.x = moved(x, dx, f.room_w, mw, snap)
-    s.out.stamp.y = moved(y, dy, f.room_h, mh, snap)
+    let f = s.want.finish(s.proof_laid())
+    s.want.stamp.x = moved(x, dx, f.room_w, mw, snap)
+    s.want.stamp.y = moved(y, dy, f.room_h, mh, snap)
     s.prove()
 }
 
@@ -601,7 +606,7 @@ priv fn moved(from: f64, by: f64, room: u32, size: u32, snap: bool) -> f64 {
 /// The picture the user chose for the watermark.
 pub fn State.stamp_chosen(mut s: State, move path: str) {
     if !(s.dialog is .Export) { return }
-    s.out.stamp = Stamp { on: true, picture: true, file: path, ..s.out.stamp.clone() }
+    s.want.stamp = Stamp { on: true, picture: true, file: path, ..s.want.stamp.clone() }
     s.out.proof.fit = true
     s.out.proof.asked = .None  // also when it is the same one, as it may have changed
     s.prove()
@@ -622,10 +627,10 @@ pub fn State.strip(s: State) -> (u64, u64) {
 
 /// The frame's color for a photo in the strip, once it is known.
 pub fn State.frame_rgb(s: State, key: u32) -> Option<u32> {
-    match s.out.frame.ink {
+    match s.want.frame.ink {
         .White => .Some(0xffffff)
         .Black => .Some(0)
-        .Own => .Some(s.out.frame.own)
+        .Own => .Some(s.want.frame.own)
         .Photo { role } => {
             if key == s.out.proof.key && s.out.proof.colors is .Some(c) { return .Some(c[role]) }
             if s.out.colors.lookup(key) is .Some(c) { .Some(c[role]) } else { .None }
@@ -635,7 +640,7 @@ pub fn State.frame_rgb(s: State, key: u32) -> Option<u32> {
 
 /// Whether the colors of `key` are to be taken from its thumbnail.
 pub fn State.needs_colors(s: State, key: u32) -> bool {
-    if !(s.dialog is .Export) || s.out.running || !s.out.frame.on || !(s.out.frame.ink is .Photo { .. }) || s.out.colors.contains(key) { return false }
+    if !(s.dialog is .Export) || s.out.running || !s.want.frame.on || !(s.want.frame.ink is .Photo { .. }) || s.out.colors.contains(key) { return false }
     let (first, end) = s.strip()
     for i in first..end { if s.out.keys[i] == key { return true } }
     false
@@ -650,14 +655,14 @@ priv fn State.want_colors(mut s: State) {
 /// The own size of photo `i` of the export, and how its file is laid out.
 pub fn State.sizes_of(s: State, i: u64) -> ((u32, u32), Laid) {
     let key = s.out.keys[i]
-    let own = if key == s.out.proof.key { s.own_size() } else { whole_pixels(s.size_of(s.asset(key) ?? Asset {}), most_pixels(s.out.format)) }
-    (own, s.out.laid(own))
+    let own = if key == s.out.proof.key { s.own_size() } else { whole_pixels(s.size_of(s.asset(key) ?? Asset {}), most_pixels(s.want.format)) }
+    (own, s.want.laid(own))
 }
 
 /// Has the preview made again when something about the files changed.
 fn State.prove(mut s: State) {
     if s.out.proof.image == 0 { return }
-    let of = (s.out.span, most_pixels(s.out.format), s.out.frame)
+    let of = (s.want.span, most_pixels(s.want.format), s.want.frame)
     if s.out.keys.len() > 1 && s.out.proof.all_of != .Some(of) {
         // Kept, as there can be thousands and the window asks with every frame.
         let all = 0.0f64
@@ -669,7 +674,7 @@ fn State.prove(mut s: State) {
         s.out.proof.all_of = .Some(of)
     }
     let l = s.proof_laid()
-    let want = Asked { laid: l, finish: s.out.finish(l), what: s.out.stamp.what(), format: s.out.file_format(), edit: s.edit_of(s.out.proof.key) }
+    let want = Asked { laid: l, finish: s.want.finish(l), what: s.want.stamp.what(), format: s.want.file_format(), edit: s.edit_of(s.out.proof.key) }
     if s.out.proof.asked is .Some(was) && was == want { return }
     s.out.proof.asked = .Some(want)
     s.out.proof.turn += 1
@@ -702,7 +707,7 @@ priv fn State.proof_event(mut s: State, ev: NativeEvent) {
     if what < FORMATS.len() {
         // Also from a moment ago, so that something moves while the quality is dragged.
         s.out.proof.bytes[what] = n
-        if now && what == s.out.format { s.out.proof.fresh = true }
+        if now && what == s.want.format { s.out.proof.fresh = true }
         if image != 0 {
             s.drop_later(s.out.proof.after)
             s.out.proof.after = image
@@ -765,7 +770,7 @@ pub fn State.proof_stage(s: State) -> Option<Stage> {
     let room = s.proof_room()
     let k = 1.0 / s.scale
     // With a frame some of what is behind it shows, or its edges couldn't be seen.
-    let free = if s.out.frame.on { 40.0 } else { 0.0 }
+    let free = if s.want.frame.on { 40.0 } else { 0.0 }
     if p.fit { k = std.num.min(k, std.num.min((room.w - 2.0 * free) / p.w.to_f32(), (room.h - 2.0 * free) / p.h.to_f32())) }
     let w = p.w.to_f32() * k
     let h = p.h.to_f32() * k
@@ -788,8 +793,8 @@ pub fn State.proof_stamp(s: State) -> Option<ui.Rect> {
     let .Some(st) = s.proof_stage() else { return .None }
     let l = s.proof_laid()
     // While another size is on its way the two don't fit together.
-    if mw == 0 || l.w != s.out.proof.w || l.h != s.out.proof.h || s.out.stamp.what().is_empty() { return .None }
-    let (x, y) = s.out.finish(l).mark_at(mw, mh)
+    if mw == 0 || l.w != s.out.proof.w || l.h != s.out.proof.h || s.want.stamp.what().is_empty() { return .None }
+    let (x, y) = s.want.finish(l).mark_at(mw, mh)
     let k = st.w / l.w.to_f32()
     .Some(ui.Rect.new(x.to_f32() * k, y.to_f32() * k, mw.to_f32() * k, mh.to_f32() * k))
 }
